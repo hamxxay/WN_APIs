@@ -364,7 +364,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Hikvision
                 return content;
             }
 
-            return Interpret(await SendAsync(device, HttpMethod.Post, "/ISAPI/Intelligent/FDLib/FaceDataRecord?format=json", Build, TimeSpan.FromSeconds(30)));
+            return InterpretFace(await SendAsync(device, HttpMethod.Post, "/ISAPI/Intelligent/FDLib/FaceDataRecord?format=json", Build, TimeSpan.FromSeconds(30)));
         }
 
         // ---- Sync jobs (ports of HIK isapi.js read calls) --------------------------
@@ -499,7 +499,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Hikvision
         public async Task<HikIsapiResult> AddFaceByModelAsync(HikDeviceConnection device, string employeeNo, string modelData)
         {
             var body = new JsonObject { ["faceLibType"] = "blackFD", ["FDID"] = "1", ["FPID"] = employeeNo, ["modelData"] = modelData };
-            return Interpret(await SendJsonAsync(device, HttpMethod.Post, "/ISAPI/Intelligent/FDLib/FaceDataRecord?format=json", body));
+            return InterpretFace(await SendJsonAsync(device, HttpMethod.Post, "/ISAPI/Intelligent/FDLib/FaceDataRecord?format=json", body));
         }
 
         public async Task<HikIsapiResult> DeleteCardAsync(HikDeviceConnection device, string cardNo)
@@ -743,6 +743,27 @@ namespace WorkNest.Infrastructure.ExternalServices.Hikvision
                 : !string.IsNullOrEmpty(errorMsg) ? errorMsg
                 : Describe(sub, statusString) ?? $"Device returned HTTP {res.Status}",
                 sub);
+        }
+
+        /// <summary>
+        /// FaceDataRecord: a refusal because the same face is already enrolled under ANOTHER employee (sub-status like "duplicateFace" /
+        /// "faceDuplicate", or "duplicate" in the answer) is reported through DuplicateWith, like duplicate fingerprints. The other
+        /// employee # is taken from errorMsg / the answer when the machine gives it, else "?".
+        /// </summary>
+        private static HikIsapiResult InterpretFace(IsapiResponse res)
+        {
+            var r = Interpret(res);
+            if (r.Ok || r.Unreachable) return r;
+            var text = res.Text ?? "";
+            var isDup = (!string.IsNullOrEmpty(r.SubStatusCode) && Regex.IsMatch(r.SubStatusCode, "dup", RegexOptions.IgnoreCase))
+                        || Regex.IsMatch(text, "duplicate|faceDup|alreadyExistInOtherPerson", RegexOptions.IgnoreCase);
+            if (!isDup) return r;
+            var errorMsg = res.Json?["errorMsg"]?.ToString();
+            var m = Regex.Match(errorMsg ?? "", @"^\s*(\d+)\s*$");
+            if (!m.Success) m = Regex.Match(text, @"(?:employeeNo|FPID|errorMsg)\W{1,6}(\d+)", RegexOptions.IgnoreCase);
+            r.DuplicateWith = m.Success ? m.Groups[1].Value : "?";
+            r.Error = "This face is already enrolled for another user.";
+            return r;
         }
 
         private static string Describe(string? sub, string? statusString)

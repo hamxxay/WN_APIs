@@ -155,7 +155,38 @@ namespace WorkNest.Application.Services
             result.Devices.AddRange(await Task.WhenAll(adds.Concat(removes)));
             result.Ok = result.Devices.All(d => d.Ok || d.Queued);
             if (!result.Ok) result.Error = "Some machines could not be updated.";
+
+            // Machines just given: copy the person's fingerprints / cards / face there now (offline ones follow in the periodic sync).
+            var newlyGiven = desired.Where(d => !m.Present.Any(p => p.Id == d.Id) && m.IsLive(d)).Select(d => d.Id).ToList();
+            if (_sync != null && newlyGiven.Count > 0)
+            {
+                try
+                {
+                    var copy = await _sync.CopyPersonCredentialsAsync(employeeNo, staff.Name ?? string.Empty, newlyGiven);
+                    result.CredentialsCopied = copy.Copied;
+                    if (copy.Conflicts.Count > 0)
+                        result.Warning = DuplicateFingerprintMessage(staff.Name, copy.Conflicts);
+                    else if (copy.FingerprintNeedsRecapture)
+                        result.Warning = $"{staff.Name}'s fingerprint was registered directly on a machine, and the machines cannot share it. " +
+                                         "Capture the fingerprint once here (Fingerprint button): it is then saved and copied to all of their machines.";
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Copying credentials of {EmployeeNo} to new machines failed; the periodic sync retries.", employeeNo);
+                    result.Warning = "Access was updated, but fingerprints could not be copied right now; they are copied automatically within a few minutes.";
+                }
+            }
             return result;
+        }
+
+        /// <summary>Plain-language message for fingerprints refused because the same finger sits under another employee number.</summary>
+        public static string DuplicateFingerprintMessage(string? name, IReadOnlyCollection<HikCredentialConflict> conflicts)
+        {
+            var first = conflicts.First();
+            var other = string.IsNullOrWhiteSpace(first.DuplicateName) ? "" : $" ({first.DuplicateName})";
+            var machines = conflicts.Select(c => c.DeviceId).Distinct().Count();
+            return $"{name}'s fingerprint is already registered under #{first.DuplicateWith}{other} on {machines} machine(s): the same person has two records. " +
+                   "Remove the other record (or merge them in the access dashboard) so one number holds the fingerprint.";
         }
 
         public async Task<HikAccessSyncResultDto> SetStaffEnabledAsync(string employeeNo, bool isEnabled, IReadOnlyCollection<int>? callerLocationIds = null)

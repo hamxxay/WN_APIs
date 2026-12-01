@@ -84,5 +84,9 @@ namespace WorkNest.Application.DTOs.HikDevice
         public string? MachineId { get; set; }
         public string? Error { get; set; }
         public List<HikEnrollDeviceResultDto> Devices { get; set; } = new();
+        /// <summary>Fingerprints / cards / faces copied to newly given machines.</summary>
+        public int CredentialsCopied { get; set; }
+        /// <summary>Something the user must do (e.g. recapture a fingerprint that the machines cannot share).</summary>
+        public string? Warning { get; set; }
     }
 }

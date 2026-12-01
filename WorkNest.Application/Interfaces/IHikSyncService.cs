@@ -37,5 +37,33 @@ namespace WorkNest.Application.Interfaces
         HikEventBackfillStatus? GetEventBackfill();
 
         HikEventBackfillStatus? CancelEventBackfill();
+
+        /// <summary>
+        /// Copies ONE person's fingerprints, cards and face (the union over every reachable machine, plus the database vault) to the
+        /// machines that lack them now — e.g. right after the person was given more machines. <paramref name="onlyDeviceIds"/>: write
+        /// only to these machines (the union is still read from all). Offline machines are left to the periodic credential sync.
+        /// </summary>
+        Task<HikCredentialCopyResult> CopyPersonCredentialsAsync(string employeeNo, string name, IReadOnlyCollection<int>? onlyDeviceIds = null);
+    }
+
+    /// <summary>Result of <see cref="IHikSyncService.CopyPersonCredentialsAsync"/>.</summary>
+    public sealed class HikCredentialCopyResult
+    {
+        /// <summary>Fingerprints / cards / faces written.</summary>
+        public int Copied { get; set; }
+        /// <summary>The person has a fingerprint on some machine, but no copy of it can be had (machines do not export it and the vault
+        /// has none: it was registered directly on a machine) — one recapture through the system is needed.</summary>
+        public bool FingerprintNeedsRecapture { get; set; }
+        /// <summary>Machines that refused a fingerprint because it is already enrolled under another employee number (not counted as copied).</summary>
+        public List<HikCredentialConflict> Conflicts { get; set; } = new();
+    }
+
+    /// <summary>A machine refused a fingerprint: the same finger is already registered under another employee number.</summary>
+    public sealed class HikCredentialConflict
+    {
+        public int DeviceId { get; set; }
+        public string DeviceName { get; set; } = string.Empty;
+        public string DuplicateWith { get; set; } = string.Empty;
+        public string? DuplicateName { get; set; }
     }
 }
