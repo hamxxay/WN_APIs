@@ -342,7 +342,9 @@ namespace WorkNest.Application.Services
                 if (type == "face") acc.Face = true; else acc.Fingerprint = true; // the roster cache is a little behind
                 return new BookingEmployeeOutcome
                 {
-                    Message = type == "face" ? "Face added." : "Fingerprint added.",
+                    Message = (type == "face" ? "Face added." : "Fingerprint added.") +
+                              // A machine refused the copy (e.g. "This fingerprint is already registered under ID #1054 (Ali Khan).").
+                              (result.Devices.FirstOrDefault(d => !d.Ok && !d.Queued && !string.IsNullOrWhiteSpace(d.Error)) is { } refused ? $" {refused.Device}: {refused.Error}" : ""),
                     Data = new { personId, kind = type, access = acc }
                 };
             }

@@ -1237,9 +1237,57 @@ namespace WorkNest.Application.Services
         }
 
         /// <summary>Copy the union of ONE person's fingerprints, cards and face template to every machine lacking them.</summary>
-        private async Task<int> SyncCredentialGroupAsync(List<(HikSyncDevice Dev, JsonObject U)> members)
+        public async Task<HikCredentialCopyResult> CopyPersonCredentialsAsync(string employeeNo, string name, IReadOnlyCollection<int>? onlyDeviceIds = null)
+        {
+            var result = new HikCredentialCopyResult();
+            var key = PersonKey(employeeNo, name);
+            var devices = (await _repo.GetAllDevicesAsync()).Where(d => d.Online).ToList();
+            // Fresh rosters: the person may have been put on these machines a moment ago.
+            var members = (await Task.WhenAll(devices.Select(async d =>
+            {
+                try
+                {
+                    var users = await GetRosterAsync(d, TimeSpan.Zero);
+                    var u = users.FirstOrDefault(x => PersonKey(Emp(x), NameOf(x)) == key);
+                    return u == null ? ((HikSyncDevice Dev, JsonObject U)?)null : (d, u);
+                }
+                catch { return null; } // unreachable — the periodic sync retries
+            }))).Where(m => m != null).Select(m => m!.Value).ToList();
+            if (members.Count < 2) return result;
+            var only = onlyDeviceIds is { Count: > 0 } ? onlyDeviceIds.ToHashSet() : null;
+            var needsRecapture = false;
+            var conflicts = new ConcurrentBag<HikCredentialConflict>();
+            result.Copied = await SyncCredentialGroupAsync(members, only, () => needsRecapture = true, conflicts);
+            result.Conflicts = conflicts.OrderBy(c => c.DeviceId).ToList();
+            foreach (var c in result.Conflicts)
+            {
+                var dev = devices.FirstOrDefault(d => d.Id == c.DeviceId);
+                if (dev == null) continue;
+                try { c.DuplicateName = (await GetRosterAsync(dev, RosterTtl)).Where(u => Emp(u) == c.DuplicateWith).Select(NameOf).FirstOrDefault(n => n.Length > 0); }
+                catch { /* name is optional */ }
+            }
+            result.FingerprintNeedsRecapture = needsRecapture;
+            if (result.Copied > 0) await InvalidateRosterAsync(null);
+            return result;
+        }
+
+        private readonly ConcurrentDictionary<string, DateTime> _duplicateLogged = new();
+
+        /// <summary>True the first time a (employee, machine, other employee) duplicate is seen today; the periodic sync then stays quiet about it.</summary>
+        public bool ShouldLogDuplicate(string employeeNo, int deviceId, string duplicateWith)
+        {
+            var today = _clock.Today;
+            var key = $"{employeeNo}|{deviceId}|{duplicateWith}";
+            var fresh = false;
+            _duplicateLogged.AddOrUpdate(key, _ => { fresh = true; return today; }, (_, day) => { if (day == today) return day; fresh = true; return today; });
+            return fresh;
+        }
+
+        private async Task<int> SyncCredentialGroupAsync(List<(HikSyncDevice Dev, JsonObject U)> members,
+            HashSet<int>? onlyDeviceIds = null, Action? fingerprintUnavailable = null, ConcurrentBag<HikCredentialConflict>? conflicts = null)
         {
             var copied = 0;
+            bool Writable((HikSyncDevice Dev, JsonObject U) m) => onlyDeviceIds == null || onlyDeviceIds.Contains(m.Dev.Id);
             var employeeNo = Emp(members[0].U);
             var name = NameOf(members[0].U);
 
@@ -1254,8 +1302,10 @@ namespace WorkNest.Application.Services
                 // Vault anything a machine exported, so it survives even if every machine holding it dies.
                 foreach (var s in sets) foreach (var p in s.Prints!)
                     try { await _repo.SaveFpTemplateAsync(employeeNo, name, p.FingerPrintId, p.FingerData); } catch { /* best effort */ }
+                // Someone holds a fingerprint but nobody can hand it out (registered directly on a machine, never vaulted).
+                if (union.Count == 0 && members.Any(m => Num(m.U, "numOfFP") > 0)) fingerprintUnavailable?.Invoke();
 
-                await Task.WhenAll(sets.Select(async s =>
+                await Task.WhenAll(sets.Where(s => Writable(s.M)).Select(async s =>
                 {
                     try
                     {
@@ -1265,13 +1315,21 @@ namespace WorkNest.Application.Services
                         {
                             if (have.Contains(fid)) continue;
                             var r = await _isapi.AddFingerprintAsync(s.M.Dev, employeeNo, data, fid);
-                            var ok = r.Ok || Regex.IsMatch(r.SubStatusCode ?? "", "alreadyexist", RegexOptions.IgnoreCase) || r.DuplicateWith != null;
-                            await Log(null, s.M.Dev.Id, "sync-fingerprint", ok, new
+                            if (r.DuplicateWith != null)
                             {
-                                employeeNo, fingerPrintID = fid, error = r.Ok ? null : r.Error,
-                                duplicateWith = r.DuplicateWith, note = r.DuplicateWith != null ? $"Active under employee #{r.DuplicateWith}" : null
-                            });
-                            if (r.Ok || r.DuplicateWith != null) Interlocked.Increment(ref copied);
+                                // The machine refused: the same finger is enrolled under ANOTHER employee number. That is not a copy.
+                                conflicts?.Add(new HikCredentialConflict { DeviceId = s.M.Dev.Id, DeviceName = s.M.Dev.Name, DuplicateWith = r.DuplicateWith });
+                                if (ShouldLogDuplicate(employeeNo, s.M.Dev.Id, r.DuplicateWith))
+                                    await Log(null, s.M.Dev.Id, "sync-fingerprint", false, new
+                                    {
+                                        employeeNo, fingerPrintID = fid, error = r.Error, duplicateWith = r.DuplicateWith,
+                                        note = $"Fingerprint already registered under employee #{r.DuplicateWith}; not copied."
+                                    });
+                                continue;
+                            }
+                            var ok = r.Ok || Regex.IsMatch(r.SubStatusCode ?? "", "alreadyexist", RegexOptions.IgnoreCase);
+                            await Log(null, s.M.Dev.Id, "sync-fingerprint", ok, new { employeeNo, fingerPrintID = fid, error = r.Ok ? null : r.Error });
+                            if (r.Ok) Interlocked.Increment(ref copied);
                         }
                     }
                     catch { /* this machine only — retried next round */ }
@@ -1285,7 +1343,7 @@ namespace WorkNest.Application.Services
                 var sets = (await Task.WhenAll(members.Select(async m => (M: m, Cards: await _isapi.ReadCardsAsync(m.Dev, employeeNo)))))
                     .Where(s => s.Cards != null).ToList();
                 var union = sets.SelectMany(s => s.Cards!).ToHashSet();
-                await Task.WhenAll(sets.Select(async s =>
+                await Task.WhenAll(sets.Where(s => Writable(s.M)).Select(async s =>
                 {
                     try
                     {
@@ -1307,7 +1365,7 @@ namespace WorkNest.Application.Services
             try
             {
                 var withFace = members.Where(m => Num(m.U, "numOfFace") > 0).ToList();
-                var without = members.Where(m => Num(m.U, "numOfFace") == 0).ToList();
+                var without = members.Where(m => Num(m.U, "numOfFace") == 0 && Writable(m)).ToList();
                 if (without.Count > 0)
                 {
                     List<string>? faces = null;

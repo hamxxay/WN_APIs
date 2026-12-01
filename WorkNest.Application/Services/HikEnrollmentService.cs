@@ -20,8 +20,12 @@ namespace WorkNest.Application.Services
         private readonly IBusinessClock _clock;
         private readonly IRecordScopeRepository _scope;
 
-        public HikEnrollmentService(IDbRepository db, IHikIsapiClient isapi, ILogger<HikEnrollmentService> logger, IOrderStatusService orderStatus, IBusinessClock clock, IRecordScopeRepository scope)
+        /// <summary>Copies a person's fingerprints / cards / face to newly given machines (null in tests).</summary>
+        private readonly IHikSyncService? _sync;
+
+        public HikEnrollmentService(IDbRepository db, IHikIsapiClient isapi, ILogger<HikEnrollmentService> logger, IOrderStatusService orderStatus, IBusinessClock clock, IRecordScopeRepository scope, IHikSyncService? sync = null)
         {
+            _sync = sync;
             _clock = clock;
             _scope = scope;
             _db = db;
@@ -62,20 +66,36 @@ namespace WorkNest.Application.Services
             if (prep.RegisterAfterCapture != null && await prep.RegisterAfterCapture() is { } notRegistered) return notRegistered;
 
             var added = await _isapi.AddFingerprintAsync(prep.Capture!, prep.EmployeeNo, capture.FingerData!, fingerNo);
-            if (!added.Ok) return Fail(prep, added.Error);
+            if (!added.Ok) return Fail(prep, added.DuplicateWith != null ? await DuplicateMessageAsync("fingerprint", prep.Capture!, added.DuplicateWith) : added.Error);
 
             try { await _db.SaveHikFingerprintTemplateDbAsync(prep.EmployeeNo, prep.Context!.Name, fingerNo, capture.FingerData!); }
             catch (Exception ex) { _logger.LogWarning(ex, "Failed to vault fingerprint for employee #{Emp}", prep.EmployeeNo); }
 
             await ReplicateAsync(prep,
                 d => _isapi.AddFingerprintAsync(d, prep.EmployeeNo, capture.FingerData!, fingerNo),
-                grant => AddPrint(grant, capture.FingerData!, fingerNo));
+                grant => AddPrint(grant, capture.FingerData!, fingerNo), duplicateKind: "fingerprint");
             await VerifyAsync(prep, "fingerprint", async d =>
                 await _isapi.ReadFingerprintsAsync(d, prep.EmployeeNo) is { } prints ? prints.Any(p => p.FingerPrintId == fingerNo) : null);
             prep.Result.Ok = true;
             prep.Result.Quality = capture.Quality;
             return prep.Result;
         }
+
+        /// <summary>"This fingerprint is already registered under ID #1054 (Ali Khan)." — the name is read from the refusing machine.</summary>
+        private async Task<string> DuplicateMessageAsync(string kind, HikDeviceConnection device, string duplicateWith)
+        {
+            string? name = null;
+            if (duplicateWith != "?")
+            {
+                try { name = (await _isapi.GetPersonRecordAsync(device, duplicateWith)).Person?["name"]?.ToString(); }
+                catch (Exception ex) { _logger.LogDebug(ex, "Could not look up the name of #{Emp} on {Device}", duplicateWith, device.Id); }
+            }
+            return DuplicateMessage(kind, duplicateWith, name);
+        }
+
+        public static string DuplicateMessage(string kind, string duplicateWith, string? name) =>
+            $"This {kind} is already registered under ID {(duplicateWith == "?" ? "of another person" : "#" + duplicateWith)}" +
+            (string.IsNullOrWhiteSpace(name) ? "" : $" ({name.Trim()})") + ".";
 
         private async Task<HikEnrollResultDto> RunCardAsync(Prepared prep, HikEnrollRequest? request)
         {
@@ -108,12 +128,12 @@ namespace WorkNest.Application.Services
             if (prep.RegisterAfterCapture != null && await prep.RegisterAfterCapture() is { } notRegistered) return notRegistered;
 
             var added = await _isapi.AddFaceByImageAsync(prep.Capture!, prep.EmployeeNo, capture.Jpeg!);
-            if (!added.Ok) return Fail(prep, added.Error);
+            if (!added.Ok) return Fail(prep, added.DuplicateWith != null ? await DuplicateMessageAsync("face", prep.Capture!, added.DuplicateWith) : added.Error);
 
             // A queued grant can only carry face *model* data, not a photo: the person is queued and the
             // HIK credential sync copies the face from an online machine once they exist on the offline one.
             await ReplicateAsync(prep, d => _isapi.AddFaceByImageAsync(d, prep.EmployeeNo, capture.Jpeg!), _ => { },
-                queuedNote: "Machine offline — user queued; the face is copied by the HIK credential sync after it reconnects.");
+                queuedNote: "Machine offline — user queued; the face is copied by the HIK credential sync after it reconnects.", duplicateKind: "face");
             await VerifyAsync(prep, "face", async d => await _isapi.ReadFacesAsync(d, prep.EmployeeNo) is { } faces ? faces.Count > 0 : null);
             prep.Result.Ok = true;
             return prep.Result;
@@ -491,7 +511,7 @@ namespace WorkNest.Application.Services
         /// machines that are (or turn out to be) offline get a queued 'grant' in WN_HIK_PendingOps.
         /// </summary>
         private async Task ReplicateAsync(Prepared prep, Func<HikDeviceConnection, Task<HikIsapiResult>> push,
-            Action<JsonObject> addToGrant, string queuedNote = OfflineQueuedNote)
+            Action<JsonObject> addToGrant, string queuedNote = OfflineQueuedNote, string? duplicateKind = null)
         {
             prep.Result.Devices.Insert(0, new HikEnrollDeviceResultDto { DeviceId = prep.Capture!.Id, Device = prep.Capture.Name, Ok = true });
 
@@ -499,7 +519,12 @@ namespace WorkNest.Application.Services
             foreach (var (device, result) in copies)
             {
                 if (result.Unreachable) prep.Offline.Add(device);
-                else prep.Result.Devices.Add(new HikEnrollDeviceResultDto { DeviceId = device.Id, Device = device.Name, Ok = result.Ok, Error = result.Error });
+                else prep.Result.Devices.Add(new HikEnrollDeviceResultDto
+                {
+                    DeviceId = device.Id, Device = device.Name, Ok = result.Ok,
+                    // A refusal because the same finger / face is enrolled under another number is a failure, with a plain reason.
+                    Error = result.DuplicateWith != null && duplicateKind != null ? await DuplicateMessageAsync(duplicateKind, device, result.DuplicateWith) : result.Error
+                });
             }
 
             // The capture machine still has older queued ops for this person: queue this credential after them
