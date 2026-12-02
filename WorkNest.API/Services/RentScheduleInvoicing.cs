@@ -1,6 +1,7 @@
 using System.Data;
 using Microsoft.Data.SqlClient;
 using WorkNest.API.Controllers;
+using WorkNest.Application.DTOs.Offers;
 using WorkNest.Application.Interfaces;
 using WorkNest.Application.Services;
 using WorkNest.Application.Services.BookingSchedules;
@@ -127,7 +128,8 @@ namespace WorkNest.API.Services
                 SalesTaxId = b.SalesTaxId,
                 AccountReceivableId = b.AccountReceivableId,
                 AccountsCoaId = b.RentAccountId,
-                Lines = new List<CreateCustomInvoiceLineDto>()
+                Lines = new List<CreateCustomInvoiceLineDto>(),
+                OfferSnapshotForInvoice = InvoiceOffer(src)
             };
             if (f.RentAfterDiscount > 0)
                 dto.Lines.Add(new CreateCustomInvoiceLineDto
@@ -160,9 +162,9 @@ namespace WorkNest.API.Services
             calc.BillingPeriodEnd = f.PeriodEnd;
             calc.BillingPeriodMonths = f.Months;
             calc.Rent = f.Rent;
-            calc.Discount = f.Discount;
-            calc.ManualDiscount = f.Discount;
-            calc.OfferDiscount = 0m;
+            calc.Discount = f.Discount;             // manual + offer (the invoice's DiscountTotal)
+            calc.OfferDiscount = f.OfferDiscount;   // OFFER_02: the offer's part, as on a recurring invoice
+            calc.ManualDiscount = Math.Max(0m, f.Discount - f.OfferDiscount);
             calc.ServiceCharge = f.ServiceCharge;
             calc.Tax = f.Tax;
             calc.DepositBase = f.Deposit;
@@ -171,6 +173,24 @@ namespace WorkNest.API.Services
             calc.DepositInstallments = 1;
             calc.DepositFirstInstallment = f.Deposit;
             calc.GrandTotal = f.GrandTotal;
+        }
+
+        /// <summary>
+        /// OFFER_02: the offer snapshot of an invoice made from rows that carry an offer part (amounts of THIS invoice, the rest is the booking's snapshot),
+        /// marked the way recurring invoices are. Null when the rows have no offer part or the booking carries no snapshot.
+        /// </summary>
+        public static WorkNest.Application.DTOs.Offers.OfferSnapshot? InvoiceOffer(ScheduleInvoiceSource src)
+        {
+            var o = src.Booking.Offer;
+            var f = src.Figures;
+            if (o is not { HasOffer: true } || f.OfferDiscount <= 0m) return null;
+            return new WorkNest.Application.DTOs.Offers.OfferSnapshot
+            {
+                OfferId = o.OfferId, OfferName = o.OfferName, OfferDiscountType = o.OfferDiscountType, OfferDiscountValue = o.OfferDiscountValue,
+                OfferApplyTo = o.OfferApplyTo, OfferApplyToDeposit = o.OfferApplyToDeposit,
+                OfferDiscountAmount = f.OfferDiscount, ManualDiscountAmount = Math.Max(0m, f.Discount - f.OfferDiscount),
+                FinalMonthlyRent = o.FinalMonthlyRent, FinalSecurityDeposit = o.FinalSecurityDeposit
+            };
         }
 
         /// <summary>The invoice id of a CreateCustomInvoice answer (200 with { invoiceId }); null for any failure.</summary>
@@ -262,6 +282,7 @@ namespace WorkNest.API.Services
             var due = new DateTime(today.Year, today.Month, DateTime.DaysInMonth(today.Year, today.Month));
             string notes = $"Recurring Invoice for Period {f.PeriodStart:yyyy-MM-dd} to {f.PeriodEnd:yyyy-MM-dd}{RentScheduleInvoiceShape.CreditNote(f)}";
 
+            var invoiceOffer = RentScheduleInvoiceShape.InvoiceOffer(next);   // OFFER_02: read before the transaction opens (the snapshot is on the source)
             using var tx = conn.BeginTransaction();
             try
             {
@@ -316,6 +337,10 @@ namespace WorkNest.API.Services
                     st.Parameters.AddWithValue("@id", invoiceId);
                     await st.ExecuteNonQueryAsync(ct);
                 }
+
+                // OFFER_02: a month with an offer part marks its invoice with the offer columns (as WN_Invoice_CreateRecurring does); skipped before OFFER_01.
+                if (invoiceOffer != null)
+                    await OfferSnapshotStore.WriteAsync(conn, OfferEntity.Invoice, invoiceId, invoiceOffer, ct, tx);
 
                 // Transfer credit (space transfer): already inside f (Discount, RentAfterDiscount, RoomRentExclTax, GrandTotal), so the header, the rent line and
                 // the voucher (AR = GrandTotal = rent + service + tax + deposit) agree. Taken off the balance in THIS transaction; 0 rows = the balance changed, roll back.

@@ -12,13 +12,13 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
         /// <summary>The cell texts of one month (also used by the tests): month, period, rent, discount, after discount, deposit, tax, total.</summary>
         public static string[] RowCells(ScheduleRowDto r) => new[]
         {
-            r.RowNo.ToString(), r.Label, Money(r.MonthlyRent), r.DiscountAmount > 0m ? Money(r.DiscountAmount) : "-",
+            r.RowNo.ToString(), r.Label, Money(r.MonthlyRent), r.DiscountAmount + (r.OfferDiscount ?? 0m) > 0m ? Money(r.DiscountAmount + (r.OfferDiscount ?? 0m)) : "-",   // OFFER_02: manual + offer, so rent after discount adds up
             Money(r.RentAfterDiscount), r.SecurityDeposit is > 0m ? Money(r.SecurityDeposit.Value) : "-", r.Tax > 0m ? Money(r.Tax) : "-", Money(r.Total)
         };
 
         public static string[] TotalsCells(ScheduleTotalsDto t) => new[]
         {
-            "", "Total", Money(t.MonthlyRent), t.DiscountAmount > 0m ? Money(t.DiscountAmount) : "-",
+            "", "Total", Money(t.MonthlyRent), t.DiscountAmount + t.OfferDiscount > 0m ? Money(t.DiscountAmount + t.OfferDiscount) : "-",
             Money(t.RentAfterDiscount), t.SecurityDeposit > 0m ? Money(t.SecurityDeposit) : "-", t.Tax > 0m ? Money(t.Tax) : "-", Money(t.Total)
         };
 

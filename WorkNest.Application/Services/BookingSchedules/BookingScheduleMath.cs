@@ -48,7 +48,10 @@ namespace WorkNest.Application.Services.BookingSchedules
         public decimal MonthsExact { get; set; }
         /// <summary>Gross rent before the discount (sum of monthlyRent): invoice SubTotal.</summary>
         public decimal Rent { get; set; }
+        /// <summary>Manual + offer discount (the invoice's DiscountTotal).</summary>
         public decimal Discount { get; set; }
+        /// <summary>OFFER_02: the offer's part of <see cref="Discount"/> (0 = none).</summary>
+        public decimal OfferDiscount { get; set; }
         public decimal RentAfterDiscount { get; set; }
         public decimal ServiceCharge { get; set; }
         public decimal Tax { get; set; }
@@ -111,10 +114,14 @@ namespace WorkNest.Application.Services.BookingSchedules
             decimal discount = type == Percentage
                 ? Round2(row.MonthlyRent * Math.Min(v, 100m) / 100m)
                 : Round2(Math.Min(v, row.MonthlyRent));
+            // OFFER_02: the row's offer part stays as it is (never typed); with it the discounts never take the rent below 0 - the MANUAL part is cut first.
+            decimal offer = Math.Max(0m, row.OfferDiscount ?? 0m);
+            if (offer > 0m) (discount, offer) = OfferPricing.ClampDiscounts(row.MonthlyRent, discount, offer);
             row.DiscountType = type;
             row.RoomRent = roomRent;
             row.DiscountAmount = discount;
-            row.RentAfterDiscount = Round2(row.MonthlyRent - discount);
+            if (row.OfferDiscount != null) row.OfferDiscount = offer > 0m ? offer : null;
+            row.RentAfterDiscount = Round2(row.MonthlyRent - discount - offer);
             row.Tax = Round2(row.ServiceCharge * taxPercent / 100m);
             row.Total = Round2(row.RentAfterDiscount + row.Tax + (row.SecurityDeposit ?? 0m));
         }
@@ -126,12 +133,13 @@ namespace WorkNest.Application.Services.BookingSchedules
             {
                 t.MonthlyRent += r.MonthlyRent;
                 t.DiscountAmount += r.DiscountAmount;
+                t.OfferDiscount += r.OfferDiscount ?? 0m;
                 t.RentAfterDiscount += r.RentAfterDiscount;
                 t.SecurityDeposit += r.SecurityDeposit ?? 0m;
                 t.Tax += r.Tax;
                 t.Total += r.Total;
             }
-            t.MonthlyRent = Round2(t.MonthlyRent); t.DiscountAmount = Round2(t.DiscountAmount);
+            t.MonthlyRent = Round2(t.MonthlyRent); t.DiscountAmount = Round2(t.DiscountAmount); t.OfferDiscount = Round2(t.OfferDiscount);
             t.RentAfterDiscount = Round2(t.RentAfterDiscount); t.SecurityDeposit = Round2(t.SecurityDeposit);
             t.Tax = Round2(t.Tax); t.Total = Round2(t.Total);
             return t;
@@ -201,7 +209,7 @@ namespace WorkNest.Application.Services.BookingSchedules
         {
             RowNo = r.RowNo, DiscountType = r.DiscountType, DiscountValue = r.DiscountValue, SecurityDeposit = r.SecurityDeposit,
             Label = r.Label, PeriodStart = r.PeriodStart, PeriodEnd = r.PeriodEnd, MonthFraction = r.MonthFraction, IsShort = r.IsShort,
-            MonthlyRent = r.MonthlyRent, ServiceCharge = r.ServiceCharge, RoomRent = r.RoomRent, DiscountAmount = r.DiscountAmount,
+            MonthlyRent = r.MonthlyRent, ServiceCharge = r.ServiceCharge, RoomRent = r.RoomRent, DiscountAmount = r.DiscountAmount, OfferDiscount = r.OfferDiscount,
             RentAfterDiscount = r.RentAfterDiscount, Tax = r.Tax, Total = r.Total, InvoiceId = r.InvoiceId, InvoiceNumber = r.InvoiceNumber, Locked = r.Locked,
             PaidRent = r.PaidRent, PaidServiceCharge = r.PaidServiceCharge, PaidTax = r.PaidTax, TransferSettled = r.TransferSettled, TransferCredit = r.TransferCredit
         };
@@ -249,7 +257,7 @@ namespace WorkNest.Application.Services.BookingSchedules
             decimal dep = r.SecurityDeposit ?? 0m;
             if (r.TransferSettled) return (0m, 0m, 0m, 0m, 0m, 0m, 0m);
             if (r.PaidRent is null && r.PaidTax is null)
-                return (r.MonthlyRent, r.DiscountAmount, r.RentAfterDiscount, r.ServiceCharge, r.Tax, dep, Round2(r.RentAfterDiscount + r.Tax + dep));
+                return (r.MonthlyRent, Round2(r.DiscountAmount + (r.OfferDiscount ?? 0m)), r.RentAfterDiscount, r.ServiceCharge, r.Tax, dep, Round2(r.RentAfterDiscount + r.Tax + dep));
             decimal radDiff = Round2(r.RentAfterDiscount - (r.PaidRent ?? 0m));
             decimal scDiff = Round2(r.ServiceCharge - (r.PaidServiceCharge ?? 0m));
             decimal taxDiff = Round2(r.Tax - (r.PaidTax ?? 0m));
@@ -259,6 +267,10 @@ namespace WorkNest.Application.Services.BookingSchedules
             if (scDiff > radDiff) scDiff = radDiff;
             return (radDiff, 0m, radDiff, scDiff, taxDiff, dep, Round2(radDiff + taxDiff + dep));
         }
+
+        /// <summary>OFFER_02: the offer's part of what a month bills (0 for a settled or difference row: its rent is already net).</summary>
+        public static decimal OfferBilled(BookingScheduleRow r) =>
+            r.TransferSettled || IsDifferenceRow(r) ? 0m : Round2(r.OfferDiscount ?? 0m);
 
         /// <summary>TRF_02: a row that bills only its difference (it has amounts paid on the old booking and is not settled).</summary>
         public static bool IsDifferenceRow(BookingScheduleRow r) => !r.TransferSettled && (r.PaidRent != null || r.PaidTax != null);
@@ -283,6 +295,7 @@ namespace WorkNest.Application.Services.BookingSchedules
                 PeriodEnd = ordered.Max(r => r.PeriodEnd).Date,
                 Rent = Round2(billed.Sum(b => b.Rent)),
                 Discount = Round2(billed.Sum(b => b.Discount)),
+                OfferDiscount = Round2(ordered.Sum(OfferBilled)),
                 RentAfterDiscount = Round2(billed.Sum(b => b.RentAfterDiscount)),
                 ServiceCharge = Round2(billed.Sum(b => b.ServiceCharge)),
                 Tax = Round2(billed.Sum(b => b.Tax)),

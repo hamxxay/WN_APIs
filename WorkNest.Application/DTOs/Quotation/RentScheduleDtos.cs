@@ -26,7 +26,11 @@ namespace WorkNest.Application.DTOs.Quotation
         public decimal MonthlyRent { get; set; }
         public decimal ServiceCharge { get; set; }
         public decimal RoomRent { get; set; }
+        /// <summary>The MANUAL discount of the month (what the user typed, after the "never below 0" cut).</summary>
         public decimal DiscountAmount { get; set; }
+        /// <summary>OFFER_02: the running offer's part of the month's discount (room rent only). Null = no offer on this month. Never typed by users.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public decimal? OfferDiscount { get; set; }
         public decimal RentAfterDiscount { get; set; }
         public decimal Tax { get; set; }
         public decimal Total { get; set; }
@@ -42,7 +46,10 @@ namespace WorkNest.Application.DTOs.Quotation
     public class ScheduleTotalsDto
     {
         public decimal MonthlyRent { get; set; }
+        /// <summary>Manual discounts only: the whole-contract discount cap checks this, never the offer.</summary>
         public decimal DiscountAmount { get; set; }
+        /// <summary>OFFER_02: the offers' discounts over the table (0 = none).</summary>
+        public decimal OfferDiscount { get; set; }
         public decimal RentAfterDiscount { get; set; }
         public decimal SecurityDeposit { get; set; }
         public decimal Tax { get; set; }
@@ -73,5 +80,7 @@ namespace WorkNest.Application.DTOs.Quotation
     public class SchedulePreviewRequest : QuotationRequest
     {
         public List<ScheduleInputRow>? Rows { get; set; }
+        /// <summary>Set when the form makes a NEW VERSION of this quotation: the offer then follows the version rule (kept only while the space and base price are unchanged; never a new running offer).</summary>
+        public int? SourceQuotationId { get; set; }
     }
 }

@@ -79,7 +79,7 @@ namespace WorkNest.Infrastructure.Repositories
         }
 
         /// <summary>Writes the 10 columns of one row. False when the columns do not exist yet (nothing is written).</summary>
-        public static async Task<bool> WriteAsync(SqlConnection c, OfferEntity entity, int id, OfferSnapshot snapshot, CancellationToken ct = default)
+        public static async Task<bool> WriteAsync(SqlConnection c, OfferEntity entity, int id, OfferSnapshot snapshot, CancellationToken ct = default, SqlTransaction? tx = null)
         {
             try
             {
@@ -87,7 +87,7 @@ namespace WorkNest.Infrastructure.Repositories
                     OfferDiscountValue = @OfferDiscountValue, OfferApplyTo = @OfferApplyTo, OfferApplyToDeposit = @OfferApplyToDeposit,
                     OfferDiscountAmount = @OfferDiscountAmount, ManualDiscountAmount = @ManualDiscountAmount,
                     FinalMonthlyRent = @FinalMonthlyRent, FinalSecurityDeposit = @FinalSecurityDeposit WHERE Id = @Id";
-                await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 15 };
+                await using var cmd = new SqlCommand(sql, c, tx) { CommandTimeout = 15 };
                 AddParams(cmd, snapshot);
                 cmd.Parameters.Add("@Id", SqlDbType.Int).Value = id;
                 await cmd.ExecuteNonQueryAsync(ct);

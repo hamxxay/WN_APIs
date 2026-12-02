@@ -19,6 +19,8 @@ namespace WorkNest.Application.Interfaces
         public string DiscountType { get; set; } = "Percentage";
         public decimal DiscountValue { get; set; }
         public decimal DiscountAmount { get; set; }
+        /// <summary>OFFER_02: the offer's part of the month's discount; null = none (or the column does not exist yet).</summary>
+        public decimal? OfferDiscount { get; set; }
         public decimal RentAfterDiscount { get; set; }
         public decimal Tax { get; set; }
         public decimal? SecurityDeposit { get; set; }
@@ -26,7 +28,9 @@ namespace WorkNest.Application.Interfaces
     }
 
     /// <summary>What a schedule edit writes onto the quotation header, so lists and dashboards see the table's totals.</summary>
-    public sealed record QuotationScheduleHeader(decimal Subtotal, decimal DiscountAmount, decimal SecurityDeposit, decimal TotalAmount);
+    /// <param name="Offer">OFFER_02: the quotation's offer snapshot with its figures refreshed from the edited table (written in the same transaction); null = leave it as it is.</param>
+    public sealed record QuotationScheduleHeader(decimal Subtotal, decimal DiscountAmount, decimal SecurityDeposit, decimal TotalAmount,
+        WorkNest.Application.DTOs.Offers.OfferSnapshot? Offer = null);
 
     /// <summary>
     /// Rent schedule storage (script CQ_01_rent_schedule): plain SQL on three new tables. <see cref="IsSetUpAsync"/> asks the catalog
@@ -36,6 +40,10 @@ namespace WorkNest.Application.Interfaces
     {
         /// <summary>True once CQ_01 has run: the three tables exist and the approval status check allows NotSubmitted.</summary>
         Task<bool> IsSetUpAsync(CancellationToken ct = default);
+
+        /// <summary>True once OFFER_02 has run: WN_QuotationSchedule and WN_BookingSchedule have OfferDiscount (a yes is kept, a no is re-checked every minute).
+        /// Without it offers are not applied to table quotations and the column is never read or written.</summary>
+        Task<bool> HasOfferColumnAsync(CancellationToken ct = default);
 
         /// <summary>The stored months of a quotation, by row number; empty = an old quotation without a schedule. (Part 2 reads this to copy the table onto the booking.)</summary>
         Task<IReadOnlyList<StoredScheduleRow>> GetQuotationRowsAsync(int quotationId, CancellationToken ct = default);

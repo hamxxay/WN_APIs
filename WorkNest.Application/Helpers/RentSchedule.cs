@@ -43,6 +43,22 @@ namespace WorkNest.Application.Helpers
         /// <summary>The per-seat price, seats, per-seat service charge and tax percent a table is worked out with.</summary>
         public sealed record Inputs(decimal PerSeatPrice, int Seats, decimal SupportRate, decimal TaxPercent);
 
+        /// <summary>
+        /// The offer a table is worked out with (OFFER_02): its type (PERCENT / FIXED) and value, and the last day it applies to.
+        /// <see cref="LastDay"/> null = every row (WHOLE_TERM); a date = only rows that end on or before it (FIRST_PERIOD: the rows of the first
+        /// invoice). Never typed by users: it comes from the running offer (create) or from the stored snapshot (edits, versions).
+        /// </summary>
+        public sealed record ScheduleOffer(string? Type, decimal Value, DateTime? LastDay)
+        {
+            /// <summary>The offer of a snapshot: WHOLE_TERM = every row; anything else = the rows of the first invoice (BookingScheduleMath.FirstInvoicePeriod).</summary>
+            public static ScheduleOffer From(string? type, decimal value, string? applyTo, DateTime contractStart, int billingPeriodMonths) =>
+                new(type, value, string.Equals(applyTo, Services.OfferPricing.WholeTerm, StringComparison.OrdinalIgnoreCase)
+                    ? null
+                    : Services.BookingSchedules.BookingScheduleMath.FirstInvoicePeriod(contractStart, billingPeriodMonths).End.Date);
+
+            public bool AppliesTo(DateTime rowEnd) => LastDay == null || rowEnd.Date <= LastDay.Value.Date;
+        }
+
         private static DateTime EndOfMonth(DateTime d) => new DateTime(d.Year, d.Month, DateTime.DaysInMonth(d.Year, d.Month));
         private static DateTime FirstOfNextMonth(DateTime d) => new DateTime(d.Year, d.Month, 1).AddMonths(1);
 
@@ -160,7 +176,8 @@ namespace WorkNest.Application.Helpers
         }
 
         /// <summary>Works out every column for validated rows (see the class summary for the formulas).</summary>
-        public static RentScheduleDto Compute(IReadOnlyList<Period> periods, Inputs inputs, IReadOnlyList<ScheduleInputRow> rows, decimal defaultSecurityDeposit)
+        public static RentScheduleDto Compute(IReadOnlyList<Period> periods, Inputs inputs, IReadOnlyList<ScheduleInputRow> rows, decimal defaultSecurityDeposit,
+            ScheduleOffer? offer = null)
         {
             var dto = new RentScheduleDto
             {
@@ -170,27 +187,41 @@ namespace WorkNest.Application.Helpers
             foreach (var p in periods)
             {
                 var r = rows.First(x => x.RowNo == p.RowNo);
-                dto.Rows.Add(ComputeRow(p.RowNo, p.Start, p.End, p.Fraction, p.IsShort, p.Label, inputs, r.DiscountType, r.DiscountValue, r.SecurityDeposit));
+                dto.Rows.Add(ComputeRow(p.RowNo, p.Start, p.End, p.Fraction, p.IsShort, p.Label, inputs, r.DiscountType, r.DiscountValue, r.SecurityDeposit, offer));
             }
             dto.Totals = TotalsOf(dto.Rows);
             return dto;
         }
 
         private static ScheduleRowDto ComputeRow(int rowNo, DateTime start, DateTime end, decimal fraction, bool isShort, string label,
-            Inputs inputs, string? discountType, decimal discountValue, decimal? deposit)
+            Inputs inputs, string? discountType, decimal discountValue, decimal? deposit, ScheduleOffer? offer = null)
         {
             decimal monthly = R2(inputs.PerSeatPrice * inputs.Seats * fraction);
             decimal service = R2(inputs.SupportRate * inputs.Seats * fraction);
             string type = NormalizeType(discountType);
             decimal discount = type == Amount ? Math.Min(Math.Max(0m, discountValue), monthly) : R2(monthly * Math.Clamp(discountValue, 0m, 100m) / 100m);
-            decimal after = monthly - discount;
+            decimal roomRent = Math.Max(0m, monthly - service);
+
+            // The offer (OFFER_02) takes ROOM RENT only (never the service charge), added to the manual discount; together they never take the
+            // rent below 0: the MANUAL part is reduced first.
+            decimal? offerDiscount = null;
+            if (offer != null && offer.AppliesTo(end))
+            {
+                decimal o = Services.OfferPricing.RowOfferDiscount(offer.Type, offer.Value, roomRent, fraction);
+                if (o > 0m)
+                {
+                    (discount, o) = Services.OfferPricing.ClampDiscounts(monthly, discount, o);
+                    offerDiscount = o;
+                }
+            }
+            decimal after = monthly - discount - (offerDiscount ?? 0m);
             decimal tax = R2(service * inputs.TaxPercent / 100m);
             return new ScheduleRowDto
             {
                 RowNo = rowNo, Label = label, PeriodStart = DateOnly.FromDateTime(start), PeriodEnd = DateOnly.FromDateTime(end),
                 MonthFraction = fraction, IsShort = isShort,
-                MonthlyRent = monthly, ServiceCharge = service, RoomRent = Math.Max(0m, monthly - service),
-                DiscountType = type, DiscountValue = discountValue, DiscountAmount = discount,
+                MonthlyRent = monthly, ServiceCharge = service, RoomRent = roomRent,
+                DiscountType = type, DiscountValue = discountValue, DiscountAmount = discount, OfferDiscount = offerDiscount,
                 RentAfterDiscount = after, Tax = tax, SecurityDeposit = deposit is > 0m ? deposit : null,
                 Total = after + tax + (deposit ?? 0m)
             };
@@ -203,6 +234,7 @@ namespace WorkNest.Application.Helpers
             {
                 MonthlyRent = list.Sum(r => r.MonthlyRent),
                 DiscountAmount = list.Sum(r => r.DiscountAmount),
+                OfferDiscount = list.Sum(r => r.OfferDiscount ?? 0m),
                 RentAfterDiscount = list.Sum(r => r.RentAfterDiscount),
                 SecurityDeposit = list.Sum(r => r.SecurityDeposit ?? 0m),
                 Tax = list.Sum(r => r.Tax),
@@ -218,7 +250,7 @@ namespace WorkNest.Application.Helpers
                 RowNo = r.RowNo, PeriodStart = r.PeriodStart.ToDateTime(TimeOnly.MinValue), PeriodEnd = r.PeriodEnd.ToDateTime(TimeOnly.MinValue),
                 MonthFraction = Math.Round(r.MonthFraction, 6, MidpointRounding.AwayFromZero),
                 MonthlyRent = r.MonthlyRent, ServiceCharge = r.ServiceCharge, RoomRent = r.RoomRent,
-                DiscountType = r.DiscountType, DiscountValue = r.DiscountValue, DiscountAmount = r.DiscountAmount,
+                DiscountType = r.DiscountType, DiscountValue = r.DiscountValue, DiscountAmount = r.DiscountAmount, OfferDiscount = r.OfferDiscount,
                 RentAfterDiscount = r.RentAfterDiscount, Tax = r.Tax, SecurityDeposit = r.SecurityDeposit, Total = r.Total
             }).ToList();
 
@@ -240,7 +272,7 @@ namespace WorkNest.Application.Helpers
                     PeriodStart = DateOnly.FromDateTime(r.PeriodStart), PeriodEnd = DateOnly.FromDateTime(r.PeriodEnd),
                     MonthFraction = fraction, IsShort = isShort,
                     MonthlyRent = r.MonthlyRent, ServiceCharge = r.ServiceCharge, RoomRent = r.RoomRent,
-                    DiscountType = r.DiscountType, DiscountValue = r.DiscountValue, DiscountAmount = r.DiscountAmount,
+                    DiscountType = r.DiscountType, DiscountValue = r.DiscountValue, DiscountAmount = r.DiscountAmount, OfferDiscount = r.OfferDiscount,
                     RentAfterDiscount = r.RentAfterDiscount, Tax = r.Tax, SecurityDeposit = r.SecurityDeposit, Total = r.Total
                 });
             }
