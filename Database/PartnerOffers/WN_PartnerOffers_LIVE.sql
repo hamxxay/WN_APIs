@@ -73,7 +73,7 @@ BEGIN
         TermsAndConditions    NVARCHAR(MAX)  NULL,
         HowToClaim            NVARCHAR(MAX)  NULL,
         WebsiteUrl            NVARCHAR(300)  NULL,              -- http:// or https:// only
-        ImagePath             NVARCHAR(400)  NULL,              -- relative to the API's wwwroot, e.g. 'Offers/3f2c....webp'
+        ImagePath             NVARCHAR(400)  NULL,              -- logo file name, e.g. '3f2c....webp' (stored outside wwwroot, see PartnerOfferStorage)
         ValidAt               NVARCHAR(150)  NULL,              -- where the partner honours it, e.g. 'I-8 outlet', 'All branches'
         ValidFrom             DATE           NULL,              -- NULL = no start date
         ValidTo               DATE           NULL,              -- NULL = no end date

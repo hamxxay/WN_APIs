@@ -1,55 +1,81 @@
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using WorkNest.Application.Interfaces;
+using WorkNest.Common.Configurations;
 
 namespace WorkNest.Infrastructure.ExternalServices.FileStorage
 {
     /// <summary>
-    /// Partner offer images, kept in the API's wwwroot/Offers folder so UseStaticFiles serves them (they are shown to customers).
-    /// The stored path is relative to wwwroot with forward slashes, e.g. "Offers/3f2c9a....webp". The file name is always a new
-    /// GUID: nothing from the uploaded file name is used. Delete only touches files inside the Offers folder.
+    /// Partner offer logos, stored outside wwwroot like KYC documents ("PartnerOfferStorage": RootPath, MaxFileSizeBytes,
+    /// AllowedExtensions; default App_Data/Partner Offers under the content root). The database keeps only the file name, which
+    /// is always a new GUID plus the extension found from the file's content (e.g. "3f2c9a...e1.png"); nothing from the uploaded
+    /// file name is used. Files are served by GET api/partner-offers/images/{fileName}. Only names of that exact shape are read
+    /// or deleted, so a path can never leave the folder.
     /// </summary>
     public sealed class LocalPartnerOfferImageStorage : IPartnerOfferImageStorage
     {
-        public const string FolderName = "Offers";
-        private readonly string _folder;
+        private static readonly Regex StoredName = new(@"^[0-9a-f]{32}\.(jpg|png|webp)$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        private readonly string _root;
+        private readonly HashSet<string> _allowed;
         private readonly ILogger<LocalPartnerOfferImageStorage> _log;
 
-        public LocalPartnerOfferImageStorage(IWebHostEnvironment env, ILogger<LocalPartnerOfferImageStorage> log)
+        public LocalPartnerOfferImageStorage(IWebHostEnvironment env, IOptions<PartnerOfferStorageSettings> settings, ILogger<LocalPartnerOfferImageStorage> log)
         {
             _log = log;
-            var webRoot = string.IsNullOrWhiteSpace(env.WebRootPath) ? Path.Combine(env.ContentRootPath, "wwwroot") : env.WebRootPath;
-            _folder = Path.GetFullPath(Path.Combine(webRoot, FolderName));
+            var s = settings.Value;
+            var configPath = string.IsNullOrWhiteSpace(s.RootPath) ? "App_Data/Partner Offers" : s.RootPath;
+            _root = Path.GetFullPath(Path.IsPathRooted(configPath) ? configPath : Path.Combine(env.ContentRootPath, configPath));
+            MaxFileSizeBytes = s.MaxFileSizeBytes > 0 ? s.MaxFileSizeBytes : 2 * 1024 * 1024;
+            _allowed = new HashSet<string>(
+                (s.AllowedExtensions is { Length: > 0 } ? s.AllowedExtensions : new[] { ".jpg", ".jpeg", ".png", ".webp" })
+                    .Select(e => "." + e.Trim().TrimStart('.').ToLowerInvariant()),
+                StringComparer.OrdinalIgnoreCase);
+        }
+
+        public long MaxFileSizeBytes { get; }
+
+        public bool IsAllowedExtension(string extension)
+        {
+            var ext = "." + extension.Trim().TrimStart('.').ToLowerInvariant();
+            // ".jpg" and ".jpeg" are the same type: allowing either allows both.
+            if (ext is ".jpg" or ".jpeg") return _allowed.Contains(".jpg") || _allowed.Contains(".jpeg");
+            return _allowed.Contains(ext);
         }
 
         public async Task<string> SaveAsync(Stream content, string extension, CancellationToken ct = default)
         {
-            var ext = extension.StartsWith('.') ? extension.ToLowerInvariant() : "." + extension.ToLowerInvariant();
+            var ext = "." + extension.Trim().TrimStart('.').ToLowerInvariant();
+            if (ext == ".jpeg") ext = ".jpg";
             if (ext is not (".jpg" or ".png" or ".webp")) throw new ArgumentException("Unsupported image type.", nameof(extension));
 
-            Directory.CreateDirectory(_folder);
+            Directory.CreateDirectory(_root);
             var fileName = $"{Guid.NewGuid():N}{ext}";
-            var fullPath = Path.Combine(_folder, fileName);
-            await using (var dest = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            await using (var dest = new FileStream(Path.Combine(_root, fileName), FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 await content.CopyToAsync(dest, ct);
-            return $"{FolderName}/{fileName}";
+            return fileName;
         }
 
-        public void Delete(string? relativePath)
+        public string? ResolvePath(string? fileName)
         {
-            if (string.IsNullOrWhiteSpace(relativePath)) return;
+            if (string.IsNullOrWhiteSpace(fileName) || !StoredName.IsMatch(fileName)) return null;
+            var full = Path.Combine(_root, fileName);
+            return File.Exists(full) ? full : null;
+        }
+
+        public void Delete(string? fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName) || !StoredName.IsMatch(fileName)) return;   // not one of ours
             try
             {
-                var name = Path.GetFileName(relativePath.Replace('\\', '/'));
-                if (string.IsNullOrEmpty(name) || !relativePath.Replace('\\', '/').Equals($"{FolderName}/{name}", StringComparison.OrdinalIgnoreCase))
-                    return;   // not one of ours
-                var fullPath = Path.GetFullPath(Path.Combine(_folder, name));
-                if (!fullPath.StartsWith(_folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return;
-                if (File.Exists(fullPath)) File.Delete(fullPath);
+                var full = Path.Combine(_root, fileName);
+                if (File.Exists(full)) File.Delete(full);
             }
             catch (Exception ex)
             {
-                _log.LogWarning(ex, "Partner offer image {Path} could not be deleted.", relativePath);
+                _log.LogWarning(ex, "Partner offer image {File} could not be deleted.", fileName);
             }
         }
     }

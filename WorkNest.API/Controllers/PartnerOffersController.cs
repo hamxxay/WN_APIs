@@ -58,6 +58,27 @@ namespace WorkNest.API.Controllers
                 return Ok(ApiResponse.Ok(Array.Empty<PartnerOfferCustomerDto>()));   // not set up yet: nothing to show
             }
         }
+
+        /// <summary>
+        /// A partner offer logo (stored outside wwwroot, see PartnerOfferStorage settings). Anonymous because an &lt;img&gt; tag
+        /// cannot send the sign-in token; logos are public brand images and the file names are random GUIDs. Only names of the
+        /// stored shape ("&lt;32 hex&gt;.jpg|png|webp") are served. A name never changes content, so browsers may cache it for a year.
+        /// </summary>
+        [HttpGet("images/{fileName}")]
+        [AllowAnonymous]
+        [ResponseCache(Duration = 31536000, Location = ResponseCacheLocation.Any)]
+        public IActionResult Image(string fileName, [FromServices] IPartnerOfferImageStorage images)
+        {
+            var path = images.ResolvePath(fileName);
+            if (path == null) return NotFound();
+            var contentType = Path.GetExtension(path).ToLowerInvariant() switch
+            {
+                ".png" => "image/png",
+                ".webp" => "image/webp",
+                _ => "image/jpeg"
+            };
+            return PhysicalFile(path, contentType);
+        }
     }
 
     /// <summary>
@@ -73,7 +94,11 @@ namespace WorkNest.API.Controllers
     public class PartnerOffersAdminController : ControllerBase
     {
         public const string AdminRoles = "super_admin,SuperAdmin,sales_executive,SalesExecutive";
-        public const long MaxImageBytes = 2 * 1024 * 1024;
+        /// <summary>Hard ceiling on an upload request; the real limit is PartnerOfferStorage:MaxFileSizeBytes.</summary>
+        public const long MaxUploadRequestBytes = 10 * 1024 * 1024;
+
+        private static string SizeText(long bytes) =>
+            bytes >= 1024 * 1024 ? $"{bytes / (1024.0 * 1024):0.#} MB" : $"{Math.Max(1, bytes / 1024)} KB";
 
         private readonly IPartnerOffersRepository _offers;
         private readonly IPartnerOfferImageStorage _images;
@@ -135,20 +160,23 @@ namespace WorkNest.API.Controllers
         });
 
         /// <summary>
-        /// Upload (or replace) the offer's image: one file named "file", JPG / PNG / WebP, at most 2 MB. Checked by its content,
-        /// not only its name. Saved under a new unique name; the old file is deleted once the database points at the new one.
+        /// Upload (or replace) the offer's logo: one file named "file". Type and size come from the PartnerOfferStorage settings
+        /// (default JPG / PNG / WebP, at most 2 MB); the type is checked by the file's content, not only its name. Saved outside
+        /// wwwroot under a new unique name; the old file is deleted once the database points at the new one.
         /// </summary>
         [HttpPost("{id:int}/image")]
-        [RequestSizeLimit(MaxImageBytes + 64 * 1024)]
+        [RequestSizeLimit(MaxUploadRequestBytes)]
         public Task<IActionResult> UploadImage(int id, IFormFile? file, CancellationToken ct = default) => Run(async caller =>
         {
+            var maxBytes = Math.Min(_images.MaxFileSizeBytes, MaxUploadRequestBytes - 64 * 1024);
             if (file == null || file.Length == 0) return BadRequest(ApiResponse.Fail("Choose an image to upload."));
-            if (file.Length > MaxImageBytes) return BadRequest(ApiResponse.Fail("The image can be at most 2 MB."));
+            if (file.Length > maxBytes) return BadRequest(ApiResponse.Fail($"The image can be at most {SizeText(maxBytes)}."));
 
             using var buffer = new MemoryStream((int)file.Length);
             await using (var s = file.OpenReadStream()) await s.CopyToAsync(buffer, ct);
             var extension = DetectImageExtension(buffer.GetBuffer().AsSpan(0, (int)buffer.Length));
-            if (extension == null) return BadRequest(ApiResponse.Fail("Only JPG, PNG or WebP images are allowed."));
+            if (extension == null || !_images.IsAllowedExtension(extension))
+                return BadRequest(ApiResponse.Fail("Only JPG, PNG or WebP images are allowed."));
 
             buffer.Position = 0;
             var newPath = await _images.SaveAsync(buffer, extension, ct);

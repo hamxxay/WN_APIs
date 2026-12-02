@@ -56,5 +56,3 @@ Sp.sql
 !WorkNest.Tests/SalesExecutiveManagerTests.cs
 !WorkNest.Tests/PartnerOffersTests.cs
 
-# Partner offer images uploaded through the CMS (served from wwwroot, never committed)
-**/wwwroot/Offers/

@@ -4,9 +4,11 @@ using System.IO;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Moq;
 using WorkNest.API.Controllers;
 using WorkNest.Application.DTOs.PartnerOffers;
+using WorkNest.Common.Configurations;
 using WorkNest.Infrastructure.ExternalServices.FileStorage;
 
 namespace WorkNest.Tests
@@ -121,40 +123,66 @@ namespace WorkNest.Tests
             Assert.Null(PartnerOffersAdminController.DetectImageExtension(Array.Empty<byte>()));
         }
 
+        private static LocalPartnerOfferImageStorage Storage(string contentRoot, PartnerOfferStorageSettings settings)
+        {
+            var env = new Mock<IWebHostEnvironment>();
+            env.SetupGet(e => e.ContentRootPath).Returns(contentRoot);
+            return new LocalPartnerOfferImageStorage(env.Object, Options.Create(settings), NullLogger<LocalPartnerOfferImageStorage>.Instance);
+        }
+
         [Fact]
-        public async Task ImageStorageSavesUnderOffersAndDeletesOnlyItsOwnFiles()
+        public async Task ImageStorageUsesItsRootOutsideWwwrootAndTouchesOnlyItsOwnFiles()
         {
             var root = Path.Combine(Path.GetTempPath(), "wn-po-" + Guid.NewGuid().ToString("N"));
-            var webRoot = Path.Combine(root, "wwwroot");
-            Directory.CreateDirectory(webRoot);
-            var outside = Path.Combine(webRoot, "keep.txt");
+            var store = Path.Combine(root, "App_Data", "Partner Offers");
+            Directory.CreateDirectory(store);
+            var outside = Path.Combine(root, "App_Data", "keep.txt");
             File.WriteAllText(outside, "keep");
             try
             {
-                var env = new Mock<IWebHostEnvironment>();
-                env.SetupGet(e => e.WebRootPath).Returns(webRoot);
-                env.SetupGet(e => e.ContentRootPath).Returns(root);
-                var storage = new LocalPartnerOfferImageStorage(env.Object, NullLogger<LocalPartnerOfferImageStorage>.Instance);
+                var storage = Storage(root, new PartnerOfferStorageSettings());   // defaults: App_Data/Partner Offers
 
-                var path = await storage.SaveAsync(new MemoryStream(new byte[] { 1, 2, 3 }), ".png");
-                Assert.StartsWith("Offers/", path);
-                Assert.EndsWith(".png", path);
-                var full = Path.Combine(webRoot, path.Replace('/', Path.DirectorySeparatorChar));
+                var name = await storage.SaveAsync(new MemoryStream(new byte[] { 1, 2, 3 }), ".png");
+                Assert.Matches("^[0-9a-f]{32}\\.png$", name);
+                var full = Path.Combine(store, name);
+                Assert.True(File.Exists(full));
+                Assert.Equal(full, storage.ResolvePath(name));
+                Assert.False(Directory.Exists(Path.Combine(root, "wwwroot")));
+
+                Assert.Equal(".jpg", Path.GetExtension(await storage.SaveAsync(new MemoryStream(new byte[] { 1 }), "jpeg")));
+
+                foreach (var bad in new[] { "../keep.txt", "..\\keep.txt", "keep.txt", "Offers/" + name, name.ToUpperInvariant(), name + ".exe" })
+                {
+                    Assert.Null(storage.ResolvePath(bad));
+                    storage.Delete(bad);
+                }
+                Assert.True(File.Exists(outside));
                 Assert.True(File.Exists(full));
 
-                storage.Delete("../keep.txt");
-                storage.Delete("Offers/../keep.txt");
-                storage.Delete("keep.txt");
-                Assert.True(File.Exists(outside));
-
-                storage.Delete(path);
+                storage.Delete(name);
                 Assert.False(File.Exists(full));
-                storage.Delete(path);   // already gone: no error
+                Assert.Null(storage.ResolvePath(name));
+                storage.Delete(name);   // already gone: no error
             }
             finally
             {
                 Directory.Delete(root, recursive: true);
             }
+        }
+
+        [Fact]
+        public void ImageStorageFollowsTheConfiguredLimits()
+        {
+            var root = Path.Combine(Path.GetTempPath(), "wn-po-" + Guid.NewGuid().ToString("N"));
+            var s = Storage(root, new PartnerOfferStorageSettings { MaxFileSizeBytes = 512 * 1024, AllowedExtensions = new[] { ".png", "jpeg" } });
+            Assert.Equal(512 * 1024, s.MaxFileSizeBytes);
+            Assert.True(s.IsAllowedExtension(".png"));
+            Assert.True(s.IsAllowedExtension(".jpg"));     // jpeg allowed = jpg allowed
+            Assert.False(s.IsAllowedExtension(".webp"));
+
+            var defaults = Storage(root, new PartnerOfferStorageSettings());
+            Assert.Equal(2 * 1024 * 1024, defaults.MaxFileSizeBytes);
+            Assert.True(defaults.IsAllowedExtension("webp"));
         }
     }
 }

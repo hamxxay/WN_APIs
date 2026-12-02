@@ -35,13 +35,22 @@ namespace WorkNest.Application.Interfaces
         Task<string?> UpdateImageAsync(int id, string? imagePath, PartnerOfferCaller caller, CancellationToken ct = default);
     }
 
-    /// <summary>Saves and deletes partner offer images (under the API's wwwroot/Offers folder).</summary>
+    /// <summary>
+    /// Saves, finds and deletes partner offer logos. They are stored outside wwwroot ("PartnerOfferStorage" settings, like KYC
+    /// documents) and served by GET api/partner-offers/images/{fileName}. The database keeps only the file name.
+    /// </summary>
     public interface IPartnerOfferImageStorage
     {
-        /// <summary>Saves the image under a new unique name; returns the relative path to store, e.g. "Offers/3f2c....webp".</summary>
+        /// <summary>The largest upload allowed (PartnerOfferStorage:MaxFileSizeBytes).</summary>
+        long MaxFileSizeBytes { get; }
+        /// <summary>True when the type is in PartnerOfferStorage:AllowedExtensions (".jpg" and ".jpeg" count as one).</summary>
+        bool IsAllowedExtension(string extension);
+        /// <summary>Saves the image under a new unique name; returns the file name to store, e.g. "3f2c....webp".</summary>
         Task<string> SaveAsync(Stream content, string extension, CancellationToken ct = default);
-        /// <summary>Deletes a stored image. Paths outside the Offers folder are ignored. Never throws.</summary>
-        void Delete(string? relativePath);
+        /// <summary>Full path of a stored image, or null when the name is not one of ours or the file is gone.</summary>
+        string? ResolvePath(string? fileName);
+        /// <summary>Deletes a stored image. Names that are not ours are ignored. Never throws.</summary>
+        void Delete(string? fileName);
     }
 
     /// <summary>The setup script has not run (SQL errors 208 / 2812).</summary>

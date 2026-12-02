@@ -17,7 +17,7 @@ namespace WorkNest.Application.DTOs.PartnerOffers
         public string? TermsAndConditions { get; set; }
         public string? HowToClaim { get; set; }
         public string? WebsiteUrl { get; set; }
-        /// <summary>Relative to the API's site root, e.g. "Offers/3f2c....webp". Null = no image.</summary>
+        /// <summary>Logo file name, e.g. "3f2c....webp", served by GET api/partner-offers/images/{name}. Null = no image.</summary>
         public string? ImagePath { get; set; }
         /// <summary>Where the partner honours the offer, e.g. "I-8 outlet", "All branches". Null = not stated.</summary>
         public string? ValidAt { get; set; }
