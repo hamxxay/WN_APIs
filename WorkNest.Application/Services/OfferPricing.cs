@@ -53,6 +53,19 @@ namespace WorkNest.Application.Services
         }
 
         /// <summary>
+        /// The offer's discount on ONE row of a rent-schedule table. <paramref name="rowRoomRent"/> = the row's monthly rent less its service
+        /// charge (both already scaled by the row's month fraction); <paramref name="fraction"/> = the row's month fraction (1 for a full month).
+        /// PERCENT = ROUND(room rent x v / 100, 2); FIXED = ROUND(MIN(v x fraction, room rent), 2): a part month is discounted in proportion.
+        /// </summary>
+        public static decimal RowOfferDiscount(string? type, decimal value, decimal rowRoomRent, decimal fraction)
+        {
+            if (value <= 0m || rowRoomRent <= 0m || fraction <= 0m) return 0m;
+            if (IsPercent(type)) return Round2(rowRoomRent * Math.Min(value, 100m) / 100m);
+            if (IsFixed(type)) return Round2(Math.Min(value * Math.Min(fraction, 1m), rowRoomRent));
+            return 0m;
+        }
+
+        /// <summary>
         /// Net room rent never below 0: when manual + offer exceed <paramref name="roomRent"/>, the MANUAL part is reduced
         /// first, then the offer. Returns the discounts to use.
         /// </summary>
@@ -81,6 +94,19 @@ namespace WorkNest.Application.Services
             if (IsPercent(type)) result = baseDeposit * (1m - Math.Min(value, 100m) / 100m);
             else if (IsFixed(type)) result = baseDeposit - value * depositMonths;
             return Round2(Math.Max(0m, result));
+        }
+
+        /// <summary>
+        /// The deposit before the offer, from the final (reduced) one: the inverse of <see cref="Deposit"/> (used when a quotation past its validity is
+        /// converted and its table must go back to the full deposit). Not applied to the deposit: unchanged. A deposit the offer cut to 0 cannot be
+        /// recovered exactly and stays 0.
+        /// </summary>
+        public static decimal UndoDeposit(decimal finalDeposit, int depositMonths, string? type, decimal value, bool applyToDeposit)
+        {
+            if (finalDeposit <= 0m || !applyToDeposit || value <= 0m) return Round2(Math.Max(0m, finalDeposit));
+            if (IsPercent(type)) return value >= 100m ? Round2(finalDeposit) : Round2(finalDeposit / (1m - value / 100m));
+            if (IsFixed(type)) return Round2(finalDeposit + value * Math.Max(0, depositMonths));
+            return Round2(finalDeposit);
         }
 
         /// <summary>The manual discount on ONE month of rent (the existing rule: a percentage of the monthly rent, or a fixed PKR amount per month, at most the rent).</summary>

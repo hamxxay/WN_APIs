@@ -19,6 +19,8 @@ namespace WorkNest.Application.Interfaces
         public decimal SecurityDepositRequired { get; set; }
         /// <summary>TRF_02: transfer credit left on this booking (WN_Bookings.TransferCreditBalance), 0 before the script runs.</summary>
         public decimal TransferCreditBalance { get; set; }
+        /// <summary>The booking's offer snapshot (OFFER_01); null = no offer. A table booking whose rows carry an offer part marks its invoices with it.</summary>
+        public WorkNest.Application.DTOs.Offers.OfferSnapshot? Offer { get; set; }
         public decimal ResolvedSecurityDeposit { get; set; }
         public int Seats { get; set; } = 1;
         public decimal SupportRate { get; set; } = 2000m;

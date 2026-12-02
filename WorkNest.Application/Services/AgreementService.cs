@@ -154,7 +154,7 @@ namespace WorkNest.Application.Services
             if (q.OfferId.HasValue)
             {
                 request.OfferNote = $"{q.OfferName}, {OfferPricing.Describe(q.OfferDiscountType, q.OfferDiscountValue ?? 0m, q.OfferApplyTo, q.OfferApplyToDeposit == true)}";
-                if (string.Equals(q.OfferApplyTo, OfferPricing.WholeTerm, StringComparison.OrdinalIgnoreCase) && q.FinalMonthlyRent is > 0m)
+                if (q.Schedule == null && string.Equals(q.OfferApplyTo, OfferPricing.WholeTerm, StringComparison.OrdinalIgnoreCase) && q.FinalMonthlyRent is > 0m)   // a table's fee is its own (set above)
                     request.FeeAmount = q.FinalMonthlyRent.Value;
             }
 

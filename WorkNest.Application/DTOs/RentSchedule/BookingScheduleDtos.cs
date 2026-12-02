@@ -36,7 +36,11 @@ namespace WorkNest.Application.DTOs.RentSchedule
         public decimal MonthlyRent { get; set; }
         public decimal ServiceCharge { get; set; }
         public decimal RoomRent { get; set; }
+        /// <summary>The MANUAL discount of the month.</summary>
         public decimal DiscountAmount { get; set; }
+        /// <summary>OFFER_02: the offer's part of the month's discount (room rent only), copied from the quotation. Null = none. Never typed by users.</summary>
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public decimal? OfferDiscount { get; set; }
         public decimal RentAfterDiscount { get; set; }
         public decimal Tax { get; set; }
         public decimal Total { get; set; }
@@ -58,6 +62,8 @@ namespace WorkNest.Application.DTOs.RentSchedule
     {
         public decimal MonthlyRent { get; set; }
         public decimal DiscountAmount { get; set; }
+        /// <summary>OFFER_02: the offer's discounts over the table (0 = none).</summary>
+        public decimal OfferDiscount { get; set; }
         public decimal RentAfterDiscount { get; set; }
         public decimal SecurityDeposit { get; set; }
         public decimal Tax { get; set; }

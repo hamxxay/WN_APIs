@@ -48,6 +48,51 @@ namespace WorkNest.Application.Services
 
         public Task<bool> IsRentScheduleSetUpAsync() => ScheduleSetUpAsync();
 
+        /// <summary>True once OFFER_02 has run (never throws: a problem reading it means "not yet": offers are then not applied to table quotations).</summary>
+        private async Task<bool> OfferColumnReadyAsync()
+        {
+            if (_schedules == null) return false;
+            try { return await _schedules.HasOfferColumnAsync(); } catch (Exception) { return false; }
+        }
+
+        /// <summary>
+        /// The offer a table quotation is worked out with (OFFER_02), never anything the client sent: the offer running NOW for the space's location, or,
+        /// for a new version, the source's snapshot while the space and base price are unchanged (rule 9b; never a new running offer). Null = no offer
+        /// (meeting room, no running offer, OFFER_02 not run yet).
+        /// </summary>
+        private async Task<OfferDto?> ResolveTableOfferAsync(QuotationRequest request, Pricing pr, VersionTarget? version)
+        {
+            if (pr.Space.Category == "MeetingRoom" || _offers == null || !await OfferColumnReadyAsync()) return null;
+            if (version != null)
+            {
+                var src = version.SourceOffer;
+                bool samePlace = request.SpaceId == version.SourceSpaceId
+                    && (version.SourcePerSeat == null || Math.Abs(pr.PerSeatBasePrice - version.SourcePerSeat.Value) <= 0.005m);
+                if (src == null || !src.HasOffer || !samePlace) return null;
+                return new OfferDto
+                {
+                    OfferId = src.OfferId!.Value, Name = src.OfferName ?? "", DiscountType = src.OfferDiscountType ?? "PERCENT",
+                    DiscountValue = src.OfferDiscountValue ?? 0m, ApplyTo = src.OfferApplyTo ?? "FIRST_PERIOD", ApplyToDeposit = src.OfferApplyToDeposit ?? false
+                };
+            }
+            return await _offers.GetRunningAsync(pr.SpaceLocationId, _clock.Now);
+        }
+
+        /// <summary>The offer (as stored on a quotation: type, value, apply-to) as the table maths wants it, for the quotation's own start and billing period.</summary>
+        private static RentSchedule.ScheduleOffer? StoredTableOffer(QuotationResponse q) =>
+            q.OfferId is > 0 && (q.OfferDiscountValue ?? 0m) > 0m
+                ? RentSchedule.ScheduleOffer.From(q.OfferDiscountType, q.OfferDiscountValue ?? 0m, q.OfferApplyTo, q.StartDateTime, q.BillingPeriodMonths > 0 ? q.BillingPeriodMonths : 3)
+                : null;
+
+        /// <summary>The snapshot columns of a table quotation: the offer's figures are the table's TOTALS (the rent differs from month to month, so there is no single "final monthly rent").</summary>
+        private static OfferSnapshot TableSnapshot(OfferDto offer, ScheduleTotalsDto t) => new()
+        {
+            OfferId = offer.OfferId, OfferName = offer.Name, OfferDiscountType = offer.DiscountType, OfferDiscountValue = offer.DiscountValue,
+            OfferApplyTo = offer.ApplyTo, OfferApplyToDeposit = offer.ApplyToDeposit,
+            OfferDiscountAmount = t.OfferDiscount, ManualDiscountAmount = t.DiscountAmount,
+            FinalMonthlyRent = null, FinalSecurityDeposit = t.SecurityDeposit
+        };
+
         private async Task<string?> UserNameAsync(int? userId)
         {
             if (userId is not > 0) return null;
@@ -195,16 +240,28 @@ namespace WorkNest.Application.Services
         }
 
         /// <summary>The month-by-month table for a form: the user's rows (validated) or the default table built from the form's discount and deposit.</summary>
-        private async Task<RentScheduleDto> BuildScheduleAsync(QuotationRequest request, Pricing pr, IReadOnlyList<ScheduleInputRow>? rows)
+        private async Task<RentScheduleDto> BuildScheduleAsync(QuotationRequest request, Pricing pr, IReadOnlyList<ScheduleInputRow>? rows, OfferDto? offer = null)
         {
             var periods = RentSchedule.BuildPeriods(request.StartDateTime, request.EndDateTime);
             var (taxPct, taxApplicable) = await _db.GetSupportTaxRateAsync(null, request.SpaceId);
             var inputs = new RentSchedule.Inputs(pr.PerSeatBasePrice, pr.Capacity, RentSchedule.DefaultSupportRate, taxApplicable ? taxPct : 0m);
+
+            // OFFER_02: the offer takes room rent only, per row (the first invoice's rows for FIRST_PERIOD, every row for WHOLE_TERM); with "apply to
+            // deposit" the table's deposit is reduced exactly as for a quotation without a table (OfferPricing.Deposit). The deposits in the rows are FINAL.
+            RentSchedule.ScheduleOffer? tableOffer = null;
+            decimal deposit = pr.SecurityDeposit;
+            if (offer != null)
+            {
+                int bpm = request.BillingPeriodMonths is > 0 ? request.BillingPeriodMonths.Value : 3;
+                tableOffer = RentSchedule.ScheduleOffer.From(offer.DiscountType, offer.DiscountValue, offer.ApplyTo, request.StartDateTime, bpm);
+                deposit = OfferPricing.Deposit(pr.SecurityDeposit, pr.SecurityDepositMonths, offer.DiscountType, offer.DiscountValue, offer.ApplyToDeposit);
+            }
+
             var input = rows == null
-                ? RentSchedule.DefaultRows(periods, pr.DiscountType, pr.DiscountValue, pr.SecurityDeposit)
-                : RentSchedule.ValidateRows(periods, rows, request.SecurityDepositOverride ?? pr.SecurityDeposit);   // clients send the override when the user changes the total
-            var computed = RentSchedule.Compute(periods, inputs, input, pr.SecurityDeposit);
-            ApplyDiscountCap(computed, pr.MaxDiscountCap);
+                ? RentSchedule.DefaultRows(periods, pr.DiscountType, pr.DiscountValue, deposit)
+                : RentSchedule.ValidateRows(periods, rows, request.SecurityDepositOverride ?? deposit);   // clients send the override when the user changes the total
+            var computed = RentSchedule.Compute(periods, inputs, input, deposit, tableOffer);
+            ApplyDiscountCap(computed, pr.MaxDiscountCap);   // the cap checks the MANUAL discount only (Totals.DiscountAmount)
             return computed;
         }
 
@@ -242,7 +299,24 @@ namespace WorkNest.Application.Services
             SecurityDepositRules.EnsureValidMonths(request.SecurityDepositMonths);
             var pr = await ResolvePricingAsync(request);
             if (pr.Space.Category == "MeetingRoom") throw new ArgumentException("A meeting room has no rent schedule.");
-            return await BuildScheduleAsync(request, pr, request.Rows);
+            // A preview made for a new version of a quotation follows the version rule (rule 9b), so it shows what saving will give.
+            VersionTarget? version = null;
+            if (request.SourceQuotationId is > 0)
+            {
+                var source = await _db.GetQuotationByIdAsync(request.SourceQuotationId.Value);
+                if (source != null)
+                {
+                    OfferSnapshot? srcOffer = null;
+                    if (_offers != null)
+                    {
+                        try { if ((await _offers.GetSnapshotsAsync(OfferEntity.Quotation, new[] { request.SourceQuotationId.Value })).TryGetValue(request.SourceQuotationId.Value, out var s)) srcOffer = s; }
+                        catch (Exception) { srcOffer = null; }
+                    }
+                    decimal? srcPerSeat = source.TryGetValue("PerSeatBasePrice", out var ps) && ps != null && ps is not DBNull ? Convert.ToDecimal(ps) : null;
+                    version = new VersionTarget(request.SourceQuotationId.Value, source["QuotationNumber"]?.ToString() ?? "", 0, Convert.ToInt32(source["SpaceId"]), srcPerSeat, srcOffer, null);
+                }
+            }
+            return await BuildScheduleAsync(request, pr, request.Rows, await ResolveTableOfferAsync(request, pr, version));
         }
 
         /// <summary>The stored table of a quotation onto the response, and the table's totals onto the header figures (null schedule = an old quotation).</summary>
@@ -274,10 +348,23 @@ namespace WorkNest.Application.Services
                 dto.TaxAmountOnAdvanceRent = sched.Rows[0].Tax;
                 dto.TotalAmount = t.Total;
                 dto.TotalPayable = t.Total;
-                // the table replaces offers: nothing of an offer is shown
-                dto.OfferId = null; dto.OfferName = null; dto.OfferDiscountType = null; dto.OfferDiscountValue = null; dto.OfferApplyTo = null;
-                dto.OfferApplyToDeposit = null; dto.OfferDiscountAmount = null; dto.ManualDiscountAmount = null; dto.FinalMonthlyRent = null;
-                dto.FinalSecurityDeposit = null; dto.OfferFirstCycleDiscount = null; dto.ManualFirstCycleDiscount = null;
+                if (dto.OfferId is > 0 && t.OfferDiscount > 0m)
+                {
+                    // OFFER_02: the table carries the offer per month; the figures shown are the table's totals (there is no single final monthly rent)
+                    dto.OfferDiscountAmount = t.OfferDiscount; dto.ManualDiscountAmount = t.DiscountAmount; dto.FinalMonthlyRent = null;
+                    dto.FinalSecurityDeposit = t.SecurityDeposit;
+                    var firstEnd = BookingSchedules.BookingScheduleMath.FirstInvoicePeriod(dto.StartDateTime, dto.BillingPeriodMonths > 0 ? dto.BillingPeriodMonths : 3).End.Date;
+                    var firstRows = sched.Rows.Where(r => r.PeriodEnd.ToDateTime(TimeOnly.MinValue) <= firstEnd).ToList();
+                    dto.OfferFirstCycleDiscount = firstRows.Sum(r => r.OfferDiscount ?? 0m);
+                    dto.ManualFirstCycleDiscount = firstRows.Sum(r => r.DiscountAmount);
+                }
+                else
+                {
+                    // no offer on any month: nothing of an offer is shown
+                    dto.OfferId = null; dto.OfferName = null; dto.OfferDiscountType = null; dto.OfferDiscountValue = null; dto.OfferApplyTo = null;
+                    dto.OfferApplyToDeposit = null; dto.OfferDiscountAmount = null; dto.ManualDiscountAmount = null; dto.FinalMonthlyRent = null;
+                    dto.FinalSecurityDeposit = null; dto.OfferFirstCycleDiscount = null; dto.ManualFirstCycleDiscount = null;
+                }
             }
             catch (Exception) { /* display data here: a read problem shows the quotation without its table */ }
         }
@@ -307,7 +394,8 @@ namespace WorkNest.Application.Services
             if (summary.Length == 0) return (false, string.Empty);
 
             var inputs = new RentSchedule.Inputs(q.Schedule.PerSeatPrice, q.Schedule.Seats, q.Schedule.SupportRate, q.Schedule.TaxPercent);
-            var computed = RentSchedule.Compute(periods, inputs, valid, q.Schedule.DefaultSecurityDeposit);
+            // OFFER_02: the offer column is worked out again from the stored snapshot (never typed by anyone); the cap below still checks the manual part only.
+            var computed = RentSchedule.Compute(periods, inputs, valid, q.Schedule.DefaultSecurityDeposit, StoredTableOffer(q));
             // The sales manager is held to the same whole-contract cap as the executive.
             if (await StoredCapPercentAsync(q) is decimal capPct)
             {
@@ -315,8 +403,16 @@ namespace WorkNest.Application.Services
                 if (computed.OverDiscountCap) throw new QuotationApprovalRuleException(DiscountCapMessage(computed));
             }
             var t = computed.Totals;
+            OfferSnapshot? refreshed = null;
+            if (q.OfferId is > 0)
+                refreshed = new OfferSnapshot
+                {
+                    OfferId = q.OfferId, OfferName = q.OfferName, OfferDiscountType = q.OfferDiscountType, OfferDiscountValue = q.OfferDiscountValue,
+                    OfferApplyTo = q.OfferApplyTo, OfferApplyToDeposit = q.OfferApplyToDeposit,
+                    OfferDiscountAmount = t.OfferDiscount, ManualDiscountAmount = t.DiscountAmount, FinalMonthlyRent = null, FinalSecurityDeposit = t.SecurityDeposit
+                };
             await _schedules.ReplaceQuotationRowsAsync(quotationId, RentSchedule.ToStored(computed),
-                new QuotationScheduleHeader(t.MonthlyRent, t.DiscountAmount, t.SecurityDeposit, t.Total));
+                new QuotationScheduleHeader(t.MonthlyRent, t.DiscountAmount, t.SecurityDeposit, t.Total, refreshed));
             return (true, summary);
         }
 
@@ -345,11 +441,13 @@ namespace WorkNest.Application.Services
             decimal securityDeposit = pr.SecurityDeposit;
 
             // Rent schedule (CQ_01): a private office / shared space quotation gets the month-by-month table (the user's rows, or the
-            // default one built from the form). It replaces offers and the single manual discount. Meeting rooms and servers without the script: as before.
+            // default one built from the form). It replaces the single manual discount; a running offer applies to its rows (OFFER_02). Meeting rooms and servers without the script: as before.
             RentScheduleDto? schedule = null;
+            OfferDto? tableOffer = null;
             if (spaceDetails.Category != "MeetingRoom" && await ScheduleSetUpAsync())
             {
-                schedule = await BuildScheduleAsync(request, pr, request.Schedule);
+                tableOffer = await ResolveTableOfferAsync(request, pr, version);   // OFFER_02: null before the script has run
+                schedule = await BuildScheduleAsync(request, pr, request.Schedule, tableOffer);
                 if (schedule.OverDiscountCap) throw new ArgumentException(DiscountCapMessage(schedule));
                 // a discount anywhere in the table needs the reason too (same rules as the form's discount)
                 if (approvalSetUp && schedule.Totals.DiscountAmount > 0m && QuotationApprovalRules.ManualValueOf(request) <= 0m)
@@ -383,7 +481,13 @@ namespace WorkNest.Application.Services
                     securityDeposit = b.FinalSecurityDeposit;
                 }
             }
-            else if (spaceDetails.Category != "MeetingRoom" && _offers != null && schedule == null)
+            else if (schedule != null)
+            {
+                // OFFER_02: a table quotation carries the offer per row (already in the table); the snapshot columns hold the table's totals. An offer
+                // that took nothing off (no room rent) is not recorded.
+                if (tableOffer != null && schedule.Totals.OfferDiscount > 0m) offerSnapshot = TableSnapshot(tableOffer, schedule.Totals);
+            }
+            else if (spaceDetails.Category != "MeetingRoom" && _offers != null)
             {
                 var running = await _offers.GetRunningAsync(spaceLocationId, _clock.Now);
                 if (running != null)

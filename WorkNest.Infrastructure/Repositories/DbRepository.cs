@@ -545,6 +545,8 @@ namespace WorkNest.Infrastructure.Repositories
                 bool hasOffer = offerSnap?.HasOffer == true;
                 bool offerExpired = hasOffer && quotation.TryGetValue("ValidUntil", out var vuObj) && vuObj is not null && vuObj is not DBNull
                     && !OfferPricing.QuotationKeepsOffer(Convert.ToDateTime(vuObj), _clock.Today);
+                // OFFER_02: a table quotation's rows carry the offer; past its validity the booking's rows lose it too (and the deposit goes back to the full one).
+                bool tableOffer = offerExpired && await RentScheduleBookingRepository.QuotationHasOfferRowsAsync(c, quotationId);
                 bool quotationSendsWht = await GetQuotationSendWhtInvoiceAsync(quotationId);
                 var whtObj = WhtIdValue(quotation, "WithholdingTaxRate");
                 decimal? whtRate = quotationSendsWht && whtObj is not null ? Convert.ToDecimal(whtObj) : null;
@@ -559,6 +561,8 @@ namespace WorkNest.Infrastructure.Repositories
                     SecurityDepositRules.IsFixedDiscount(discountType) ? discountVal : discountPct, resolvedMonthlyRent);
                 decimal resolvedSecDeposit = SecurityDepositRules.Stored(depositKind, secDeposit, secMonths, resolvedMonthlyRent, depositDiscount);
                 if (hasOffer && !offerExpired) resolvedSecDeposit = offerSnap!.FinalSecurityDeposit ?? resolvedSecDeposit;   // the final deposit, even when 0
+                else if (offerExpired && tableOffer)
+                    resolvedSecDeposit = OfferPricing.UndoDeposit(offerSnap!.FinalSecurityDeposit ?? secDeposit, secMonths, offerSnap.OfferDiscountType, offerSnap.OfferDiscountValue ?? 0m, offerSnap.OfferApplyToDeposit ?? false);   // the table's own full deposit
                 else if (offerExpired) resolvedSecDeposit = SecurityDepositRules.Amount(secMonths, resolvedMonthlyRent, depositDiscount);   // no offer: months x rent less the manual discount
                 if (resolvedSecDeposit <= 0m) secMonths = 0;
 
@@ -617,6 +621,7 @@ namespace WorkNest.Infrastructure.Repositories
                 {
                     // The booking keeps no offer; the deposit records the procedure made from the quotation's (offer-reduced) deposit follow the full one.
                     await OfferSnapshotStore.ClearAsync(c, OfferEntity.Booking, bookingId);
+                    if (tableOffer) await RentScheduleBookingRepository.RemoveOfferFromBookingRowsAsync(c, bookingId, resolvedSecDeposit);
                     await using var depCmd = new SqlCommand(@"
                         UPDATE dbo.WN_SecurityDeposits SET Amount = @SD WHERE BookingId = @BID AND RefId IS NULL AND @SD > 0;
                         UPDATE dbo.WN_BookingLines SET UnitPrice = CASE WHEN @SDM > 0 THEN @SD / @SDM ELSE @SD END, Quantity = CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END

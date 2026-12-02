@@ -1,6 +1,7 @@
 using System.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
+using WorkNest.Application.DTOs.Offers;
 using WorkNest.Application.Interfaces;
 
 namespace WorkNest.Infrastructure.Repositories
@@ -49,12 +50,39 @@ namespace WorkNest.Infrastructure.Repositories
             return ok;
         }
 
+        // ---- OFFER_02 column (offer part of a month's discount) ---------------------------------------------------------------
+
+        private static volatile bool _offerCol;
+        private static long _lastOfferCheckTicks;
+
+        /// <summary>True when script OFFER_02 has added OfferDiscount to WN_QuotationSchedule and WN_BookingSchedule. A yes is kept for the process, a no is
+        /// re-checked every minute, so the code works before and after the script runs (before: offers are simply not applied to table quotations).</summary>
+        public static async Task<bool> HasOfferColumnAsync(SqlConnection c, SqlTransaction? tx, CancellationToken ct = default)
+        {
+            if (_offerCol) return true;
+            long last = Interlocked.Read(ref _lastOfferCheckTicks);
+            if (last != 0 && DateTime.UtcNow.Ticks - last < RecheckEvery.Ticks) return false;
+            await using var cmd = new SqlCommand(@"SELECT CASE WHEN COL_LENGTH(N'dbo.WN_QuotationSchedule', N'OfferDiscount') IS NOT NULL
+                AND COL_LENGTH(N'dbo.WN_BookingSchedule', N'OfferDiscount') IS NOT NULL THEN 1 ELSE 0 END", c, tx) { CommandTimeout = CommandTimeoutSeconds };
+            bool ok = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) == 1;
+            if (ok) _offerCol = true; else Interlocked.Exchange(ref _lastOfferCheckTicks, DateTime.UtcNow.Ticks);
+            return ok;
+        }
+
+        public async Task<bool> HasOfferColumnAsync(CancellationToken ct = default)
+        {
+            if (_offerCol) return true;
+            await using var c = await OpenAsync(ct);
+            return await HasOfferColumnAsync(c, null, ct);
+        }
+
         private const string Cols = "RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total";
 
         public async Task<IReadOnlyList<StoredScheduleRow>> GetQuotationRowsAsync(int quotationId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand($"SELECT {Cols} FROM dbo.WN_QuotationSchedule WITH (NOLOCK) WHERE QuotationId = @Id ORDER BY RowNo", c)
+            bool offerCol = await HasOfferColumnAsync(c, null, ct);
+            await using var cmd = new SqlCommand($"SELECT {Cols}{(offerCol ? ", OfferDiscount" : "")} FROM dbo.WN_QuotationSchedule WITH (NOLOCK) WHERE QuotationId = @Id ORDER BY RowNo", c)
                 { CommandTimeout = CommandTimeoutSeconds };
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             var list = new List<StoredScheduleRow>();
@@ -66,7 +94,8 @@ namespace WorkNest.Infrastructure.Repositories
                     MonthlyRent = r.GetDecimal(4), ServiceCharge = r.GetDecimal(5), RoomRent = r.GetDecimal(6),
                     DiscountType = r.GetString(7), DiscountValue = r.GetDecimal(8), DiscountAmount = r.GetDecimal(9),
                     RentAfterDiscount = r.GetDecimal(10), Tax = r.GetDecimal(11),
-                    SecurityDeposit = r.IsDBNull(12) ? null : r.GetDecimal(12), Total = r.GetDecimal(13)
+                    SecurityDeposit = r.IsDBNull(12) ? null : r.GetDecimal(12), Total = r.GetDecimal(13),
+                    OfferDiscount = offerCol && !r.IsDBNull(14) ? r.GetDecimal(14) : null
                 });
             return list;
         }
@@ -74,6 +103,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task ReplaceQuotationRowsAsync(int quotationId, IReadOnlyList<StoredScheduleRow> rows, QuotationScheduleHeader? header, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
+            bool offerCol = await HasOfferColumnAsync(c, null, ct);
             await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
             await using (var del = new SqlCommand("DELETE FROM dbo.WN_QuotationSchedule WHERE QuotationId = @Id", c, tx) { CommandTimeout = CommandTimeoutSeconds })
             {
@@ -82,8 +112,8 @@ namespace WorkNest.Infrastructure.Repositories
             }
             foreach (var r in rows)
             {
-                await using var ins = new SqlCommand(@"INSERT INTO dbo.WN_QuotationSchedule (QuotationId, " + Cols + @")
-                    VALUES (@Q, @RowNo, @PS, @PE, @F, @MR, @SC, @RR, @DT, @DV, @DA, @RAD, @Tax, @SD, @Tot)", c, tx) { CommandTimeout = CommandTimeoutSeconds };
+                await using var ins = new SqlCommand(@"INSERT INTO dbo.WN_QuotationSchedule (QuotationId, " + Cols + (offerCol ? ", OfferDiscount" : "") + @")
+                    VALUES (@Q, @RowNo, @PS, @PE, @F, @MR, @SC, @RR, @DT, @DV, @DA, @RAD, @Tax, @SD, @Tot" + (offerCol ? ", @OD" : "") + ")", c, tx) { CommandTimeout = CommandTimeoutSeconds };
                 ins.Parameters.Add("@Q", SqlDbType.Int).Value = quotationId;
                 ins.Parameters.Add("@RowNo", SqlDbType.Int).Value = r.RowNo;
                 ins.Parameters.Add("@PS", SqlDbType.Date).Value = r.PeriodStart.Date;
@@ -99,6 +129,7 @@ namespace WorkNest.Infrastructure.Repositories
                 ins.Parameters.Add("@Tax", SqlDbType.Decimal).Value = r.Tax;
                 ins.Parameters.Add("@SD", SqlDbType.Decimal).Value = (object?)r.SecurityDeposit ?? DBNull.Value;
                 ins.Parameters.Add("@Tot", SqlDbType.Decimal).Value = r.Total;
+                if (offerCol) ins.Parameters.Add("@OD", SqlDbType.Decimal).Value = (object?)r.OfferDiscount ?? DBNull.Value;
                 await ins.ExecuteNonQueryAsync(ct);
             }
             if (header != null)
@@ -111,6 +142,9 @@ namespace WorkNest.Infrastructure.Repositories
                 upd.Parameters.Add("@Tot", SqlDbType.Decimal).Value = header.TotalAmount;
                 upd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
                 await upd.ExecuteNonQueryAsync(ct);
+                // OFFER_02: the offer snapshot's figures follow the edited table (same transaction; skipped when the snapshot columns are missing).
+                if (header.Offer is { HasOffer: true } offer)
+                    await OfferSnapshotStore.WriteAsync(c, OfferEntity.Quotation, quotationId, offer, ct, tx);
             }
             await tx.CommitAsync(ct);
         }
@@ -126,8 +160,9 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task CopyQuotationRowsAsync(int sourceQuotationId, int newQuotationId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand($@"INSERT INTO dbo.WN_QuotationSchedule (QuotationId, {Cols})
-                SELECT @New, {Cols} FROM dbo.WN_QuotationSchedule WHERE QuotationId = @Src", c) { CommandTimeout = CommandTimeoutSeconds };
+            string extra = await HasOfferColumnAsync(c, null, ct) ? ", OfferDiscount" : "";
+            await using var cmd = new SqlCommand($@"INSERT INTO dbo.WN_QuotationSchedule (QuotationId, {Cols}{extra})
+                SELECT @New, {Cols}{extra} FROM dbo.WN_QuotationSchedule WHERE QuotationId = @Src", c) { CommandTimeout = CommandTimeoutSeconds };
             cmd.Parameters.Add("@New", SqlDbType.Int).Value = newQuotationId;
             cmd.Parameters.Add("@Src", SqlDbType.Int).Value = sourceQuotationId;
             await cmd.ExecuteNonQueryAsync(ct);

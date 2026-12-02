@@ -2,6 +2,7 @@ using System.Data;
 using System.Globalization;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Configuration;
+using WorkNest.Application.DTOs.Offers;
 using WorkNest.Application.DTOs.RentSchedule;
 using WorkNest.Application.Interfaces;
 using WorkNest.Application.Services.BookingSchedules;
@@ -136,6 +137,7 @@ namespace WorkNest.Infrastructure.Repositories
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 if (await r.ReadAsync(ct)) { info.LocationId = Int(r[0]); info.LocationName = Str(r[1]); }
             }
+            info.Offer = await OfferSnapshotStore.ReadOneAsync(c, OfferEntity.Booking, bookingId, ct);   // null without an offer / before OFFER_01
             if (await TransferCreditStore.IsAvailableAsync(c, null, ct))
                 info.TransferCreditBalance = await TransferCreditStore.GetBalanceAsync(c, null, bookingId, ct);
             return info;
@@ -177,9 +179,11 @@ namespace WorkNest.Infrastructure.Repositories
             var list = new List<BookingScheduleRow>();
             await using var c = await OpenAsync(ct);
             bool trf = await HasTransferColumnsAsync(c, null, ct);
+            bool ofr = await RentScheduleRepository.HasOfferColumnAsync(c, null, ct);
             string sql = $@"SELECT s.RowNo, s.PeriodStart, s.PeriodEnd, s.MonthFraction, s.MonthlyRent, s.ServiceCharge, s.RoomRent, s.DiscountType,
                        s.DiscountValue, s.DiscountAmount, s.RentAfterDiscount, s.Tax, s.SecurityDeposit, s.Total, i.Id AS LiveInvoiceId, i.InvoiceNumber
                        {(trf ? ", s.PaidRent, s.PaidServiceCharge, s.PaidTax, s.TransferCredit, s.TransferSettled" : "")}
+                       {(ofr ? ", s.OfferDiscount" : "")}
                 FROM dbo.WN_BookingSchedule s WITH (NOLOCK)
                 LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = s.InvoiceId AND {LiveInvoice}
                 WHERE s.BookingId = @b ORDER BY s.RowNo";
@@ -198,6 +202,7 @@ namespace WorkNest.Infrastructure.Repositories
                     SecurityDeposit = r["SecurityDeposit"] is DBNull ? null : Dec(r["SecurityDeposit"]), Total = Dec(r["Total"]),
                     InvoiceId = Int(r["LiveInvoiceId"]), InvoiceNumber = Str(r["InvoiceNumber"])
                 };
+                if (ofr) row.OfferDiscount = DecN(r["OfferDiscount"]);
                 if (trf)
                 {
                     row.PaidRent = DecN(r["PaidRent"]); row.PaidServiceCharge = DecN(r["PaidServiceCharge"]); row.PaidTax = DecN(r["PaidTax"]);
@@ -260,6 +265,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var c = await OpenAsync(ct);
             bool trf = await HasTransferColumnsAsync(c, null, ct);
+            bool ofr = await RentScheduleRepository.HasOfferColumnAsync(c, null, ct);
             // A transfer-settled row is never touched (nobody can unlock it); the transfer columns of an existing row are never overwritten by the UPDATE.
             string sql = $@"
                 UPDATE s SET DiscountType = @DiscountType, DiscountValue = @DiscountValue, DiscountAmount = @DiscountAmount,
@@ -271,10 +277,10 @@ namespace WorkNest.Infrastructure.Repositories
                 IF @@ROWCOUNT = 0 AND NOT EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule WHERE BookingId = @BookingId AND RowNo = @RowNo)
                     INSERT INTO dbo.WN_BookingSchedule (BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent,
                         DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId
-                        {(trf ? ", PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled" : "")})
+                        {(trf ? ", PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled" : "")}{(ofr ? ", OfferDiscount" : "")})
                     VALUES (@BookingId, @RowNo, @PeriodStart, @PeriodEnd, @MonthFraction, @MonthlyRent, @ServiceCharge, @RoomRent,
                         @DiscountType, @DiscountValue, @DiscountAmount, @RentAfterDiscount, @Tax, @SecurityDeposit, @Total, @InvoiceId
-                        {(trf ? ", @PaidRent, @PaidServiceCharge, @PaidTax, @TransferCredit, @TransferSettled" : "")});";
+                        {(trf ? ", @PaidRent, @PaidServiceCharge, @PaidTax, @TransferCredit, @TransferSettled" : "")}{(ofr ? ", @OfferDiscount" : "")});";
             await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
             try
             {
@@ -297,6 +303,7 @@ namespace WorkNest.Infrastructure.Repositories
                     cmd.Parameters.Add("@SecurityDeposit", SqlDbType.Decimal).Value = (object?)row.SecurityDeposit ?? DBNull.Value;
                     cmd.Parameters.Add("@Total", SqlDbType.Decimal).Value = row.Total;
                     cmd.Parameters.Add("@InvoiceId", SqlDbType.Int).Value = (object?)row.InvoiceId ?? DBNull.Value;
+                    if (ofr) cmd.Parameters.Add("@OfferDiscount", SqlDbType.Decimal).Value = (object?)row.OfferDiscount ?? DBNull.Value;
                     if (trf)
                     {
                         cmd.Parameters.Add("@PaidRent", SqlDbType.Decimal).Value = (object?)row.PaidRent ?? DBNull.Value;
@@ -344,6 +351,62 @@ namespace WorkNest.Infrastructure.Repositories
             return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) == rowNos.Count;
         }
 
+        // ---- OFFER_02: a quotation past its validity gives no offer to its booking ---------------------------------------------------
+
+        /// <summary>True when the quotation's table has a month with an offer part (always false before OFFER_02).</summary>
+        public static async Task<bool> QuotationHasOfferRowsAsync(SqlConnection c, int quotationId, CancellationToken ct = default)
+        {
+            if (!await RentScheduleRepository.HasOfferColumnAsync(c, null, ct)) return false;
+            await using var cmd = new SqlCommand("SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_QuotationSchedule WITH (NOLOCK) WHERE QuotationId = @q AND OfferDiscount > 0) THEN 1 ELSE 0 END", c)
+                { CommandTimeout = CommandTimeoutSeconds };
+            cmd.Parameters.AddWithValue("@q", quotationId);
+            return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) == 1;
+        }
+
+        /// <summary>
+        /// Takes the offer out of a booking's copied rows: the manual discount is worked out again from its type / value (it may have been cut to make
+        /// room for the offer), OfferDiscount goes NULL, and the deposits are spread over the rows that have one so they add up to <paramref name="fullDeposit"/>.
+        /// </summary>
+        public static async Task RemoveOfferFromBookingRowsAsync(SqlConnection c, int bookingId, decimal fullDeposit, CancellationToken ct = default)
+        {
+            if (!await RentScheduleRepository.HasOfferColumnAsync(c, null, ct)) return;
+            var rows = new List<(int RowNo, decimal Rent, string Type, decimal Value, decimal Tax, decimal Deposit)>();
+            await using (var cmd = new SqlCommand("SELECT RowNo, MonthlyRent, DiscountType, DiscountValue, Tax, ISNULL(SecurityDeposit, 0) FROM dbo.WN_BookingSchedule WHERE BookingId = @b ORDER BY RowNo", c) { CommandTimeout = CommandTimeoutSeconds })
+            {
+                cmd.Parameters.AddWithValue("@b", bookingId);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                while (await r.ReadAsync(ct))
+                    rows.Add((r.GetInt32(0), r.GetDecimal(1), r.GetString(2), r.GetDecimal(3), r.GetDecimal(4), r.GetDecimal(5)));
+            }
+            decimal sum = rows.Sum(x => x.Deposit);
+            var deposits = rows.Select(x => x.Deposit).ToList();
+            if (sum > 0m && fullDeposit > 0m && Math.Abs(sum - fullDeposit) > 0.005m)
+            {
+                for (int i = 0; i < deposits.Count; i++) deposits[i] = BookingScheduleMath.Round2(deposits[i] * fullDeposit / sum);
+                int big = deposits.IndexOf(deposits.Max());
+                deposits[big] = BookingScheduleMath.Round2(deposits[big] + fullDeposit - deposits.Sum());
+            }
+            for (int i = 0; i < rows.Count; i++)
+            {
+                var x = rows[i];
+                var row = new BookingScheduleRow { MonthlyRent = x.Rent, DiscountType = x.Type, DiscountValue = x.Value, Tax = x.Tax };
+                var type = BookingScheduleMath.NormalizeDiscountType(x.Type) ?? BookingScheduleMath.Amount;
+                decimal v = Math.Max(0m, x.Value);
+                decimal manual = type == BookingScheduleMath.Percentage ? BookingScheduleMath.Round2(x.Rent * Math.Min(v, 100m) / 100m) : BookingScheduleMath.Round2(Math.Min(v, x.Rent));
+                decimal after = BookingScheduleMath.Round2(x.Rent - manual);
+                decimal dep = deposits[i];
+                await using var upd = new SqlCommand(@"UPDATE dbo.WN_BookingSchedule SET DiscountAmount = @DA, RentAfterDiscount = @RAD, OfferDiscount = NULL,
+                        SecurityDeposit = @SD, Total = @Tot WHERE BookingId = @b AND RowNo = @n", c) { CommandTimeout = CommandTimeoutSeconds };
+                upd.Parameters.AddWithValue("@b", bookingId);
+                upd.Parameters.AddWithValue("@n", x.RowNo);
+                upd.Parameters.Add("@DA", SqlDbType.Decimal).Value = manual;
+                upd.Parameters.Add("@RAD", SqlDbType.Decimal).Value = after;
+                upd.Parameters.Add("@SD", SqlDbType.Decimal).Value = dep > 0m ? dep : DBNull.Value;
+                upd.Parameters.Add("@Tot", SqlDbType.Decimal).Value = BookingScheduleMath.Round2(after + x.Tax + dep);
+                await upd.ExecuteNonQueryAsync(ct);
+            }
+        }
+
         // ---- quotation -> booking ----------------------------------------------------------------------------------------------
 
         public async Task<int> CopyQuotationScheduleToBookingAsync(int quotationId, int bookingId, CancellationToken ct = default)
@@ -361,14 +424,15 @@ namespace WorkNest.Infrastructure.Repositories
                 if (!await TablesExistAsync(c, null, ct)) return 0;
                 _setUp = true;
             }
-            const string sql = @"
+            string extra = await RentScheduleRepository.HasOfferColumnAsync(c, null, ct) ? ", OfferDiscount" : "";   // OFFER_02
+            string sql = $@"
                 IF EXISTS (SELECT 1 FROM dbo.WN_QuotationSchedule WITH (NOLOCK) WHERE QuotationId = @q)
                    AND NOT EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule WITH (NOLOCK) WHERE BookingId = @b)
                 BEGIN
                     INSERT INTO dbo.WN_BookingSchedule (BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent,
-                        DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId)
+                        DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId{extra})
                     SELECT @b, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent,
-                        DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, NULL
+                        DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, NULL{extra}
                     FROM dbo.WN_QuotationSchedule WHERE QuotationId = @q ORDER BY RowNo;
                     SELECT @@ROWCOUNT;
                 END

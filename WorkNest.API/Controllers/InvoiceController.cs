@@ -1980,7 +1980,12 @@ namespace WorkNest.API.Controllers
 
                 // Rent schedule (CQ_01): a booking with a table is invoiced from the rows of its first-invoice period.
                 var scheduleSource = await TryScheduleFirstInvoiceAsync(bookingId, calc.IsMeetingRoom);
-                if (scheduleSource != null) { WorkNest.API.Services.RentScheduleInvoiceShape.ApplyToCalc(calc, scheduleSource); bookingOffer = null; }
+                if (scheduleSource != null)
+                {
+                    WorkNest.API.Services.RentScheduleInvoiceShape.ApplyToCalc(calc, scheduleSource);
+                    // OFFER_02: the rows' offer part marks the first invoice too (the booking's snapshot, this invoice's amounts); no offer part = no offer shown
+                    bookingOffer = scheduleSource.Figures.OfferDiscount > 0m ? (scheduleSource.Booking.Offer ?? bookingOffer) : null;
+                }
 
                 DateTime periodStart = calc.BillingPeriodStart;
                 DateTime periodEnd = calc.BillingPeriodEnd;
