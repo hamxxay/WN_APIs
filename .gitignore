@@ -54,3 +54,5 @@ Sp.sql
 !Database/ROLLBACK_USR_01_sales_manager_link.sql
 !Database/USR_02_sales_manager_link_procedures.sql
 !WorkNest.Tests/SalesExecutiveManagerTests.cs
+!WorkNest.Tests/PartnerOffersTests.cs
+

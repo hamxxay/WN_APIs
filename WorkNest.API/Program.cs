@@ -87,6 +87,8 @@ try
         builder.Configuration.GetSection("FileStorage"));
     builder.Services.Configure<KycStorageSettings>(
         builder.Configuration.GetSection("KycStorage"));
+    builder.Services.Configure<PartnerOfferStorageSettings>(
+        builder.Configuration.GetSection("PartnerOfferStorage"));
 
     // â”€â”€ JWT Authentication â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     var jwtSection = builder.Configuration.GetSection("JwtSettings");
@@ -250,6 +252,10 @@ try
     builder.Services.AddScoped<WorkNest.Application.InvoiceContent.InvoiceContentService>();
     // Offers (api/admin/offers, api/offers/running): dbo.WN_Offers + snapshot columns (script OFFER_01_offers); answers "no offer" / 503 before the script.
     builder.Services.AddScoped<IOffersRepository, WorkNest.Infrastructure.Repositories.OffersRepository>();
+    // Partner Offers (api/partner-offers for customers, api/admin/partner-offers for super admin / sales executive): dbo.WN_PartnerOffers
+    // and its procedures (Database/PartnerOffers/WN_PartnerOffers_Setup.sql); logos outside wwwroot ("PartnerOfferStorage", like KYC). 503 / empty list before the script.
+    builder.Services.AddScoped<IPartnerOffersRepository, WorkNest.Infrastructure.Repositories.PartnerOffersRepository>();
+    builder.Services.AddSingleton<IPartnerOfferImageStorage, WorkNest.Infrastructure.ExternalServices.FileStorage.LocalPartnerOfferImageStorage>();
     // Discount Caps (api/admin/discount-caps, super admin): dbo.WN_OfferingType.DiscountCap; works before script DISC_01.
     builder.Services.AddScoped<IDiscountCapsRepository, WorkNest.Infrastructure.Repositories.DiscountCapsRepository>();
     // The bot's branch list (active WN_Locations), shared by all requests: re-read every 10 minutes, 3 s time limit.
