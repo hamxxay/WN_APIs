@@ -12,6 +12,32 @@ namespace WorkNest.Application.DTOs.Agreement
         [System.Text.Json.Serialization.JsonIgnore]
         public WorkNest.Application.DTOs.Quotation.RentScheduleDto? Schedule { get; set; }
 
+        /// <summary>Server-set from the quotation (never read from the body): seats the support service charge is billed on (0 = no note).</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public int SupportSeats { get; set; }
+
+        /// <summary>Server-set from the quotation (never read from the body): support service charge per seat per month (PKR 2,000 by default).</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public decimal PerSeatSupportRate { get; set; }
+
+        /// <summary>Server-set (never read from the body): the customer's drawn e-signature (PNG), printed in the customer signature box once the agreement is e-signed.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public byte[]? CustomerSignatureImage { get; set; }
+
+        /// <summary>Server-set: when the customer e-signed (Pakistan time); the customer box shows this date instead of today's.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public DateTime? CustomerSignedAt { get; set; }
+
+        /// <summary>Server-set (AGR_02): the WorkNest signature (PNG), its signer and time, printed in the provider box on page 1.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public byte[]? ProviderSignatureImage { get; set; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string? ProviderSignerName { get; set; }
+
+        [System.Text.Json.Serialization.JsonIgnore]
+        public DateTime? ProviderSignedAt { get; set; }
+
         public int QuotationId { get; set; }
         public string EntityType { get; set; } = "Individual"; // "Individual", "Company", "AOP"
         public string? FullName { get; set; }
@@ -74,6 +100,12 @@ namespace WorkNest.Application.DTOs.Agreement
         public string? ESignedBy { get; set; }
         /// <summary>When the customer signed electronically, Pakistan time (admin list only).</summary>
         public DateTime? ESignedAt { get; set; }
+
+        /// <summary>AGR_02: who signed for WorkNest and when (null when not signed / not set up).</summary>
+        public string? ProviderSignedBy { get; set; }
+        public DateTime? ProviderSignedAt { get; set; }
+        /// <summary>AGR_02 is installed: the agreement needs a WorkNest signature (admin list only).</summary>
+        public bool ProviderSignatureRequired { get; set; }
     }
 
     public class MarkAgreementSignedRequest
@@ -125,6 +157,45 @@ namespace WorkNest.Application.DTOs.Agreement
     }
 
     /// <summary>Result of an e-signature: Completed = the booking was created in the same request.</summary>
+    /// <summary>AGR_02: the WorkNest (provider) signature of an agreement (GET agreement/{id}/provider-signature, POST .../provider-sign).</summary>
+    public class ProviderSignatureDto
+    {
+        public int AgreementId { get; set; }
+        /// <summary>False until AGR_02 has run on the database: no WorkNest signature is asked then.</summary>
+        public bool Required { get; set; }
+        public bool Signed { get; set; }
+        public string? SignerName { get; set; }
+        public DateTime? SignedAt { get; set; }
+        /// <summary>data:image/png;base64,...</summary>
+        public string? SignatureImage { get; set; }
+        /// <summary>The signed-in user may sign now (not signed yet, and they sent the agreement, or no sender is recorded).</summary>
+        public bool CanSign { get; set; }
+        public string? SentByName { get; set; }
+        public bool BookingCreated { get; set; }
+        public int? BookingId { get; set; }
+        public string? AgreementStatus { get; set; }
+        /// <summary>Set when the customer had signed but the booking could still not be created (staff finish it with "Mark signed").</summary>
+        public string? Note { get; set; }
+    }
+
+    public class ProviderSignRequest
+    {
+        /// <summary>The drawn signature: "data:image/png;base64,..." (or bare base64).</summary>
+        public string? SignatureImage { get; set; }
+    }
+
+    /// <summary>AGR_02: the booking cannot be created before WorkNest has signed the agreement (HTTP 409, code PROVIDER_SIGNATURE_REQUIRED).</summary>
+    public class ProviderSignatureRequiredException : InvalidOperationException
+    {
+        public const string Code = "PROVIDER_SIGNATURE_REQUIRED";
+        public ProviderSignatureRequiredException(string message) : base(message) { }
+    }
+
+    public class ProviderAlreadySignedException : InvalidOperationException
+    {
+        public ProviderAlreadySignedException(string message) : base(message) { }
+    }
+
     public class ESignAgreementResult
     {
         public int AgreementId { get; set; }

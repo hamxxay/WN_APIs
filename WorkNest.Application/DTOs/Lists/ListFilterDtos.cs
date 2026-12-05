@@ -11,6 +11,9 @@ namespace WorkNest.Application.DTOs.Lists
         public string? Status { get; init; }
         public DateTime? From { get; init; }
         public DateTime? To { get; init; }
+        /// <summary>Invoices: From / To are rent-period dates (the invoice's billing period start, as the dashboards' "Invoiced this
+        /// month ... by rent period") instead of issue dates.</summary>
+        public bool ByRentPeriod { get; init; }
 
         /// <summary>A status or a date is chosen (the new LST_01 procedures are needed).</summary>
         public bool HasStatusOrDates => !string.IsNullOrWhiteSpace(Status) || From.HasValue || To.HasValue;
@@ -25,4 +28,7 @@ namespace WorkNest.Application.DTOs.Lists
 
     /// <summary>The bounds of a date filter as the database column holds them: Start included, End excluded (null = open).</summary>
     public readonly record struct ListDateRange(DateTime? Start, DateTime? End);
+
+    /// <summary>A customer with an active booking (customer pickers, e.g. Attendants &amp; Access).</summary>
+    public sealed record ActiveBookingCustomer(int Id, string? Code, string? Company, string? Name, string? Email);
 }

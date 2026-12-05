@@ -132,7 +132,8 @@ namespace WorkNest.Application.Helpers
         /// TotalCount like the LST_01 procedure. Total = all the rows that match.
         /// </summary>
         public static (List<IDictionary<string, object?>> Rows, int Total) PageInvoices(
-            IEnumerable<IDictionary<string, object?>> rows, string? status, ListDateRange issueDate, DateTime today, int page, int limit)
+            IEnumerable<IDictionary<string, object?>> rows, string? status, ListDateRange issueDate, DateTime today, int page, int limit,
+            string dateColumn = "IssuedOn")
         {
             if (page < 1) page = 1;
             if (limit < 1) limit = 10;
@@ -142,7 +143,7 @@ namespace WorkNest.Application.Helpers
                 var statusIdVal = Field(row, "StatusId");
                 if (statusIdVal != null && Convert.ToInt32(statusIdVal) == (int)InvoiceStatus.Deleted) continue;
 
-                var issued = DateValue(Field(row, "IssuedOn"));
+                var issued = DateValue(Field(row, dateColumn));   // IssuedOn, or BillingPeriodStart for the rent-period filter
                 if (issueDate.Start.HasValue && (issued == null || issued.Value < issueDate.Start.Value)) continue;
                 if (issueDate.End.HasValue && (issued == null || issued.Value >= issueDate.End.Value)) continue;
                 var listStatus = InvoiceListStatus(Convert.ToString(Field(row, "StatusLabel")),

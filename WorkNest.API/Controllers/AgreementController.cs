@@ -235,6 +235,10 @@ namespace WorkNest.API.Controllers
                     message = "Agreement marked as Signed. Booking created and confirmed."
                 });
             }
+            catch (ProviderSignatureRequiredException ex)
+            {
+                return Conflict(new { isSuccessful = false, code = ProviderSignatureRequiredException.Code, message = ex.Message });
+            }
             catch (Exception ex)
             {
                 return StatusCode(500, new { isSuccessful = false, message = ex.Message });
@@ -282,6 +286,8 @@ namespace WorkNest.API.Controllers
             var email = CurrentUserEmail();
             if (string.IsNullOrWhiteSpace(email) || !await _agreement.IsOwnAgreementAsync(email, id))
                 return NotFound(new { isSuccessful = false, message = "Agreement not found." });
+            var esigned = await _agreement.GetESignedAgreementPdfAsync(id);   // e-signed: signatures on page 1 + certificate
+            if (esigned != null) return File(esigned, "application/pdf", $"WorkNest-Agreement-{id}-signed.pdf");
             var agreement = await _agreement.GetAgreementByIdAsync(id);
             if (agreement == null || string.IsNullOrWhiteSpace(agreement.SignedPdfPath))
                 return NotFound(new { isSuccessful = false, message = "No signed copy has been uploaded yet." });
@@ -426,6 +432,64 @@ namespace WorkNest.API.Controllers
             }
         }
 
+        /// <summary>AGR_02: the WorkNest signature of an agreement and whether the signed-in user may sign it.</summary>
+        [HttpGet("{id:int}/provider-signature")]
+        [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin,sales_executive,SalesExecutive")]
+        public async Task<IActionResult> GetProviderSignature(int id)
+        {
+            try
+            {
+                var dto = await _agreement.GetProviderSignatureAsync(id, await ResolveActorIdAsync());
+                return Ok(new { isSuccessful = true, data = dto });
+            }
+            catch (KeyNotFoundException ex) { return NotFound(new { isSuccessful = false, message = ex.Message }); }
+            catch (Exception ex) { return StatusCode(500, new { isSuccessful = false, message = ex.Message }); }
+        }
+
+        /// <summary>
+        /// AGR_02: the sales executive who sent the agreement signs it for WorkNest (before or after the customer). When the customer
+        /// has already e-signed, the booking is created now.
+        /// </summary>
+        [HttpPost("{id:int}/provider-sign")]
+        [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin,sales_executive,SalesExecutive")]
+        [RequestSizeLimit(2 * 1024 * 1024)]
+        public async Task<IActionResult> SignForProvider(int id, [FromBody] ProviderSignRequest? req)
+        {
+            byte[]? png = DecodeSignaturePng(req?.SignatureImage);
+            if (png == null)
+                return BadRequest(new { isSuccessful = false, message = "Draw the signature before saving it." });
+            try
+            {
+                var dto = await _agreement.SignForProviderAsync(id, await ResolveActorIdAsync(), png, HttpContext.Connection.RemoteIpAddress?.ToString());
+                string message = dto.BookingCreated ? $"Signed for WorkNest. Booking #{dto.BookingId} has been created." : dto.Note ?? "Signed for WorkNest.";
+                return Ok(new { isSuccessful = true, message, data = dto });
+            }
+            catch (KeyNotFoundException ex) { return NotFound(new { isSuccessful = false, message = ex.Message }); }
+            catch (UnauthorizedAccessException ex) { return StatusCode(403, new { isSuccessful = false, message = ex.Message }); }
+            catch (ProviderAlreadySignedException ex) { return Conflict(new { isSuccessful = false, message = ex.Message }); }
+            catch (Exception ex) { return StatusCode(500, new { isSuccessful = false, message = ex.Message }); }
+        }
+
+        /// <summary>A drawn signature: "data:image/png;base64,..." or bare base64 of a PNG up to 1 MB; null when empty or not a PNG.</summary>
+        private static byte[]? DecodeSignaturePng(string? image)
+        {
+            if (string.IsNullOrWhiteSpace(image)) return null;
+            string b64 = image.Trim();
+            int comma = b64.IndexOf(',');
+            if (b64.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                if (comma < 0 || !b64.Substring(0, comma).Contains("image/png", StringComparison.OrdinalIgnoreCase)) return null;
+                b64 = b64.Substring(comma + 1);
+            }
+            try
+            {
+                var bytes = Convert.FromBase64String(b64);
+                bool isPng = bytes.Length > 8 && bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47;
+                return isPng && bytes.Length <= 1024 * 1024 ? bytes : null;
+            }
+            catch (FormatException) { return null; }
+        }
+
         /// <summary>Staff: how an agreement was e-signed (signer, time, email, IP, browser, document hash, signature).</summary>
         [HttpGet("{id:int}/esignature")]
         [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin,sales_executive,SalesExecutive")]
@@ -532,6 +596,15 @@ namespace WorkNest.API.Controllers
                 if (agreement.SentDate != default && date < agreement.SentDate.Date)
                     return BadRequest(new { isSuccessful = false, message = $"The signed date cannot be before the agreement was sent ({agreement.SentDate:d MMM yyyy})." });
 
+                // AGR_02: WorkNest signs first; refuse before the scan is stored.
+                var providerSig = await _agreement.GetProviderSignatureAsync(id, null);
+                if (providerSig.Required && !providerSig.Signed)
+                    return Conflict(new
+                    {
+                        isSuccessful = false, code = ProviderSignatureRequiredException.Code,
+                        message = $"WorkNest has not signed this agreement yet. {providerSig.SentByName ?? "The sales executive who sent it"} must sign it for WorkNest (Agreement Details > Sign for WorkNest) before the booking is created."
+                    });
+
                 // 1. Store the signed scan (same checks as upload-signed). When the customer already uploaded
                 //    it from the portal, the admin is verifying that copy and a new file is optional.
                 bool customerCopyOnFile = !string.IsNullOrWhiteSpace(agreement.SignedPdfPath);
@@ -552,6 +625,10 @@ namespace WorkNest.API.Controllers
                     data = result,
                     message = $"Signed agreement saved. Booking #{result.BookingId} created, dated {date:d MMM yyyy}."
                 });
+            }
+            catch (ProviderSignatureRequiredException ex)
+            {
+                return Conflict(new { isSuccessful = false, code = ProviderSignatureRequiredException.Code, message = ex.Message });
             }
             catch (Exception ex)
             {
@@ -684,6 +761,9 @@ namespace WorkNest.API.Controllers
                 {
                     return NotFound(new { isSuccessful = false, message = $"Agreement #{id} not found." });
                 }
+
+                var esigned = await _agreement.GetESignedAgreementPdfAsync(id);   // e-signed: signatures on page 1 + certificate
+                if (esigned != null) return File(esigned, "application/pdf", $"signed-lease-{id}.pdf");
 
                 if (string.IsNullOrWhiteSpace(agreement.SignedPdfPath))
                 {

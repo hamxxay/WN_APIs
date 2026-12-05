@@ -7,6 +7,8 @@ namespace WorkNest.Domain.Enums
         Cancelled = 86,
         Rejected  = 3,
         Confirmed = 33,
+        /// <summary>BE_01: a booking ended on a chosen date (End booking).</summary>
+        Ended     = 88,
         
     }
 

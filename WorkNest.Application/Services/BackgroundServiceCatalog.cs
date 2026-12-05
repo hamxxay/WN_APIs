@@ -49,6 +49,7 @@ namespace WorkNest.Application.Services
         public const string AnnouncementDelivery = "AnnouncementDelivery";
         public const string ChallanAccessSuspension = "ChallanAccessSuspension";
         public const string BookingAutoConfirm = "BookingAutoConfirm";
+        public const string BookingEndCompletion = "BookingEndCompletion";
         public const string WeeklyReport = "WeeklyReport";
         public const string UnifiPolling = "UnifiPolling";
         public const string HikSync = "HikSync";
@@ -124,6 +125,9 @@ namespace WorkNest.Application.Services
             new BackgroundServiceInfo(QuotationApprovalReminders, "Quotation Approval Reminders",
                 "Every hour from 09:00 to 20:00 Pakistan time: reminds a sales manager, in the app and by e-mail, of each quotation discount that has waited 24 hours for their approval (then once a day). Never approves or sends anything.",
                 "QuotationApprovalReminders:Enabled", true, c => NotFalse(c["QuotationApprovalReminders:Enabled"])),
+            new BackgroundServiceInfo(BookingEndCompletion, "End booking completion",
+                "Completes booking ends whose end date has passed: door removal and Ended status.",
+                null, true, _ => true),
         };
 
         /// <summary>The service with this name (case ignored); null when there is none.</summary>

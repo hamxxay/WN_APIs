@@ -102,6 +102,7 @@ namespace WorkNest.Application.Services
                 ?? throw new InvalidOperationException($"Quotation #{request.QuotationId} not found.");
 
             request.Schedule = q.Schedule;
+            SetSupportCharge(request, q);
             if (q.Schedule != null)
                 request.FeeAmount = Math.Max(0m, q.Schedule.Totals.Total - q.Schedule.Totals.SecurityDeposit);   // rent after discount + tax, deposits left out
             else if (request.FeeAmount <= 0)
@@ -162,10 +163,12 @@ namespace WorkNest.Application.Services
             string qNum = q.QuotationNumber ?? $"QTN-{q.Id}";
             byte[] page1Pdf = _pdf.GenerateAgreementPdf(request, qNum, depositMonths);
 
-            // 3. Render Static Pages 2+ from stored active HTML via PuppeteerSharp
-            byte[] staticPagesPdf = await _htmlToPdfService.ConvertHtmlToPdfAsync(activeTemplate.ContentHtml);
+            // 3. Pages 2+ from the active template via PuppeteerSharp: its typed signature places removed (signed on page 1),
+            //    each annexure on a new page, and {{RENT_SCHEDULE}} filled with the rent schedule table
+            byte[] staticPagesPdf = await _htmlToPdfService.ConvertHtmlToPdfAsync(
+                AgreementTemplate.Compose(activeTemplate.ContentHtml, AgreementTemplate.RentScheduleFor(q, request.SecurityDeposit)));
 
-            // 4. Merge Page 1 and Static Pages into one combined PDF
+            // 4. Merge Page 1 and the terms into one combined PDF
             byte[] mergedPdf = _pdfMergeService.MergePdfs(new[] { page1Pdf, staticPagesPdf });
 
             // 5. Save Agreement record in WN_Agreements with pinned TemplateVersionId
@@ -298,7 +301,13 @@ namespace WorkNest.Application.Services
             return dto;
         }
 
-        public async Task<byte[]> GetAgreementPdfAsync(int agreementId)
+        public Task<byte[]> GetAgreementPdfAsync(int agreementId) => GetAgreementPdfAsync(agreementId, includeSignatures: true);
+
+        /// <param name="includeSignatures">
+        /// False only while the customer is e-signing: the document they sign (and whose SHA-256 is recorded) is the
+        /// unsigned agreement. Every other download prints the stored e-signature in the customer box.
+        /// </param>
+        private async Task<byte[]> GetAgreementPdfAsync(int agreementId, bool includeSignatures)
         {
             var row = await _db.GetAgreementByIdDbAsync(agreementId);
             if (row == null) throw new InvalidOperationException($"Agreement #{agreementId} not found.");
@@ -347,6 +356,55 @@ namespace WorkNest.Application.Services
 
             string qNum = row["QuotationNumber"]?.ToString() ?? $"QTN-{req.QuotationId}";
 
+            if (includeSignatures)
+            {
+                try
+                {
+                    var es = await _db.GetAgreementESignatureDbAsync(agreementId);
+                    if (es != null && es.TryGetValue("SignatureImage", out var img) && img is byte[] sig && sig.Length > 0)
+                    {
+                        req.CustomerSignatureImage = sig;
+                        var signedAt = GetDateTime(es, "SignedAt");
+                        req.CustomerSignedAt = signedAt == default ? null : signedAt;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not read the e-signature of agreement {AgreementId}; the PDF is printed without it.", agreementId);
+                }
+                try
+                {
+                    var (_, ps) = await _db.GetAgreementProviderSignatureDbAsync(agreementId);
+                    if (ps != null && ps.TryGetValue("SignatureImage", out var pimg) && pimg is byte[] psig && psig.Length > 0)
+                    {
+                        req.ProviderSignatureImage = psig;
+                        req.ProviderSignerName = GetString(ps, "SignerName");
+                        var pAt = GetDateTime(ps, "SignedAt");
+                        req.ProviderSignedAt = pAt == default ? null : pAt;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not read the WorkNest signature of agreement {AgreementId}; the PDF is printed without it.", agreementId);
+                }
+            }
+
+            // Support service charge note (seats x rate) and Annexure C from the quotation; the agreement is still printed without them if the quotation cannot be read.
+            WorkNest.Application.DTOs.Quotation.QuotationResponse? sq = null;
+            try
+            {
+                sq = await _quotations.GetQuotationByIdAsync(req.QuotationId);
+                if (sq != null)
+                {
+                    SetSupportCharge(req, sq);
+                    req.Schedule = sq.Schedule;   // page 1 says "see Annexure C" for a table quotation, as in the emailed copy
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not read quotation {QuotationId} for the agreement support charge note.", req.QuotationId);
+            }
+
             // 1. Generate Page 1 (Dynamic): the deposit saved with the agreement (0 = no deposit row)
             byte[] page1Pdf = _pdf.GenerateAgreementPdf(req, qNum, await SavedDepositMonthsAsync(req.QuotationId, req.SecurityDeposit));
 
@@ -358,13 +416,10 @@ namespace WorkNest.Application.Services
                 templateHtml = activeTemplate?.ContentHtml ?? string.Empty;
             }
 
-            if (!string.IsNullOrWhiteSpace(templateHtml))
-            {
-                byte[] staticPagesPdf = await _htmlToPdfService.ConvertHtmlToPdfAsync(templateHtml);
-                return _pdfMergeService.MergePdfs(new[] { page1Pdf, staticPagesPdf });
-            }
-
-            return page1Pdf;
+            if (string.IsNullOrWhiteSpace(templateHtml)) return page1Pdf;
+            byte[] terms = await _htmlToPdfService.ConvertHtmlToPdfAsync(
+                AgreementTemplate.Compose(templateHtml, sq == null ? null : AgreementTemplate.RentScheduleFor(sq, req.SecurityDeposit)));
+            return _pdfMergeService.MergePdfs(new[] { page1Pdf, terms });
         }
 
         /// <summary>
@@ -387,6 +442,18 @@ namespace WorkNest.Application.Services
                 _logger.LogWarning(ex, "Could not read quotation {QuotationId} for the agreement deposit months.", quotationId);
                 return 0;
             }
+        }
+
+        /// <summary>
+        /// Seats and per-seat rate for the "recurring fee includes support service charges" note on page 1. Meeting rooms are
+        /// charged a percentage, not per seat, so they get no note (SupportSeats = 0).
+        /// </summary>
+        private static void SetSupportCharge(SendAgreementRequest req, WorkNest.Application.DTOs.Quotation.QuotationResponse q)
+        {
+            bool meetingRoom = (q.SpaceType ?? "").Contains("Meeting", StringComparison.OrdinalIgnoreCase)
+                || (q.SpaceTypeName ?? "").Contains("Meeting", StringComparison.OrdinalIgnoreCase);
+            req.SupportSeats = meetingRoom ? 0 : Math.Max(0, q.Capacity ?? 0);
+            req.PerSeatSupportRate = q.PerSeatSupportRate is > 0m ? q.PerSeatSupportRate.Value : 2000.00m;
         }
 
         private static string? GetString(IDictionary<string, object?> r, string key)
@@ -504,6 +571,22 @@ namespace WorkNest.Application.Services
                     }
                 }
                 catch { /* e-signature info is optional */ }
+
+                // AGR_02: WorkNest signature (optional too)
+                try
+                {
+                    var (installed, _) = await _db.GetAgreementProviderSignatureDbAsync(0);
+                    if (installed)
+                    {
+                        var provider = await _db.GetAgreementProviderSignatureStatsDbAsync(list.Select(a => a.Id));
+                        foreach (var a in list)
+                        {
+                            a.ProviderSignatureRequired = true;
+                            if (provider.TryGetValue(a.Id, out var ps)) { a.ProviderSignedBy = ps.SignerName; a.ProviderSignedAt = ps.SignedAt; }
+                        }
+                    }
+                }
+                catch { /* WorkNest signature info is optional */ }
             }
 
             return (list, total);
@@ -587,6 +670,7 @@ namespace WorkNest.Application.Services
             var current = await GetAgreementByIdAsync(agreementId)
                           ?? throw new InvalidOperationException("Agreement record not found.");
             if (current.BookingId is > 0) return current; // already converted (e.g. the first of two clicks)
+            await EnsureProviderSignedAsync(agreementId);   // AGR_02: WorkNest signs before the booking exists
             var quotation = await _db.GetQuotationByIdAsync(quotationId);
             if (quotation != null && quotation.TryGetValue("Status", out var qs) && string.Equals(qs?.ToString(), "Converted", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("This quotation has already been converted to a booking. Open the booking from Bookings instead of signing it again.");
@@ -625,10 +709,40 @@ namespace WorkNest.Application.Services
         /// </summary>
         public async Task<byte[]> BuildESignedPdfAsync(AgreementESignatureEvidence evidence)
         {
-            byte[] original = await GetAgreementPdfAsync(evidence.AgreementId);
+            byte[] original = await GetAgreementPdfAsync(evidence.AgreementId, includeSignatures: false);
             evidence.DocumentSha256 = Convert.ToHexString(SHA256.HashData(original)).ToLowerInvariant();
             byte[] certificate = _pdf.GenerateESignatureCertificatePdf(evidence);
             return _pdfMergeService.MergePdfs(new[] { original, certificate });
+        }
+
+        /// <summary>
+        /// "Download Signed Agreement" for an e-signed agreement, built when downloaded: the agreement with the customer's
+        /// e-signature (and WorkNest's, once signed) on page 1, followed by the e-signature certificate. The certificate keeps
+        /// the SHA-256 recorded at signing, i.e. of the agreement as presented for signing (without the signatures).
+        /// Null when there is no e-signature (a scanned copy uploaded by hand is served as uploaded).
+        /// </summary>
+        public async Task<byte[]?> GetESignedAgreementPdfAsync(int agreementId)
+        {
+            var es = await _db.GetAgreementESignatureDbAsync(agreementId);
+            if (es == null || !(es.TryGetValue("SignatureImage", out var img) && img is byte[] sig && sig.Length > 0)) return null;
+            var agreement = await GetAgreementByIdAsync(agreementId);
+            if (agreement == null) return null;
+
+            var evidence = new AgreementESignatureEvidence
+            {
+                AgreementId = agreementId,
+                QuotationNumber = agreement.QuotationNumber,
+                CustomerName = !string.IsNullOrWhiteSpace(agreement.CompanyName) ? $"{agreement.CompanyName} ({agreement.CustomerName})" : agreement.CustomerName,
+                SignerName = GetString(es, "SignerName") ?? agreement.CustomerName ?? "",
+                SignerEmail = GetString(es, "SignerEmail"),
+                SignedAt = GetDateTime(es, "SignedAt"),
+                IpAddress = GetString(es, "IpAddress"),
+                UserAgent = GetString(es, "UserAgent"),
+                DocumentSha256 = GetString(es, "DocumentSha256") ?? "",
+                SignatureImage = sig
+            };
+            byte[] signedAgreement = await GetAgreementPdfAsync(agreementId, includeSignatures: true);
+            return _pdfMergeService.MergePdfs(new[] { signedAgreement, _pdf.GenerateESignatureCertificatePdf(evidence) });
         }
 
         /// <summary>
@@ -678,6 +792,21 @@ namespace WorkNest.Application.Services
                 var signed = await MarkAgreementSignedAsync(agreementId, userId, "Signed electronically", signedDate);
                 return new ESignAgreementResult { AgreementId = agreementId, Completed = signed.BookingId is > 0, BookingId = signed.BookingId, Status = signed.Status };
             }
+            catch (ProviderSignatureRequiredException)
+            {
+                // The customer has signed; the booking is created as soon as the sales executive signs for WorkNest (SignForProviderAsync).
+                try
+                {
+                    await _db.SetAgreementStatusDbAsync(agreementId, "SignedUploaded", signedDate);
+                    await _db.AddQuotationActivityAsync(agreement.QuotationId, quotationVersion, "AgreementWaitingProviderSignature",
+                        $"Lease Agreement #{agreementId} was signed electronically by the customer. The booking is created when WorkNest signs it (Agreement Details > Sign for WorkNest).", userId);
+                }
+                catch (Exception logEx)
+                {
+                    _logger.LogWarning(logEx, "Could not record that e-signed agreement {AgreementId} waits for the WorkNest signature.", agreementId);
+                }
+                return new ESignAgreementResult { AgreementId = agreementId, Completed = false, Status = "SignedUploaded" };
+            }
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "E-signed agreement {AgreementId}: the booking was not created; left for staff to confirm.", agreementId);
@@ -700,6 +829,114 @@ namespace WorkNest.Application.Services
                 }
                 return new ESignAgreementResult { AgreementId = agreementId, Completed = false, Status = "SignedUploaded" };
             }
+        }
+
+        // ---------------- WorkNest (provider) signature, AGR_02 ----------------
+
+        /// <summary>The sender of an agreement (WN_Agreements.CreatedById) and their name; (null, null) when none is recorded.</summary>
+        private async Task<(int? Id, string? Name)> AgreementSenderAsync(int agreementId)
+        {
+            var row = await _db.GetAgreementByIdDbAsync(agreementId);
+            int? id = row != null && row.TryGetValue("CreatedById", out var c) && c is not null && c is not DBNull && Convert.ToInt32(c) > 0 ? Convert.ToInt32(c) : null;
+            return (id, id is { } uid ? await UserNameAsync(uid) : null);
+        }
+
+        private async Task<string?> UserNameAsync(int userId)
+        {
+            try
+            {
+                var u = await _db.GetUserByIdAsync(userId);
+                return u == null ? null : GetString(u, "Name") ?? GetString(u, "UserName") ?? GetString(u, "Email");
+            }
+            catch (Exception) { return null; }
+        }
+
+        /// <summary>Throws <see cref="ProviderSignatureRequiredException"/> when AGR_02 is set up and WorkNest has not signed yet.</summary>
+        private async Task EnsureProviderSignedAsync(int agreementId)
+        {
+            var (installed, row) = await _db.GetAgreementProviderSignatureDbAsync(agreementId);
+            if (!installed || row != null) return;
+            var (_, sender) = await AgreementSenderAsync(agreementId);
+            throw new ProviderSignatureRequiredException(
+                $"WorkNest has not signed this agreement yet. {(string.IsNullOrWhiteSpace(sender) ? "The sales executive who sent it" : sender)} must sign it for WorkNest " +
+                "(Agreement Details > Sign for WorkNest) before the booking is created.");
+        }
+
+        public async Task<ProviderSignatureDto> GetProviderSignatureAsync(int agreementId, int? actorId)
+        {
+            if (await _db.GetAgreementByIdDbAsync(agreementId) == null)
+                throw new KeyNotFoundException($"Agreement #{agreementId} not found.");
+            var (installed, row) = await _db.GetAgreementProviderSignatureDbAsync(agreementId);
+            var (senderId, senderName) = await AgreementSenderAsync(agreementId);
+            var dto = new ProviderSignatureDto { AgreementId = agreementId, Required = installed, SentByName = senderName };
+            if (!installed) return dto;
+            if (row != null)
+            {
+                dto.Signed = true;
+                dto.SignerName = GetString(row, "SignerName");
+                var at = GetDateTime(row, "SignedAt");
+                dto.SignedAt = at == default ? null : at;
+                dto.SignatureImage = row.TryGetValue("SignatureImage", out var img) && img is byte[] bytes && bytes.Length > 0
+                    ? "data:image/png;base64," + Convert.ToBase64String(bytes) : null;
+            }
+            else
+            {
+                // The sales executive who sent it; when no sender is recorded (agreements sent before the sender was saved), any staff member.
+                dto.CanSign = senderId == null || (actorId is { } a && a == senderId);
+            }
+            return dto;
+        }
+
+        public async Task<ProviderSignatureDto> SignForProviderAsync(int agreementId, int? actorId, byte[] signaturePng, string? ipAddress)
+        {
+            var before = await GetProviderSignatureAsync(agreementId, actorId);
+            if (!before.Required)
+                throw new InvalidOperationException("WorkNest signing is not set up on this server yet (database script AGR_02).");
+            if (before.Signed)
+                throw new ProviderAlreadySignedException($"This agreement was already signed for WorkNest by {before.SignerName ?? "a staff member"}.");
+            if (!before.CanSign)
+                throw new UnauthorizedAccessException($"Only {before.SentByName ?? "the sales executive who sent this agreement"}, who sent this agreement, can sign it for WorkNest.");
+
+            DateTime now = _clock.Now;
+            string? name = actorId is { } uid ? await UserNameAsync(uid) : null;
+            if (!await _db.InsertAgreementProviderSignatureDbAsync(agreementId, actorId, name, now, ipAddress, signaturePng))
+                throw new ProviderAlreadySignedException("This agreement was already signed for WorkNest.");
+
+            var agreement = await GetAgreementByIdAsync(agreementId)
+                            ?? throw new InvalidOperationException("Agreement record not found.");
+            try
+            {
+                var q = await _quotations.GetQuotationByIdAsync(agreement.QuotationId);
+                await _db.AddQuotationActivityAsync(agreement.QuotationId, q?.Version ?? 0, "AgreementProviderSigned",
+                    $"Lease Agreement #{agreementId} signed for WorkNest by {name ?? "a staff member"} on {now:dd MMM yyyy HH:mm} PKT.", actorId);
+            }
+            catch (Exception ex) { _logger.LogWarning(ex, "Could not log the WorkNest signature of agreement {AgreementId}.", agreementId); }
+
+            var result = await GetProviderSignatureAsync(agreementId, actorId);
+
+            // The customer already e-signed: create the booking now (an uploaded scan still waits for staff to verify it with "Mark signed").
+            if (agreement.BookingId is null && string.Equals(agreement.Status, "SignedUploaded", StringComparison.OrdinalIgnoreCase))
+            {
+                var es = await _db.GetAgreementESignatureDbAsync(agreementId);
+                if (es != null)
+                {
+                    try
+                    {
+                        var esAt = GetDateTime(es, "SignedAt");
+                        var signed = await MarkAgreementSignedAsync(agreementId, actorId, "Signed electronically", esAt == default ? _clock.Today : esAt.Date);
+                        result.BookingCreated = signed.BookingId is > 0;
+                        result.BookingId = signed.BookingId;
+                        result.AgreementStatus = signed.Status;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Agreement {AgreementId} signed for WorkNest, but the booking could not be created.", agreementId);
+                        result.Note = $"Signed for WorkNest, but the booking could not be created automatically: {ex.Message} Confirm it with \"Mark signed\".";
+                    }
+                }
+            }
+            result.AgreementStatus ??= agreement.Status;
+            return result;
         }
 
         /// <summary>Staff: the latest e-signature of an agreement (null when it was not e-signed).</summary>

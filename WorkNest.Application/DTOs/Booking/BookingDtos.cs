@@ -3,6 +3,10 @@ namespace WorkNest.Application.DTOs.Booking
     public class BookingDetailsResponseDto
     {
         public int BookingId { get; set; }
+        /// <summary>End booking: the scheduled end date ("yyyy-MM-dd") while an end is scheduled, else null ("Ending on" badge).</summary>
+        public string? ScheduledEndDate { get; set; }
+        /// <summary>WN_Bookings.BookingKind ("DayPass" for a day pass), so the CMS hides "End booking" for a day pass.</summary>
+        public string? BookingKind { get; set; }
         public string? BookingPublicId { get; set; }
         public string? CustomerName { get; set; }
         public string? CustomerEmail { get; set; }

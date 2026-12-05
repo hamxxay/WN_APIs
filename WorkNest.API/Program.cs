@@ -214,6 +214,9 @@ try
     // Customer temporary passwords (script AUTH_TEMP_01_customer_temp_passwords); 503 on the staff endpoints before it.
     builder.Services.AddScoped<ICustomerLoginRepository, WorkNest.Infrastructure.Repositories.CustomerLoginRepository>();
     builder.Services.AddScoped<ICustomerLoginService, CustomerLoginService>();
+    // Customer opening balance (Database/Customers/COB_01..COB_03; super admin, CMS customer page)
+    builder.Services.AddScoped<ICustomerOpeningBalanceRepository, WorkNest.Infrastructure.Repositories.CustomerOpeningBalanceRepository>();
+    builder.Services.AddScoped<ICustomerOpeningBalanceService, CustomerOpeningBalanceService>();
     // Roles from dbo.WN_Roles (api/roles, roleDisplayName on sign-in / api/auth/me): dbo.WN_Roles_GetList (script SM_01).
     builder.Services.AddScoped<IRoleService, RoleService>();
     builder.Services.AddScoped<IUserService, UserService>();
@@ -319,6 +322,9 @@ try
     builder.Services.AddScoped<IRentScheduleRepository, WorkNest.Infrastructure.Repositories.RentScheduleRepository>();   // rent schedule (script CQ_01)
     // Rent schedule of bookings (script CQ_01_rent_schedule): old behaviour / 503 before it.
     builder.Services.AddScoped<IRentScheduleBookingRepository, WorkNest.Infrastructure.Repositories.RentScheduleBookingRepository>();
+    builder.Services.AddScoped<IBookingEndRepository, WorkNest.Infrastructure.Repositories.BookingEndRepository>();   // End booking (script BE_01)
+    builder.Services.AddScoped<IBookingEndService, WorkNest.Application.Services.BookingEnds.BookingEndService>();   // End booking: preview / end / cancel / complete due
+    builder.Services.AddScoped<IRecurringInvoicer, RecurringInvoicer>();   // bill-now path of "generate recurring invoice" (also End booking's re-bill)
     builder.Services.AddScoped<IRentScheduleGate, WorkNest.API.Services.RentScheduleGate>();
     builder.Services.AddScoped<IBookingScheduleService, WorkNest.Application.Services.BookingSchedules.BookingScheduleService>();
     builder.Services.AddScoped<IAgreementService, AgreementService>();
@@ -389,6 +395,7 @@ try
     builder.Services.AddHostedService<ChallanAccessSuspensionService>();
     builder.Services.AddHostedService<HikSyncBackgroundService>();
     builder.Services.AddHostedService<BookingAutoConfirmService>();
+    builder.Services.AddHostedService<BookingEndCompletionService>();   // BookingEndCompletion switch: every 15 min, completes due booking ends
     builder.Services.AddHostedService<AgreementReminderService>();
     builder.Services.AddHostedService<WeeklyReportService>();   // Reports:Weekly (Monday 09:00 Pakistan time by default)
     builder.Services.AddMemoryCache();

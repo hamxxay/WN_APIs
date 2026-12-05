@@ -153,7 +153,7 @@ namespace WorkNest.Application.Interfaces
         );
         Task<IEnumerable<IDictionary<string, object?>>> GetQuotationsByCustomerAsync(int customerId);
         Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetCustomerQuotationsAsync(int customerId, int page, int limit, string? status);
-        Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetCustomerInvoicesDbAsync(int customerId, int userId, int page, int limit, int? statusId);
+        Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetCustomerInvoicesDbAsync(int customerId, int userId, int page, int limit, int? statusId, int? bookingId = null);
         Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetCustomerAttendantsPaginatedDbAsync(int customerId, int page, int limit);
         Task<bool> CheckBookingOwnershipAsync(int bookingId, int customerId, int userId);
         Task<IDictionary<string, object?>> ConvertQuotationToBookingAsync(
@@ -455,6 +455,13 @@ namespace WorkNest.Application.Interfaces
         Task<bool> InsertAgreementESignatureDbAsync(WorkNest.Application.DTOs.Agreement.AgreementESignatureEvidence evidence);
         /// <summary>Latest e-signature of an agreement; null when there is none or the table isn't created yet.</summary>
         Task<IDictionary<string, object?>?> GetAgreementESignatureDbAsync(int agreementId);
+
+        /// <summary>AGR_02: Installed = false when WN_AgreementProviderSignatures does not exist yet; Row = the WorkNest signature (null when not signed).</summary>
+        Task<(bool Installed, IDictionary<string, object?>? Row)> GetAgreementProviderSignatureDbAsync(int agreementId);
+        /// <summary>AGR_02: false when the agreement already has a WorkNest signature (unique per agreement); throws when the table is missing.</summary>
+        Task<bool> InsertAgreementProviderSignatureDbAsync(int agreementId, int? userId, string? signerName, DateTime signedAt, string? ipAddress, byte[] image);
+        /// <summary>AGR_02: WorkNest signer and time per agreement (empty when the table is missing).</summary>
+        Task<IDictionary<int, (string? SignerName, DateTime SignedAt)>> GetAgreementProviderSignatureStatsDbAsync(IEnumerable<int> agreementIds);
         /// <summary>Latest e-signature (signer name, signed at) per agreement id; empty when the table isn't created yet.</summary>
         Task<IDictionary<int, (string? SignerName, DateTime SignedAt)>> GetAgreementESignatureStatsDbAsync(IEnumerable<int> agreementIds);
         /// <summary>
@@ -536,6 +543,16 @@ namespace WorkNest.Application.Interfaces
         Task<List<List<IDictionary<string, object?>>>> GetBookingChallansByBookingDetailDbAsync(int bookingDetailId);
         Task<string?> GetHikPendingOpPayloadDbAsync(int deviceId, string op, string employeeNo);
         Task QueueHikPendingOpDbAsync(int deviceId, string op, string employeeNo, string payloadJson);
+        /// <summary>
+        /// Deletes the person's WN_HIK_FpVault, WN_HIK_FaceVault, WN_HIK_Users, WN_HIK_AccessGrants and WN_HIK_PersonMap rows (by employee_no), in one
+        /// transaction. Used once the person is gone (or queued to go) from every machine.
+        /// </summary>
+        Task DeleteHikPersonRecordsDbAsync(string employeeNo);
+        /// <summary>
+        /// Of <paramref name="personIds"/>, the people still on another active booking (any customer's; status 1/2/5/33, not deleted, ending today
+        /// or later, a live attendant row): they must keep their machine records.
+        /// </summary>
+        Task<HashSet<int>> GetPeopleOnOtherActiveBookingsDbAsync(int bookingId, IReadOnlyCollection<int> personIds);
 
         // --- Hikvision Staff (janitors, office boys, ... - tagged machine users without a booking) ---
         Task<IEnumerable<IDictionary<string, object?>>> GetHikStaffDbAsync(string? employeeNo = null);

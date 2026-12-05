@@ -46,7 +46,7 @@ namespace WorkNest.Infrastructure.Repositories
                 Dates(p, quotationDate);
             });
 
-        public Task<(List<IDictionary<string, object?>> Rows, int Total)> GetInvoicesAsync(int page, int limit, string? search, int? typeId, int? locationId, string? status, DateTime today, ListDateRange issueDate) =>
+        public Task<(List<IDictionary<string, object?>> Rows, int Total)> GetInvoicesAsync(int page, int limit, string? search, int? typeId, int? locationId, string? status, DateTime today, ListDateRange issueDate, bool byRentPeriod = false) =>
             ReadPageAsync("dbo.WN_GetInvoicesListFiltered", p =>
             {
                 Paging(p, page, limit);
@@ -56,6 +56,7 @@ namespace WorkNest.Infrastructure.Repositories
                 p.Add("@Status", SqlDbType.NVarChar, 50).Value = (object?)status ?? DBNull.Value;
                 p.Add("@Today", SqlDbType.Date).Value = today.Date;
                 Dates(p, issueDate);
+                if (byRentPeriod) p.Add("@DateBasis", SqlDbType.VarChar, 10).Value = "period";   // LST_03 only (checked by the caller)
             });
 
         public Task<(List<IDictionary<string, object?>> Rows, int Total)> GetPaymentsAsync(int page, int limit, string? search, string? locationIds, int? statusId, ListDateRange paymentDateUtc) =>
@@ -97,6 +98,62 @@ namespace WorkNest.Infrastructure.Repositories
 
         /// <summary>Once LST_02 is seen it stays (a procedure is not taken back), so the check runs until then only.</summary>
         private static volatile bool _invoiceListKnowsOutstanding;
+
+        private bool _invoiceListKnowsDateBasis;
+
+        public async Task<bool> InvoiceListKnowsDateBasisAsync()
+        {
+            if (_invoiceListKnowsDateBasis) return true;
+            await using var c = new SqlConnection(_connectionString);
+            await c.OpenAsync();
+            await using var cmd = new SqlCommand(
+                "SELECT CASE WHEN CHARINDEX(N'@DateBasis', OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_GetInvoicesListFiltered'))) > 0 THEN 1 ELSE 0 END", c);
+            var known = Convert.ToInt32(await cmd.ExecuteScalarAsync()) == 1;
+            if (known) _invoiceListKnowsDateBasis = true;
+            return known;
+        }
+
+        /// <summary>Same WHERE as dbo.WN_Customers_GetList (an empty search matches every row there too, as LIKE '%%').</summary>
+        public async Task<int> CountAllCustomersAsync(string? search)
+        {
+            await using var c = new SqlConnection(_connectionString);
+            await c.OpenAsync();
+            await using var cmd = new SqlCommand(@"
+SELECT COUNT(*) FROM dbo.WN_Customers c
+WHERE (@Search IS NULL OR
+       c.FirstName LIKE '%' + @Search + '%' OR c.LastName LIKE '%' + @Search + '%' OR c.Company LIKE '%' + @Search + '%' OR
+       c.Email LIKE '%' + @Search + '%' OR c.Code LIKE '%' + @Search + '%' OR c.PhoneNumber LIKE '%' + @Search + '%' OR
+       c.NTN LIKE '%' + @Search + '%')", c);
+            cmd.Parameters.Add("@Search", System.Data.SqlDbType.NVarChar, 255).Value = (object?)search ?? DBNull.Value;
+            return Convert.ToInt32(await cmd.ExecuteScalarAsync());
+        }
+
+        public async Task<List<ActiveBookingCustomer>> GetCustomersWithActiveBookingsAsync(string? locationIds, DateTime today)
+        {
+            await using var c = new SqlConnection(_connectionString);
+            await c.OpenAsync();
+            await using var cmd = new SqlCommand(@"
+SELECT c.Id, c.Code, c.Company, LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))) AS Name, c.Email
+FROM dbo.WN_Customers c
+WHERE EXISTS (
+    SELECT 1
+    FROM dbo.WN_Bookings b
+    LEFT JOIN dbo.WN_Spaces s ON s.Id = b.SpaceId
+    WHERE b.CustomerCode = c.Code
+      AND ISNULL(b.IsDeleted, 0) = 0
+      AND b.BookingStatusId IN (1, 2, 5, 33)
+      AND (b.EndOn IS NULL OR CAST(b.EndOn AS DATE) >= @Today)
+      AND (@LocationIds IS NULL OR s.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@LocationIds, ','))))
+ORDER BY COALESCE(NULLIF(LTRIM(RTRIM(c.Company)), ''), NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Email)", c);
+            cmd.Parameters.Add("@Today", System.Data.SqlDbType.Date).Value = today.Date;
+            cmd.Parameters.Add("@LocationIds", System.Data.SqlDbType.NVarChar, 4000).Value = (object?)locationIds ?? DBNull.Value;
+            var list = new List<ActiveBookingCustomer>();
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync())
+                list.Add(new ActiveBookingCustomer(r.GetInt32(0), r.IsDBNull(1) ? null : r.GetString(1), r.IsDBNull(2) ? null : r.GetString(2),
+                    r.IsDBNull(3) ? null : r.GetString(3), r.IsDBNull(4) ? null : r.GetString(4)));
+            return list;
+        }
 
         public async Task<bool> InvoiceListKnowsOutstandingAsync()
         {

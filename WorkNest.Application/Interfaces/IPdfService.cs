@@ -16,6 +16,8 @@ namespace WorkNest.Application.Interfaces
         /// </summary>
         byte[] GenerateAgreementPdf(WorkNest.Application.DTOs.Agreement.SendAgreementRequest request, string quotationNumber, int securityDepositMonths = 0);
         /// <summary>One-page "Electronic signature certificate" appended to an e-signed agreement.</summary>
+        /// <summary>"Annexure C – Rent Schedule": the agreement's month-by-month table on its own page(s).</summary>
+
         byte[] GenerateESignatureCertificatePdf(WorkNest.Application.DTOs.Agreement.AgreementESignatureEvidence evidence);
     }
 }

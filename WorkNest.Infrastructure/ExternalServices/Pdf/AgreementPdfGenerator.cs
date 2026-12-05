@@ -68,6 +68,19 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
             return months > 0 ? $"{text} ({months} month{(months == 1 ? "" : "s")})" : text;
         }
 
+        /// <summary>
+        /// The starred line under Schedule A explaining the recurring fee: support service charges of seats x per-seat rate
+        /// are part of it and Sales Tax applies to them; the Recurring Fee Amount (or, with a rent schedule table, the Rent
+        /// Schedule) value is starred. Null when no seats are known (e.g. a meeting room).
+        /// </summary>
+        public static string? SupportChargeNote(SendAgreementRequest req)
+        {
+            if (req.SupportSeats <= 0 || req.PerSeatSupportRate <= 0m) return null;
+            decimal amount = req.SupportSeats * req.PerSeatSupportRate;
+            string seats = req.SupportSeats == 1 ? "1 seat" : $"{req.SupportSeats} seats";
+            return $"* The recurring fee amount includes support service charges of PKR {amount:N0} ({seats} x PKR {req.PerSeatSupportRate:N0}), and Sales Tax shall be applied on this amount.";
+        }
+
         /// <summary>Schedule A (key commercial and occupancy terms) as printed on page 1.</summary>
         public static IReadOnlyList<ScheduleRow> BuildScheduleRows(SendAgreementRequest req, int securityDepositMonths = 0)
         {
@@ -80,8 +93,8 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                 new("Customer Entity Type", req.EntityType, "Agreement Status", "Standard Issued"),
                 new("Commencement Date", startDateStr, "Expiration Date", endDateStr, Highlight1: true),
                 req.Schedule is { Rows.Count: > 0 } sched
-                    ? new("Rent Schedule", $"Month-by-month, {sched.Rows.Count} row(s): see the table below", "Billing Frequency", billingPeriodStr, Highlight1: true)
-                    : new("Recurring Fee Amount", $"PKR {req.FeeAmount:N0}", "Billing Frequency", billingPeriodStr, Highlight1: true)
+                    ? new("Rent Schedule", $"Month-by-month, {sched.Rows.Count} month(s): see Annexure C – Rent Schedule{(SupportChargeNote(req) is null ? "" : " *")}", "Billing Frequency", billingPeriodStr, Highlight1: true)
+                    : new("Recurring Fee Amount", SupportChargeNote(req) is null ? $"PKR {req.FeeAmount:N0}" : $"PKR {req.FeeAmount:N0} *", "Billing Frequency", billingPeriodStr, Highlight1: true)
             };
             string? deposit = SecurityDepositText(req.SecurityDeposit, securityDepositMonths);
             if (deposit != null) rows.Add(new(SecurityDepositLabel, deposit));
@@ -318,12 +331,9 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                                 AddRow(row.Label1, row.Value1, row.Label2, row.Value2, row.Highlight1, row.Highlight2);
                         });
 
-                        // Rent schedule (a quotation with a table): replaces the single recurring fee
-                        if (req.Schedule is { Rows.Count: > 0 } rentSchedule)
-                        {
-                            col.Item().Text("RENT SCHEDULE (PKR)").Bold().FontSize(9.5f).FontColor("#0f172a");
-                            col.Item().Element(c => RentScheduleTable.Compose(c, rentSchedule, 7.5f));
-                        }
+                        // "* The recurring fee amount includes support service charges ..." under the table
+                        if (SupportChargeNote(req) is { } supportNote)
+                            col.Item().Text(supportNote).Italic().FontSize(8f).FontColor("#334155");
 
                         // Core Acknowledgement Note
                         col.Item().Background("#eff6ff").Border(1).BorderColor("#bfdbfe").Padding(8).Column(ac =>
@@ -332,7 +342,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             ac.Item().Text("By signing below, the Customer expressly agrees to all general terms, house rules, AML/KYC policies, and statutory compliance clauses set forth in the attached Standard Terms & Conditions (Pages 2+) which form an integral and legally binding part of this Agreement.").FontSize(8f).FontColor("#1e3a8a");
                         });
 
-                        // Signatures Block on Page 1
+                        // Signatures Block on Page 1 (the only signature places in the agreement; the terms pages have none)
                         col.Item().PaddingTop(6).Table(table =>
                         {
                             table.ColumnsDefinition(columns =>
@@ -345,9 +355,26 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             table.Cell().Column(1).Row(1).Border(1).BorderColor("#0f172a").Padding(8).Column(sc =>
                             {
                                 sc.Item().Text($"FOR {vendorLegalName.ToUpperInvariant()} (PROVIDER)").Bold().FontSize(8.5f).FontColor("#0f172a");
-                                sc.Item().PaddingTop(18).Text("Authorized Signatory: ____________________________").FontSize(8f);
-                                sc.Item().PaddingTop(5).Text("Signature: _____________________________________").FontSize(8f);
-                                sc.Item().PaddingTop(5).Text($"Date: {agreementDateStr}").FontSize(8f);
+                                if (req.ProviderSignatureImage is { Length: > 0 } providerSig)
+                                {
+                                    // Signed for WorkNest in the CMS (AGR_02) by the sales executive who sent the agreement
+                                    sc.Item().PaddingTop(18).Text($"Authorized Signatory: {req.ProviderSignerName ?? "-"}").FontSize(8f);
+                                    sc.Item().PaddingTop(5).Row(r =>
+                                    {
+                                        r.AutoItem().AlignBottom().Text("Signature: ").FontSize(8f);
+                                        r.RelativeItem().Height(34).AlignLeft().AlignMiddle().Image(providerSig).FitArea();
+                                    });
+                                    string pOn = (req.ProviderSignedAt ?? WorkNest.Application.Services.BusinessClock.Default.Now).ToString("dd MMMM yyyy");
+                                    sc.Item().PaddingTop(5).Text($"Date: {pOn}").FontSize(8f);
+                                    if (req.ProviderSignedAt is { } pAt)
+                                        sc.Item().PaddingTop(2).Text($"Signed electronically on {pAt:dd MMM yyyy, h:mm tt} (PKT)").Italic().FontSize(7f).FontColor("#475569");
+                                }
+                                else
+                                {
+                                    sc.Item().PaddingTop(18).Text("Authorized Signatory: ____________________________").FontSize(8f);
+                                    sc.Item().PaddingTop(5).Text("Signature: _____________________________________").FontSize(8f);
+                                    sc.Item().PaddingTop(5).Text($"Date: {agreementDateStr}").FontSize(8f);
+                                }
                             });
 
                             table.Cell().Column(2).Row(1);
@@ -357,10 +384,27 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                                 sc.Item().Text($"FOR CUSTOMER ({req.EntityType.ToUpperInvariant()})").Bold().FontSize(8.5f).FontColor("#0f172a");
                                 string namePlaceholder = !string.IsNullOrWhiteSpace(req.CompanyName) ? req.CompanyName : customerDisplayName;
                                 sc.Item().PaddingTop(18).Text($"Name / Representative: {namePlaceholder}").FontSize(8f);
-                                sc.Item().PaddingTop(5).Text("Signature: _____________________________________").FontSize(8f);
-                                sc.Item().PaddingTop(5).Text($"Date: {agreementDateStr}").FontSize(8f);
+                                if (req.CustomerSignatureImage is { Length: > 0 } customerSig)
+                                {
+                                    // E-signed in the customer portal: the drawn signature and the signing date
+                                    sc.Item().PaddingTop(5).Row(r =>
+                                    {
+                                        r.AutoItem().AlignBottom().Text("Signature: ").FontSize(8f);
+                                        r.RelativeItem().Height(34).AlignLeft().AlignMiddle().Image(customerSig).FitArea();
+                                    });
+                                    string signedOn = (req.CustomerSignedAt ?? WorkNest.Application.Services.BusinessClock.Default.Now).ToString("dd MMMM yyyy");
+                                    sc.Item().PaddingTop(5).Text($"Date: {signedOn}").FontSize(8f);
+                                    if (req.CustomerSignedAt is { } at)
+                                        sc.Item().PaddingTop(2).Text($"Signed electronically on {at:dd MMM yyyy, h:mm tt} (PKT)").Italic().FontSize(7f).FontColor("#475569");
+                                }
+                                else
+                                {
+                                    sc.Item().PaddingTop(5).Text("Signature: _____________________________________").FontSize(8f);
+                                    sc.Item().PaddingTop(5).Text($"Date: {agreementDateStr}").FontSize(8f);
+                                }
                             });
                         });
+
                     });
 
                     // Footer for Page 1

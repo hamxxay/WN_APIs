@@ -16,7 +16,9 @@ namespace WorkNest.Application.Services
         private readonly IOrderStatusService _orderStatus;
         private readonly IBusinessClock _clock;
         private readonly IOffersRepository? _offers;
-        public BookingService(IDbRepository db, IEmailService email, IPdfService pdf, IOrderStatusService orderStatus, IBusinessClock clock, IOffersRepository? offers = null) { _db = db; _email = email; _pdf = pdf; _orderStatus = orderStatus; _clock = clock; _offers = offers; }
+        private readonly IBookingEndRepository? _ends;   // End booking: scheduledEndDate on the details ("Ending on" badge)
+        public BookingService(IDbRepository db, IEmailService email, IPdfService pdf, IOrderStatusService orderStatus, IBusinessClock clock, IOffersRepository? offers = null,
+            IBookingEndRepository? ends = null) { _db = db; _email = email; _pdf = pdf; _orderStatus = orderStatus; _clock = clock; _offers = offers; _ends = ends; }
 
         /// <summary>The offer snapshot of these bookings (empty when there is none, the script has not run, or offers are not wired).</summary>
         private async Task<IReadOnlyDictionary<int, OfferSnapshot>> OfferSnapshotsOfAsync(IEnumerable<int> bookingIds)
@@ -830,6 +832,12 @@ namespace WorkNest.Application.Services
                 result.AccessSuspendedInvoiceId = suspension.InvoiceId;
                 result.AccessSuspendedInvoiceNumber = suspension.InvoiceNumber;
             }
+
+            // End booking: the open (scheduled) end date, for the "Ending on" badge; null when none or before BE_01.
+            result.ScheduledEndDate = BookingEnds.ScheduledEndDates.Format(
+                await BookingEnds.ScheduledEndDates.OfAsync(_ends, new[] { result.BookingId }), result.BookingId);
+            if ((await BookingEnds.ScheduledEndDates.KindsAsync(_ends, new[] { result.BookingId })).TryGetValue(result.BookingId, out var kind))
+                result.BookingKind = kind;
 
             return ApiResponse.Ok(result);
         }

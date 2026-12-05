@@ -56,8 +56,20 @@ namespace WorkNest.Application.Services
         public async Task<(IEnumerable<IDictionary<string, object?>> Items, int Total)> GetInvoicesAsync(int page, int limit, string? search, int? typeId, int? locationId, ListFilter filter)
         {
             var status = ListFilterRules.TextStatus(filter.Status);
-            var issueDate = Dates(filter, "IssuedOn");
+            // Rent period: the billing period start is a Pakistan date (not a UTC column), compared as the dashboards do.
+            var issueDate = filter.ByRentPeriod
+                ? ListFilterRules.DateRange(filter.From, filter.To, false, _clock.TimeZone)
+                : Dates(filter, "IssuedOn");
+            string dateColumn = filter.ByRentPeriod ? "BillingPeriodStart" : "IssuedOn";
             var today = _clock.Today;
+            if (filter.ByRentPeriod && !await _repo.InvoiceListKnowsDateBasisAsync())
+            {
+                // Before LST_03 the procedure filters by issue date only: filter by rent period here with the same rule.
+                var all = await ReadAllInvoicesUnfilteredAsync(search, typeId, locationId)
+                          ?? throw new ListFilterException("Too many invoices to filter by rent period: run the database update LST_03_invoices_rent_period.");
+                return ListFilterRules.PageInvoices(all, string.Equals(status, ListFilterRules.Outstanding, StringComparison.OrdinalIgnoreCase) ? ListFilterRules.Outstanding : status,
+                    issueDate, today, page, limit, dateColumn);
+            }
             if (string.Equals(status, ListFilterRules.Outstanding, StringComparison.OrdinalIgnoreCase))
             {
                 status = ListFilterRules.Outstanding;
@@ -66,12 +78,12 @@ namespace WorkNest.Application.Services
                 {
                     var owed = await ReadAllInvoicesUnfilteredAsync(search, typeId, locationId)
                                ?? throw new ListFilterException("Too many invoices to show Outstanding: run the database update LST_02_invoices_outstanding.");
-                    return ListFilterRules.PageInvoices(owed, status, issueDate, today, page, limit);
+                    return ListFilterRules.PageInvoices(owed, status, issueDate, today, page, limit, dateColumn);
                 }
             }
             try
             {
-                var (rows, total) = await _repo.GetInvoicesAsync(page, limit, search, typeId, locationId, status, today, issueDate);
+                var (rows, total) = await _repo.GetInvoicesAsync(page, limit, search, typeId, locationId, status, today, issueDate, filter.ByRentPeriod);
                 return (rows, total);
             }
             catch (ListFiltersDatabaseUpdateMissingException)
@@ -81,7 +93,7 @@ namespace WorkNest.Application.Services
                 // and apply the status and issue dates here with the procedure's rules.
                 var all = await ReadAllInvoicesUnfilteredAsync(search, typeId, locationId);
                 if (all == null) throw;
-                return ListFilterRules.PageInvoices(all, status, issueDate, today, page, limit);
+                return ListFilterRules.PageInvoices(all, status, issueDate, today, page, limit, dateColumn);
             }
         }
 
@@ -111,6 +123,11 @@ namespace WorkNest.Application.Services
                 ListFilterRules.CustomerIsActive(filter.Status), Dates(filter, "CreatedAt"));
             return (rows.Cast<object>(), total);
         }
+
+        public Task<int> CountAllCustomersAsync(string? search) => _repo.CountAllCustomersAsync(search);
+
+        public async Task<IReadOnlyList<ActiveBookingCustomer>> GetCustomersWithActiveBookingsAsync(IReadOnlyCollection<int>? locationIds) =>
+            await _repo.GetCustomersWithActiveBookingsAsync(ListFilterRules.LocationCsv(locationIds), _clock.Today);
 
         public async Task<IReadOnlyList<ListStatusOption>> GetStatusOptionsAsync(string list)
         {

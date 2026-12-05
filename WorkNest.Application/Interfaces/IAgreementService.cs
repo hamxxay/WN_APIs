@@ -9,10 +9,14 @@ namespace WorkNest.Application.Interfaces
         Task<AgreementResponseDto> SendAgreementAsync(SendAgreementRequest request, int? userId);
         Task<(byte[] PdfBytes, AgreementResponseDto Agreement)> GenerateLeaseAgreementAsync(GenerateLeaseAgreementRequest request, int? userId);
         Task<byte[]> GetAgreementPdfAsync(int agreementId);
+        /// <summary>An e-signed agreement as downloaded: the agreement with the signatures on page 1 plus the e-signature certificate. Null when the agreement was not e-signed (a scanned upload is served as uploaded).</summary>
+        Task<byte[]?> GetESignedAgreementPdfAsync(int agreementId);
         /// <summary>E-mails on file for the quotation's customer (customer record + linked user account).</summary>
         Task<IReadOnlyCollection<string>> GetQuotationCustomerEmailsAsync(int quotationId);
         /// <summary>Paged agreements; <paramref name="locationIds"/> (location-bound staff) keeps those locations' agreements only (null = all).</summary>
         Task<(IEnumerable<AgreementResponseDto> Rows, int Total)> GetAgreementsListAsync(int page, int limit, string? search, string? status, IReadOnlyCollection<int>? locationIds = null);
+        Task<ProviderSignatureDto> GetProviderSignatureAsync(int agreementId, int? actorId);
+        Task<ProviderSignatureDto> SignForProviderAsync(int agreementId, int? actorId, byte[] signaturePng, string? ipAddress);
         Task<AgreementResponseDto> MarkAgreementSignedAsync(int agreementId, int? userId, string? note, DateTime? signedDate = null);
         /// <summary>Customer portal: the logged-in customer's agreements (empty when the user has no customer record).</summary>
         Task<IEnumerable<IDictionary<string, object?>>> GetMyAgreementsAsync(string email);

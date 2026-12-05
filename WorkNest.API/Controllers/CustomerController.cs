@@ -62,7 +62,13 @@ namespace WorkNest.API.Controllers
         {
             var filter = new ListFilter { Status = status, From = from, To = to };
             if (!filter.HasStatusOrDates && locationId is not > 0 && !User.IsLocationBoundRole())
-                return Ok(await WithLoginAsync(await _customers.GetAllCustomersAsync(page, limit, search)));
+            {
+                var all = await WithLoginAsync(await _customers.GetAllCustomersAsync(page, limit, search));
+                if (!all.IsSuccessful) return Ok(all);
+                // The pager needs the total (the list procedure returns only the page): without it the CMS shows "Page 1 of 1".
+                var total = await lists.CountAllCustomersAsync(search);
+                return Ok(new { isSuccessful = true, message = all.Message, data = all.Data, total });
+            }
 
             return await ListFilterResults.RunAsync(async () =>
             {
@@ -74,6 +80,15 @@ namespace WorkNest.API.Controllers
                 return Ok(new { isSuccessful = true, message = "Success", data = rows, total = total });
             });
         }
+
+        /// <summary>
+        /// Customers with an active booking, for customer pickers (Attendants &amp; Access): location-bound staff (sales
+        /// executives, receptionists, location admins) get the customers with a booking at their locations, super admins every location.
+        /// </summary>
+        [ReceptionistAllowed]
+        [HttpGet("api/customer/with-active-bookings")]
+        public async Task<IActionResult> WithActiveBookings([FromServices] IListFilterService lists) =>
+            Ok(WorkNest.Common.Responses.ApiResponse.Ok(await lists.GetCustomersWithActiveBookingsAsync(User.ScopedLocationIds(null))));
 
         /// <summary>Choices of the Customers list Status filter (active / inactive), [{ value, label }].</summary>
         [ReceptionistAllowed]

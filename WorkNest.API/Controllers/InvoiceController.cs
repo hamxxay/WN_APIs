@@ -98,9 +98,11 @@ namespace WorkNest.API.Controllers
             [FromQuery] int? locationId = null,
             [FromQuery] string? status = null,
             [FromQuery] DateTime? from = null,
-            [FromQuery] DateTime? to = null)
+            [FromQuery] DateTime? to = null,
+            [FromQuery] string? dateBasis = null)
         {
-            var filter = new ListFilter { Status = status, From = from, To = to };
+            var filter = new ListFilter { Status = status, From = from, To = to,
+                ByRentPeriod = string.Equals(dateBasis, "period", StringComparison.OrdinalIgnoreCase) };
             if (filter.HasStatusOrDates)
                 return await ListFilterResults.RunAsync(async () =>
                 {
@@ -240,14 +242,15 @@ namespace WorkNest.API.Controllers
             int customerId,
             [FromQuery] int page = 1,
             [FromQuery] int limit = 10,
-            [FromQuery] int? statusId = null)
+            [FromQuery] int? statusId = null,
+            [FromQuery] int? bookingId = null)
         {
             try
             {
                 if (customerId <= 0)
                     return BadRequest(new { isSuccessful = false, message = "Invalid customerId." });
 
-                var (rows, total) = await _db.GetCustomerInvoicesDbAsync(customerId, 0, page, limit, statusId);
+                var (rows, total) = await _db.GetCustomerInvoicesDbAsync(customerId, 0, page, limit, statusId, bookingId);
 
                 return Ok(new
                 {
@@ -2292,187 +2295,74 @@ namespace WorkNest.API.Controllers
         {
             if (bookingId <= 0) return BadRequest(new { isSuccessful = false, message = "Invalid booking ID." });
 
-            var lockResource = $"WN_RecurringInvoice_{bookingId}";
-            await using var lockConn = new SqlConnection(GetConnectionString());
-            await lockConn.OpenAsync();
-            bool lockTaken = false;
             try
             {
-                using (var getLock = new SqlCommand("sp_getapplock", lockConn))
+                var idClaim = User.FindFirst("id")?.Value ?? User.FindFirst("userId")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+                int? auditUserId = int.TryParse(idClaim, out var parsedId) && parsedId > 0 ? parsedId : null;
+                var made = await RecurringInvoicerFor().CreateAsync(new RecurringInvoiceRequest(bookingId, request?.BillingPeriodStart?.Date,
+                    request?.BillingPeriodEnd?.Date, false, auditUserId, ResolveUserEmail()), HttpContext.RequestAborted);
+
+                switch (made.Status)
                 {
-                    getLock.CommandType = CommandType.StoredProcedure;
-                    getLock.CommandTimeout = 60;
-                    getLock.Parameters.AddWithValue("@Resource", lockResource);
-                    getLock.Parameters.AddWithValue("@LockMode", "Exclusive");
-                    getLock.Parameters.AddWithValue("@LockOwner", "Session");
-                    getLock.Parameters.AddWithValue("@LockTimeout", 30000);
-                    var ret = getLock.Parameters.Add("@ReturnValue", SqlDbType.Int);
-                    ret.Direction = ParameterDirection.ReturnValue;
-                    await getLock.ExecuteNonQueryAsync();
-                    var code = ret.Value is int c ? c : -999;
-                    if (code < 0)
-                        return Conflict(new { isSuccessful = false, message = "A recurring invoice for this booking is already being processed - try again in a moment." });
-                    lockTaken = true;
+                    case RecurringInvoiceStatus.Busy: return Conflict(new { isSuccessful = false, message = made.Message });
+                    case RecurringInvoiceStatus.NotFound: return NotFound(new { isSuccessful = false, message = made.Message });
+                    case RecurringInvoiceStatus.Refused: return BadRequest(new { isSuccessful = false, message = made.Message });
+                    case RecurringInvoiceStatus.Failed: return StatusCode(500, new { isSuccessful = false, message = made.Message });
                 }
 
+                // Approval and e-mail (the invoicer has made or found the invoice).
                 using var conn = await OpenConnectionAsync();
                 await SetAuditContextAsync(conn);
 
-                // 1. Fetch booking info
-                DateTime contractStart, contractEnd;
-                int bookingStatusId;
-                using (var bCmd = new SqlCommand("dbo.WN_Bookings_GetDatesAndStatus", conn) { CommandType = CommandType.StoredProcedure })
+                if (made.FromSchedule)
                 {
-                    bCmd.Parameters.AddWithValue("@BookingId", bookingId);
-                    using var r = await bCmd.ExecuteReaderAsync();
-                    if (!await r.ReadAsync())
-                        return NotFound(new { isSuccessful = false, message = $"Booking #{bookingId} not found." });
-
-                    contractStart = r.IsDBNull(0) ? _clock.Today : r.GetDateTime(0);
-                    contractEnd = r.IsDBNull(1) ? contractStart.AddYears(1) : r.GetDateTime(1);
-                    bookingStatusId = Convert.ToInt32(r.GetValue(2));
-                }
-
-                if (!new[] { 1, 2, 5, 33 }.Contains(bookingStatusId))
-                {
-                    return BadRequest(new { isSuccessful = false, message = $"Booking #{bookingId} is not in an active status (Current status ID: {bookingStatusId})." });
-                }
-                if (await WorkNest.Infrastructure.Repositories.DayPassSql.IsDayPassAsync(conn, bookingId))
-                    return BadRequest(new { isSuccessful = false, message = "A day pass is paid once and has no recurring invoices." });
-
-                // Rent schedule: a booking with rent schedule rows bills its next un-invoiced row (never the procedure, which would price the month
-                // from the booking and ignore the table, a transfer's paid amounts and the transfer credit). A period sent in the request is ignored then.
-                var recurringSchedule = ScheduleService;
-                if (recurringSchedule != null)
-                {
-                    var scheduled = await WorkNest.API.Services.RentScheduleJobInvoicer.TryBillNextRowDetailedAsync(conn, GetConnectionString(), recurringSchedule, bookingId,
-                        _clock.Today, HttpContext.RequestServices.GetRequiredService<ILogger<InvoiceController>>(), HttpContext.RequestAborted, requireInvoicedMonth: true);
-                    if (scheduled.Outcome == WorkNest.API.Services.RentScheduleJobOutcome.Billed || (scheduled.Outcome == WorkNest.API.Services.RentScheduleJobOutcome.Skipped && scheduled.InvoiceId != null))
+                    int sid = made.InvoiceId!.Value;
+                    bool linkedOnly = made.Status != RecurringInvoiceStatus.Created;
+                    string approval = "PendingApproval";
+                    bool mailed = false;
+                    string mailMsg = "";
+                    if (!linkedOnly && request?.AutoApproveAndSend == true)
                     {
-                        int sid = scheduled.InvoiceId!.Value;
-                        bool linkedOnly = scheduled.Outcome != WorkNest.API.Services.RentScheduleJobOutcome.Billed;
-                        string approval = "PendingApproval";
-                        bool mailed = false;
-                        string mailMsg = "";
-                        if (!linkedOnly && request?.AutoApproveAndSend == true)
+                        var uid = await ResolveUserIdAsync(conn);
+                        using (var appCmd = new SqlCommand("dbo.WN_Invoices_DirectApprove", conn) { CommandType = CommandType.StoredProcedure })
                         {
-                            var uid = await ResolveUserIdAsync(conn);
-                            using (var appCmd = new SqlCommand("dbo.WN_Invoices_DirectApprove", conn) { CommandType = CommandType.StoredProcedure })
-                            {
-                                appCmd.Parameters.AddWithValue("@Id", sid);
-                                appCmd.Parameters.AddWithValue("@UserId", (object?)uid ?? DBNull.Value);
-                                await appCmd.ExecuteNonQueryAsync();
-                            }
-                            approval = "Approved";
-                            var sent = await SendInvoiceEmailCoreAsync(sid, conn);
-                            mailed = sent.Success;
-                            mailMsg = sent.Message;
+                            appCmd.Parameters.AddWithValue("@Id", sid);
+                            appCmd.Parameters.AddWithValue("@UserId", (object?)uid ?? DBNull.Value);
+                            await appCmd.ExecuteNonQueryAsync();
                         }
-                        return Ok(new
-                        {
-                            isSuccessful = true,
-                            alreadyExisted = linkedOnly,
-                            invoiceId = sid,
-                            invoiceNumber = scheduled.InvoiceNumber,
-                            totalAmount = scheduled.Total,
-                            billingPeriodStart = scheduled.PeriodStart,
-                            billingPeriodEnd = scheduled.PeriodEnd,
-                            approvalStatus = approval,
-                            emailSent = mailed,
-                            emailMessage = string.IsNullOrWhiteSpace(mailMsg) ? null : mailMsg,
-                            message = linkedOnly ? scheduled.Message
-                                : mailed ? $"Recurring invoice {scheduled.InvoiceNumber} generated from the rent schedule, approved, and sent successfully."
-                                : $"Recurring invoice {scheduled.InvoiceNumber} generated from the rent schedule and placed in PendingApproval queue."
-                        });
+                        approval = "Approved";
+                        var sent = await SendInvoiceEmailCoreAsync(sid, conn);
+                        mailed = sent.Success;
+                        mailMsg = sent.Message;
                     }
-                    if (scheduled.Outcome == WorkNest.API.Services.RentScheduleJobOutcome.Skipped)
-                        return BadRequest(new { isSuccessful = false, message = scheduled.Message ?? "Nothing to invoice from the rent schedule." });
-                }
-
-                // 2. Determine Period Start & End
-                DateTime periodStart;
-                if (request?.BillingPeriodStart.HasValue == true)
-                {
-                    periodStart = request.BillingPeriodStart.Value.Date;
-                }
-                else
-                {
-                    using var lastEndCmd = new SqlCommand("dbo.WN_GetBookingLastInvoicePeriodEnd", conn);
-                    lastEndCmd.CommandType = CommandType.StoredProcedure;
-                    lastEndCmd.Parameters.AddWithValue("@BookingId", bookingId);
-                    var lastEndVal = await lastEndCmd.ExecuteScalarAsync();
-                    if (lastEndVal != null && lastEndVal != DBNull.Value)
+                    return Ok(new
                     {
-                        periodStart = ((DateTime)lastEndVal).Date.AddDays(1);
-                    }
-                    else
+                        isSuccessful = true,
+                        alreadyExisted = linkedOnly,
+                        invoiceId = sid,
+                        invoiceNumber = made.InvoiceNumber,
+                        totalAmount = made.Total,
+                        billingPeriodStart = made.PeriodStart,
+                        billingPeriodEnd = made.PeriodEnd,
+                        approvalStatus = approval,
+                        emailSent = mailed,
+                        emailMessage = string.IsNullOrWhiteSpace(mailMsg) ? null : mailMsg,
+                        message = linkedOnly ? made.Message
+                            : mailed ? $"Recurring invoice {made.InvoiceNumber} generated from the rent schedule, approved, and sent successfully."
+                            : $"Recurring invoice {made.InvoiceNumber} generated from the rent schedule and placed in PendingApproval queue."
+                    });
+                }
+
+                DateTime periodStart = made.PeriodStart!.Value, periodEnd = made.PeriodEnd!.Value;
+                if (made.Status == RecurringInvoiceStatus.AlreadyExists)
+                {
+                    int existingId = made.InvoiceId ?? 0;
+                    string existingNo = made.InvoiceNumber ?? "";
+                    decimal existingTotal = made.Total;
+                    string existingStatus = made.ApprovalStatus ?? "";
+                    if (request?.SendIfAlreadyExists == true && existingId > 0)
                     {
-                        periodStart = contractStart.Date;
-                    }
-                }
-
-                if (periodStart >= contractEnd.Date)
-                {
-                    return BadRequest(new { isSuccessful = false, message = $"The contract ended on {contractEnd:MMM d, yyyy}; there is no further recurring period to invoice." });
-                }
-
-                DateTime periodEnd;
-                if (request?.BillingPeriodEnd.HasValue == true)
-                {
-                    periodEnd = request.BillingPeriodEnd.Value.Date;
-                }
-                else
-                {
-                    DateTime rawEnd = WorkNest.Application.Services.BillingPeriods.PeriodEnd(contractStart, periodStart, 1);
-                    periodEnd = rawEnd > contractEnd.Date ? contractEnd.Date : rawEnd;
-                }
-
-                // 3. Duplicate check
-                using (var checkCmd = new SqlCommand("dbo.WN_Invoice_CheckExistingBillingPeriod", conn))
-                {
-                    checkCmd.CommandType = CommandType.StoredProcedure;
-                    checkCmd.Parameters.AddWithValue("@BookingId", bookingId);
-                    checkCmd.Parameters.AddWithValue("@BillingPeriodStart", periodStart);
-                    checkCmd.Parameters.AddWithValue("@BillingPeriodEnd", periodEnd);
-                    var res = await checkCmd.ExecuteScalarAsync();
-                    if (Convert.ToInt32(res) == 1)
-                    {
-                        using var exCmd = new SqlCommand("dbo.WN_Invoices_FindExistingPeriodInvoice", conn) { CommandType = CommandType.StoredProcedure };
-                        exCmd.Parameters.AddWithValue("@BookingId", bookingId);
-                        exCmd.Parameters.AddWithValue("@BillingPeriodStart", periodStart);
-                        exCmd.Parameters.AddWithValue("@BillingPeriodEnd", periodEnd);
-
-                        int existingId = 0;
-                        string existingNo = "";
-                        decimal existingTotal = 0;
-                        string existingStatus = "";
-                        using var exReader = await exCmd.ExecuteReaderAsync();
-                        if (await exReader.ReadAsync())
-                        {
-                            existingId = exReader.GetInt32(0);
-                            existingNo = exReader.GetString(1);
-                            existingTotal = exReader.GetDecimal(2);
-                            existingStatus = exReader.IsDBNull(3) ? "Approved" : exReader.GetString(3);
-                        }
-
-                        if (request?.SendIfAlreadyExists == true && existingId > 0)
-                        {
-                            var sendRes = await SendInvoiceEmailCoreAsync(existingId, conn);
-                            return Ok(new
-                            {
-                                isSuccessful = true,
-                                alreadyExisted = true,
-                                invoiceId = existingId,
-                                invoiceNumber = existingNo,
-                                totalAmount = existingTotal,
-                                billingPeriodStart = periodStart,
-                                billingPeriodEnd = periodEnd,
-                                approvalStatus = existingStatus,
-                                emailSent = sendRes.Success,
-                                message = $"Invoice {existingNo} already exists for period [{periodStart:yyyy-MM-dd} to {periodEnd:yyyy-MM-dd}]. Email delivery result: {sendRes.Message}"
-                            });
-                        }
-
+                        var sendRes = await SendInvoiceEmailCoreAsync(existingId, conn);
                         return Ok(new
                         {
                             isSuccessful = true,
@@ -2483,51 +2373,29 @@ namespace WorkNest.API.Controllers
                             billingPeriodStart = periodStart,
                             billingPeriodEnd = periodEnd,
                             approvalStatus = existingStatus,
-                            emailSent = false,
-                            message = $"Invoice {existingNo} already exists for period [{periodStart:yyyy-MM-dd} to {periodEnd:yyyy-MM-dd}]. Pass sendIfAlreadyExists=true to resend."
+                            emailSent = sendRes.Success,
+                            message = $"Invoice {existingNo} already exists for period [{periodStart:yyyy-MM-dd} to {periodEnd:yyyy-MM-dd}]. Email delivery result: {sendRes.Message}"
                         });
                     }
+
+                    return Ok(new
+                    {
+                        isSuccessful = true,
+                        alreadyExisted = true,
+                        invoiceId = existingId,
+                        invoiceNumber = existingNo,
+                        totalAmount = existingTotal,
+                        billingPeriodStart = periodStart,
+                        billingPeriodEnd = periodEnd,
+                        approvalStatus = existingStatus,
+                        emailSent = false,
+                        message = $"Invoice {existingNo} already exists for period [{periodStart:yyyy-MM-dd} to {periodEnd:yyyy-MM-dd}]. Pass sendIfAlreadyExists=true to resend."
+                    });
                 }
 
-                // 4. Create Recurring Invoice via dbo.WN_Invoice_CreateRecurring
-                int createdInvoiceId;
-                string createdInvoiceNumber;
-                decimal createdTotal;
-                using (var genCmd = new SqlCommand("dbo.WN_Invoice_CreateRecurring", conn))
-                {
-                    genCmd.CommandType = CommandType.StoredProcedure;
-                    genCmd.Parameters.AddWithValue("@BookingId", bookingId);
-                    genCmd.Parameters.AddWithValue("@BillingPeriodStart", periodStart);
-                    genCmd.Parameters.AddWithValue("@BillingPeriodEnd", periodEnd);
-
-                    using var genReader = await genCmd.ExecuteReaderAsync();
-                    int invIdOrd = -1, numOrd = -1, totOrd = -1;
-                    bool readOk = false;
-                    do
-                    {
-                        if (await genReader.ReadAsync())
-                        {
-                            try { invIdOrd = genReader.GetOrdinal("InvoiceId"); } catch { }
-                            try { numOrd = genReader.GetOrdinal("InvoiceNumber"); } catch { }
-                            try { totOrd = genReader.GetOrdinal("TotalAmount"); } catch { }
-
-                            if (invIdOrd >= 0 && !genReader.IsDBNull(invIdOrd))
-                            {
-                                readOk = true;
-                                if (totOrd >= 0) break;
-                            }
-                        }
-                    } while (await genReader.NextResultAsync());
-
-                    if (!readOk || invIdOrd < 0 || genReader.IsDBNull(invIdOrd))
-                    {
-                        return StatusCode(500, new { isSuccessful = false, message = "Recurring invoice generation returned null. Check booking details and active status." });
-                    }
-
-                    createdInvoiceId = genReader.GetInt32(invIdOrd);
-                    createdInvoiceNumber = numOrd >= 0 && !genReader.IsDBNull(numOrd) ? genReader.GetString(numOrd) : "";
-                    createdTotal = totOrd >= 0 && !genReader.IsDBNull(totOrd) ? genReader.GetDecimal(totOrd) : 0m;
-                }
+                int createdInvoiceId = made.InvoiceId!.Value;
+                string createdInvoiceNumber = made.InvoiceNumber ?? "";
+                decimal createdTotal = made.Total;
 
                 // 5. Handle Auto-Approve and Send if requested
                 string approvalStatus = "PendingApproval";
@@ -2573,25 +2441,13 @@ namespace WorkNest.API.Controllers
             {
                 return StatusCode(500, new { isSuccessful = false, message = ex.Message });
             }
-            finally
-            {
-                if (lockTaken)
-                {
-                    try
-                    {
-                        using var releaseLock = new SqlCommand("sp_releaseapplock", lockConn);
-                        releaseLock.CommandType = CommandType.StoredProcedure;
-                        releaseLock.Parameters.AddWithValue("@Resource", lockResource);
-                        releaseLock.Parameters.AddWithValue("@LockOwner", "Session");
-                        await releaseLock.ExecuteNonQueryAsync();
-                    }
-                    catch
-                    {
-                        SqlConnection.ClearPool(lockConn);
-                    }
-                }
-            }
         }
+
+        /// <summary>The registered IRecurringInvoicer, or one made here (same behaviour) when it is not registered.</summary>
+        private IRecurringInvoicer RecurringInvoicerFor() =>
+            HttpContext?.RequestServices.GetService<IRecurringInvoicer>()
+            ?? new WorkNest.API.Services.RecurringInvoicer(_config, _clock, HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()
+                ?? (ILogger)Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ScheduleService);
 
         [HttpPost("api/booking/{bookingId:int}/generate-next-invoice")]
         [Authorize(Roles = StaffRoles)]

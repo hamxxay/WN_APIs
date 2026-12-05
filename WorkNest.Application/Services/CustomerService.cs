@@ -108,10 +108,8 @@ namespace WorkNest.Application.Services
             if (string.IsNullOrWhiteSpace(request.Company))
                 return "Company / Business Name is required for company customers.";
 
-            if (string.IsNullOrWhiteSpace(request.Ntn))
-                return "NTN (National Tax Number) is required when Entity Type is Company.";
-
-            var cleanNtn = request.Ntn.Trim();
+            // NTN is optional for company customers; only its length is checked when given.
+            var cleanNtn = (request.Ntn ?? string.Empty).Trim();
             if (cleanNtn.Length > 50)
                 return "NTN cannot exceed 50 characters.";
 

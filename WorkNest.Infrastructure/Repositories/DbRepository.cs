@@ -2226,7 +2226,12 @@ WHERE q.Id = @Id";
             await using var cmd = SP("dbo.WN_Payments_GetSummary", c);
             cmd.Parameters.AddWithValue("@Id", id);
             await using var r = await cmd.ExecuteReaderAsync();
-            return await r.ReadAsync() ? ToDict(r) : null;
+            if (!await r.ReadAsync()) return null;
+            var payment = ToDict(r);
+            // PAY_02: second result set = the customer's payment stats (the popup shows them as "User Payment Stats").
+            IDictionary<string, object?>? stats = null;
+            if (await r.NextResultAsync() && await r.ReadAsync()) stats = ToDict(r);
+            return new Dictionary<string, object?> { ["payment"] = payment, ["userPaymentStats"] = stats };
         }
 
         public async Task<IEnumerable<IDictionary<string, object?>>> GetMyPaymentsAsync(string userEmail)
@@ -5130,7 +5135,8 @@ END";
             int userId,
             int page,
             int limit,
-            int? statusId)
+            int? statusId,
+            int? bookingId = null)
         {
             await using var c = await Open();
             if (page < 1) page = 1;
@@ -5159,6 +5165,7 @@ END";
                     OR (@UserId > 0 AND i.UserId = @UserId)
                 )
                 AND (@StatusId IS NULL OR @StatusId <= 0 OR i.StatusId = @StatusId)
+                AND (@BookingId IS NULL OR i.BookingId = @BookingId)   -- one booking of the customer (customer page filter)
                 AND ISNULL(i.StatusId, 0) <> 40
                 AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus <> 'PendingApproval')";
 
@@ -5167,6 +5174,7 @@ END";
             countCmd.Parameters.AddWithValue("@CustomerId", customerId);
             countCmd.Parameters.AddWithValue("@UserId", userId);
             countCmd.Parameters.AddWithValue("@StatusId", (object?)statusId ?? DBNull.Value);
+            countCmd.Parameters.AddWithValue("@BookingId", bookingId is > 0 ? bookingId.Value : DBNull.Value);
             int total = Convert.ToInt32(await countCmd.ExecuteScalarAsync());
 
             string sql = $@"
@@ -5217,6 +5225,7 @@ END";
             cmd.Parameters.AddWithValue("@CustomerId", customerId);
             cmd.Parameters.AddWithValue("@UserId", userId);
             cmd.Parameters.AddWithValue("@StatusId", (object?)statusId ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@BookingId", bookingId is > 0 ? bookingId.Value : DBNull.Value);
             cmd.Parameters.AddWithValue("@Offset", offset);
             cmd.Parameters.AddWithValue("@Limit", limit);
 
@@ -5691,6 +5700,66 @@ END";
                               FROM dbo.WN_AgreementESignatures WITH (NOLOCK)
                              WHERE AgreementId IN ({string.Join(",", ids)})) e
                      WHERE e.rn = 1;";
+                await using var cmd = new SqlCommand(sql, c);
+                await using var r = await cmd.ExecuteReaderAsync();
+                while (await r.ReadAsync())
+                    result[r.GetInt32(0)] = (r.IsDBNull(1) ? null : r.GetString(1), r.GetDateTime(2));
+            }
+            catch (SqlException ex) when (ex.Number == 208) { }
+            return result;
+        }
+
+        public async Task<(bool Installed, IDictionary<string, object?>? Row)> GetAgreementProviderSignatureDbAsync(int agreementId)
+        {
+            try
+            {
+                await using var c = await Open();
+                const string sql = @"
+                    SELECT TOP 1 Id, AgreementId, SignedByUserId, SignerName, SignedAt, IpAddress, SignatureImage, CreatedOn
+                      FROM dbo.WN_AgreementProviderSignatures WITH (NOLOCK)
+                     WHERE AgreementId = @AgreementId;";
+                await using var cmd = new SqlCommand(sql, c);
+                cmd.Parameters.Add("@AgreementId", SqlDbType.Int).Value = agreementId;
+                await using var r = await cmd.ExecuteReaderAsync();
+                return (true, await r.ReadAsync() ? ToDict(r) : null);
+            }
+            catch (SqlException ex) when (ex.Number == 208) { return (false, null); }   // AGR_02 not run yet
+        }
+
+        public async Task<bool> InsertAgreementProviderSignatureDbAsync(int agreementId, int? userId, string? signerName, DateTime signedAt, string? ipAddress, byte[] image)
+        {
+            try
+            {
+                await using var c = await Open();
+                const string sql = @"
+                    INSERT INTO dbo.WN_AgreementProviderSignatures (AgreementId, SignedByUserId, SignerName, SignedAt, IpAddress, SignatureImage)
+                    VALUES (@AgreementId, @UserId, @SignerName, @SignedAt, @IpAddress, @SignatureImage);";
+                await using var cmd = new SqlCommand(sql, c);
+                cmd.Parameters.Add("@AgreementId", SqlDbType.Int).Value = agreementId;
+                cmd.Parameters.Add("@UserId", SqlDbType.Int).Value = (object?)userId ?? DBNull.Value;
+                cmd.Parameters.Add("@SignerName", SqlDbType.NVarChar, 200).Value = (object?)signerName ?? DBNull.Value;
+                cmd.Parameters.Add("@SignedAt", SqlDbType.DateTime2).Value = signedAt;
+                cmd.Parameters.Add("@IpAddress", SqlDbType.NVarChar, 64).Value = (object?)ipAddress ?? DBNull.Value;
+                cmd.Parameters.Add("@SignatureImage", SqlDbType.VarBinary, -1).Value = image;
+                await cmd.ExecuteNonQueryAsync();
+                return true;
+            }
+            catch (SqlException ex) when (ex.Number is 2601 or 2627) { return false; }   // already signed (unique per agreement)
+        }
+
+        public async Task<IDictionary<int, (string? SignerName, DateTime SignedAt)>> GetAgreementProviderSignatureStatsDbAsync(IEnumerable<int> agreementIds)
+        {
+            var result = new Dictionary<int, (string? SignerName, DateTime SignedAt)>();
+            // Ids are ints from our own list query, never user input.
+            var ids = agreementIds.Where(i => i > 0).Distinct().ToList();
+            if (ids.Count == 0) return result;
+            try
+            {
+                await using var c = await Open();
+                string sql = $@"
+                    SELECT AgreementId, SignerName, SignedAt
+                      FROM dbo.WN_AgreementProviderSignatures WITH (NOLOCK)
+                     WHERE AgreementId IN ({string.Join(",", ids)});";
                 await using var cmd = new SqlCommand(sql, c);
                 await using var r = await cmd.ExecuteReaderAsync();
                 while (await r.ReadAsync())
@@ -6719,6 +6788,50 @@ END";
             cmd.Parameters.AddWithValue("@Emp", employeeNo);
             cmd.Parameters.AddWithValue("@Payload", payloadJson);
             await cmd.ExecuteNonQueryAsync();
+        }
+
+        public async Task DeleteHikPersonRecordsDbAsync(string employeeNo)
+        {
+            await using var c = await Open();
+            const string sql = @"
+                SET XACT_ABORT ON;
+                BEGIN TRAN;
+                DELETE FROM dbo.WN_HIK_FpVault WHERE employee_no = @Emp;
+                DELETE FROM dbo.WN_HIK_FaceVault WHERE employee_no = @Emp;
+                DELETE FROM dbo.WN_HIK_Users WHERE employee_no = @Emp;
+                -- The synced grants (WN_HIK_AccessGrants.employee_id = WN_HIK_Employees.id) and the person -> employee # link.
+                -- Queued delete-user ops carry the employee # themselves, so they still replay without the PersonMap row.
+                DELETE g FROM dbo.WN_HIK_AccessGrants g
+                WHERE g.employee_id IN (SELECT e.id FROM dbo.WN_HIK_Employees e WITH (NOLOCK) WHERE e.employee_no = @Emp);
+                DELETE FROM dbo.WN_HIK_PersonMap WHERE MachineID = @Emp;
+                COMMIT;";
+            await using var cmd = new SqlCommand(sql, c);
+            cmd.Parameters.AddWithValue("@Emp", employeeNo);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        public async Task<HashSet<int>> GetPeopleOnOtherActiveBookingsDbAsync(int bookingId, IReadOnlyCollection<int> personIds)
+        {
+            var result = new HashSet<int>();
+            var ids = personIds.Where(i => i > 0).Distinct().ToList();
+            if (ids.Count == 0) return result;
+            string list = string.Join(",", ids.Select(n => n.ToString(System.Globalization.CultureInfo.InvariantCulture)));   // ints only
+            await using var c = await Open();
+            string sql = $@"
+                DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+                SELECT DISTINCT ba.PersonId
+                FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)
+                JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = ba.BookingDetailId
+                JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
+                WHERE ba.PersonId IN ({list})
+                  AND b.Id <> @BookingId AND b.IsDeleted = 0 AND b.BookingStatusId IN (1, 2, 5, 33)
+                  AND (b.EndOn IS NULL OR CAST(b.EndOn AS DATE) >= @Today)
+                  AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= @Today);";
+            await using var cmd = new SqlCommand(sql, c);
+            cmd.Parameters.AddWithValue("@BookingId", bookingId);
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) result.Add(r.GetInt32(0));
+            return result;
         }
 
         // --- dbo.OrderStatus (status lookup by description) ---

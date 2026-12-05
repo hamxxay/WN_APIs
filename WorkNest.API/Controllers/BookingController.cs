@@ -4,6 +4,7 @@ using WorkNest.Application.DTOs.Booking;
 using WorkNest.Application.DTOs.Lists;
 using WorkNest.Application.Helpers;
 using WorkNest.Application.Interfaces;
+using WorkNest.Application.Services.BookingEnds;
 using WorkNest.Common.Responses;
 
 using WorkNest.API.Extensions;
@@ -37,6 +38,9 @@ namespace WorkNest.API.Controllers
 
         /// <summary>Signed-in user's email from the JWT only (the x-user-email header is no longer trusted).</summary>
         private string? ResolveUserEmail() => User.GetEmail();
+
+        /// <summary>End booking data (the "Ending on" badge, scheduledEndDate on list rows); null when not registered (tests).</summary>
+        private IBookingEndRepository? BookingEnds => HttpContext?.RequestServices?.GetService<IBookingEndRepository>();
 
         [HttpGet("api/booking/available-spaces")]
         [AllowAnonymous]
@@ -146,11 +150,13 @@ namespace WorkNest.API.Controllers
                 {
                     var (rows, count) = await MultiLocationList.FetchAsync(User.ScopedLocations(locationId), page, limit,
                         (p, l, loc) => lists.GetBookingsAsync(p, l, search, loc, filter));
+                    await ScheduledEndDates.PutAsync(BookingEnds, rows);
                     return Ok(new PaginatedResponse<object> { Data = rows, Total = count });
                 });
 
             var (items, total) = await MultiLocationList.FetchAsync(User.ScopedLocations(locationId), page, limit,
                 (p, l, loc) => _bookings.GetBookingsAsync(p, l, search, loc));
+            await ScheduledEndDates.PutAsync(BookingEnds, items);
             return Ok(new PaginatedResponse<object> { Data = items, Total = total });
         }
 
@@ -184,6 +190,7 @@ namespace WorkNest.API.Controllers
         public async Task<IActionResult> GetListRow(int id, [FromServices] IDbRepository db)
         {
             var row = await db.GetBookingSummaryRowDbAsync(id);
+            if (row != null) await ScheduledEndDates.PutAsync(BookingEnds, new object[] { row });
             return row == null ? NotFound(ApiResponse.Fail($"Booking #{id} not found.")) : Ok(ApiResponse.Ok(row));
         }
 
