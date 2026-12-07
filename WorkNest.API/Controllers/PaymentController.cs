@@ -26,6 +26,7 @@ namespace WorkNest.API.Controllers
         private readonly IOneBillService _oneBill;
         private readonly IConfiguration _config;
         private readonly ILogger<PaymentController> _logger;
+        private readonly IOnlinePaymentAlerts _paymentAlerts;
 
         public PaymentController(
             IPaymentService payments,
@@ -33,7 +34,8 @@ namespace WorkNest.API.Controllers
             IRecordScopeRepository scope,
             IOneBillService oneBill,
             IConfiguration config,
-            ILogger<PaymentController> logger)
+            ILogger<PaymentController> logger,
+            IOnlinePaymentAlerts paymentAlerts)
         {
             _payments = payments;
             _db = db;
@@ -41,6 +43,7 @@ namespace WorkNest.API.Controllers
             _oneBill = oneBill;
             _config = config;
             _logger = logger;
+            _paymentAlerts = paymentAlerts;
         }
 
         // Staff = admin / super admin / sales executive / receptionist; customers (role "general") are not staff.
@@ -307,6 +310,10 @@ namespace WorkNest.API.Controllers
                 var result = await _oneBill.RecordPaymentAsync(notice, ct);
                 _logger.LogInformation("One Bill notification #{Id}: bill {BillNo}, {Amount} via {Via}: {Outcome}. {Message}",
                     result.NotificationId, notice.BillNo, notice.Amount, notice.ReceivedVia, result.Outcome, result.Message);
+                // Staff alert (e-mail / WhatsApp) once per payment: only when it is newly recorded, never on EzPay's repeats.
+                if (result.Outcome == "Applied" && result.InvoiceId is int paidInvoiceId)
+                    _paymentAlerts.Enqueue(new OnlinePaymentAlert(paidInvoiceId, result.InvoiceNumber, notice.BillNo, notice.Amount,
+                        notice.ReceivedVia, notice.ReceivedDate, notice.ReceivedTime, result.NotificationId));
                 // Success ONLY when the payment is recorded on the invoice (Applied) or repeats one that already was
                 // (Duplicate); anything else answers an error so EzPay sends it again (each attempt is kept for review).
                 return result.Outcome switch

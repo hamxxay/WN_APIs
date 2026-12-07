@@ -54,6 +54,7 @@ namespace WorkNest.Application.Services
         public const string NetworkAlert = "network_alert";
         public const string WeeklyReport = "weekly_report";
         public const string Announcement = "announcement";
+        public const string OnlinePayment = "online_payment";
 
         public static readonly IReadOnlyList<EmailTypeInfo> All = new List<EmailTypeInfo>
         {
@@ -75,6 +76,7 @@ namespace WorkNest.Application.Services
             new(NetworkAlert, "Network down / up alerts", "Alert recipients", GroupNotifications, EmailMailboxes.Notifications, BypassHold: true),
             new(WeeklyReport, "Weekly report", "Report recipients", GroupNotifications, EmailMailboxes.Notifications),
             new(Announcement, "Announcements", "Customers", GroupNotifications, EmailMailboxes.Notifications),
+            new(OnlinePayment, "Online payment received (EzPay / bank)", "Payment alert recipients", GroupNotifications, EmailMailboxes.Notifications),
         };
 
         public static EmailTypeInfo? Find(string? key) => All.FirstOrDefault(t => string.Equals(t.Key, key, StringComparison.OrdinalIgnoreCase));

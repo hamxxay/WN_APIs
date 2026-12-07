@@ -417,6 +417,10 @@ try
     builder.Services.AddHostedService<QuotationApprovalReminderService>();   // QuotationApprovalReminders switch: 24 h reminders to the sales manager (QAPR_01)
     builder.Services.AddHostedService<ApprovalExpiryService>();   // hourly: expires approvals whose link ran out (APPROVAL_01); quiet before the script
     builder.Services.AddHostedService<OneBillSyncService>();   // OneBill:Enabled (off by default)
+    // EzPay payment received: e-mail / WhatsApp to PaymentAlerts:Emails / WhatsAppNumbers (one instance: queue + sender)
+    builder.Services.AddSingleton<OnlinePaymentAlertService>();
+    builder.Services.AddSingleton<IOnlinePaymentAlerts>(sp => sp.GetRequiredService<OnlinePaymentAlertService>());
+    builder.Services.AddHostedService(sp => sp.GetRequiredService<OnlinePaymentAlertService>());
     builder.Services.AddHostedService<MonthlyFeeReceiptService>();
     builder.Services.AddHostedService<DayPassAccessService>();   // removes door access when a day pass ends (HikSync:Enabled server only; Hik Sync switch)
     builder.Services.AddHostedService<TransferExpiryBackgroundService>();   // FeeReceipts:MonthlyEnabled (on by default)
