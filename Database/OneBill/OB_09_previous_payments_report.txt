@@ -1,0 +1,86 @@
+/* =====================================================================================================================
+   OB_09  Previous EzPay / online-banking payments (READ ONLY: changes nothing)
+
+   Every payment notification EzPay has sent is kept in dbo.WN_OneBill_Payments (OB_03). This report lists them with
+   the customer, invoice and location, and totals them per payment method (RcvdVia: Internet Banking, Mobile App,
+   ATM, Branch, ...).
+
+   Set the filters below, then run the whole script. Leave a filter NULL to include everything.
+     @From / @To     payment date (EzPay's rcvddate; when missing, the day it reached us, Pakistan time)
+     @Via            payment method, partial match, e.g. N'Internet', N'Mobile', N'ATM'  (NULL = all methods)
+     @OnlyRecorded   1 = only payments recorded on an invoice (Applied); 0 = every notification, including
+                     duplicates, unmatched bill numbers and refused ones (useful to find payments that need a look)
+     @BillNo         one One Bill number (NULL = all)
+   ===================================================================================================================== */
+SET NOCOUNT ON;
+
+DECLARE @From         DATE         = DATEADD(DAY, -30, CAST(GETDATE() AS DATE));   -- last 30 days
+DECLARE @To           DATE         = CAST(GETDATE() AS DATE);
+DECLARE @Via          NVARCHAR(50) = NULL;
+DECLARE @OnlyRecorded BIT          = 1;
+DECLARE @BillNo       VARCHAR(30)  = NULL;
+
+IF OBJECT_ID('dbo.WN_OneBill_Payments', 'U') IS NULL
+    THROW 50001, N'dbo.WN_OneBill_Payments is missing: the One Bill scripts (OB_03 onwards) are not installed here.', 1;
+
+IF OBJECT_ID('tempdb..#Pay') IS NOT NULL DROP TABLE #Pay;
+
+SELECT p.Id                                                                 AS NotificationId,
+       COALESCE(p.RcvdDate, CAST(DATEADD(HOUR, 5, p.ReceivedOn) AS DATE))   AS PaidOn,
+       p.RcvdTime                                                           AS PaidAt,
+       DATEADD(HOUR, 5, p.ReceivedOn)                                       AS ReachedUsPKT,
+       ISNULL(NULLIF(LTRIM(RTRIM(p.RcvdVia)), N''), N'(not given)')         AS PaidVia,
+       p.RcvdAmount                                                         AS Amount,
+       p.BillNo,
+       i.InvoiceNumber,
+       COALESCE(cust.Name, NULLIF(u.Name, ''), NULLIF(u.Email, ''))         AS Customer,
+       l.Name                                                               AS Location,
+       COALESCE(NULLIF(s.Name, ''), s.Code)                                 AS Space,
+       ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0)                     AS InvoiceDue,
+       ISNULL(i.PaidTotal, 0)                                               AS InvoicePaidNow,
+       ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0) AS InvoiceBalanceNow,
+       p.Outcome,
+       p.[Message]
+  INTO #Pay
+  FROM dbo.WN_OneBill_Payments p WITH (NOLOCK)
+  LEFT JOIN dbo.WN_Invoices  i WITH (NOLOCK) ON i.Id = p.InvoiceId
+  LEFT JOIN dbo.WN_Bookings  b WITH (NOLOCK) ON b.Id = i.BookingId
+  LEFT JOIN dbo.WN_Spaces    s WITH (NOLOCK) ON s.Id = b.SpaceId
+  LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = COALESCE(i.LocationId, s.LocationId)
+  LEFT JOIN dbo.WN_Users     u WITH (NOLOCK) ON u.Id = ISNULL(b.UserId, i.UserId)
+ OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email) AS Name
+                FROM dbo.WN_Customers cu WITH (NOLOCK)
+               WHERE (b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode)
+                  OR (ISNULL(b.UserId, i.UserId) IS NOT NULL AND cu.UserId = ISNULL(b.UserId, i.UserId))
+                  OR (u.Email IS NOT NULL AND cu.Email = u.Email)) cust
+ WHERE (@OnlyRecorded = 0 OR p.Outcome = 'Applied')
+   AND (@Via IS NULL OR p.RcvdVia LIKE N'%' + @Via + N'%')
+   AND (@BillNo IS NULL OR p.BillNo = @BillNo);
+
+DELETE FROM #Pay WHERE (@From IS NOT NULL AND PaidOn < @From) OR (@To IS NOT NULL AND PaidOn > @To);
+
+-- [1] Every payment, newest first
+SELECT NotificationId, PaidOn, PaidAt, PaidVia, Amount, Customer, InvoiceNumber, BillNo, Location, Space,
+       InvoiceDue, InvoicePaidNow, InvoiceBalanceNow, Outcome, [Message], ReachedUsPKT
+  FROM #Pay
+ ORDER BY PaidOn DESC, PaidAt DESC, NotificationId DESC;
+
+-- [2] Totals per payment method (recorded payments only)
+SELECT PaidVia,
+       COUNT(*)              AS Payments,
+       SUM(Amount)           AS TotalAmount,
+       MIN(PaidOn)           AS FirstPayment,
+       MAX(PaidOn)           AS LastPayment
+  FROM #Pay
+ WHERE Outcome = 'Applied'
+ GROUP BY PaidVia
+ ORDER BY TotalAmount DESC;
+
+-- [3] Notifications that did NOT become a payment (only when @OnlyRecorded = 0): check these by hand
+SELECT Outcome, COUNT(*) AS Notifications, SUM(Amount) AS Amount
+  FROM #Pay
+ WHERE Outcome <> 'Applied'
+ GROUP BY Outcome
+ ORDER BY Notifications DESC;
+
+DROP TABLE #Pay;
