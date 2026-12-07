@@ -1,0 +1,207 @@
+/*
+================================================================================
+  Change a customer's details (name / email / phone / CNIC / address / company / NTN)
+  for a customer who already has an active booking and invoices.
+
+  HOW IT WORKS
+  - Bookings and invoices do NOT store the customer's name or email. They point at the
+    customer through WN_Invoices.UserId / WN_Bookings.UserId / CustomerCode, and the
+    invoice PDF, email and OneBill procedures read name and email live from
+    WN_Customers / WN_Users each time. Once those two rows are updated, every invoice
+    generated afterwards (recurring ones too) uses the new details.
+  - A few tables keep their own copy. The script updates the ones that are still
+    pending or in force, and leaves history (sent emails, complaints) alone.
+
+  USAGE
+  1. Set @CustomerCode and only the fields you want to change. Leave the rest NULL.
+  2. Run it as is: @Commit = 0 shows the before/after and rolls back.
+  3. Set @Commit = 1 and run again to save.
+================================================================================
+*/
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+
+DECLARE @CustomerCode       NVARCHAR(50)  = N'CUST-XXXX';   -- WN_Customers.Code of the customer
+
+-- New values: NULL = leave unchanged
+DECLARE @NewFirstName       NVARCHAR(100) = NULL;
+DECLARE @NewLastName        NVARCHAR(100) = NULL;
+DECLARE @NewEmail           NVARCHAR(255) = NULL;
+DECLARE @NewPhone           NVARCHAR(50)  = NULL;
+DECLARE @NewCnic            NVARCHAR(50)  = NULL;
+DECLARE @NewAddress         NVARCHAR(500) = NULL;
+DECLARE @NewCompany         NVARCHAR(255) = NULL;
+DECLARE @NewNTN             NVARCHAR(50)  = NULL;
+DECLARE @NewSecpNo          NVARCHAR(50)  = NULL;
+
+DECLARE @UpdateAgreements   BIT = 1;   -- also refresh the copy kept on the customer's agreements
+DECLARE @Commit             BIT = 0;   -- 0 = preview and roll back, 1 = save
+
+--------------------------------------------------------------------------------
+-- Look up the customer and the old values
+--------------------------------------------------------------------------------
+DECLARE @CustomerId INT, @UserId INT, @OldEmail NVARCHAR(255);
+
+SELECT @CustomerId = Id, @UserId = UserId, @OldEmail = Email
+FROM dbo.WN_Customers
+WHERE Code = @CustomerCode;
+
+IF @CustomerId IS NULL
+BEGIN
+    RAISERROR(N'No customer with code %s.', 16, 1, @CustomerCode);
+    RETURN;
+END
+
+-- Fall back to matching the login by email if the customer is not linked yet
+IF @UserId IS NULL
+    SELECT TOP 1 @UserId = Id FROM dbo.WN_Users
+    WHERE LOWER(LTRIM(RTRIM(Email))) = LOWER(LTRIM(RTRIM(@OldEmail)));
+
+SET @NewEmail = NULLIF(LOWER(LTRIM(RTRIM(@NewEmail))), N'');
+
+-- The new email must not belong to someone else (both tables are matched on email)
+IF @NewEmail IS NOT NULL AND (
+       EXISTS (SELECT 1 FROM dbo.WN_Customers WHERE Email = @NewEmail AND Id <> @CustomerId)
+    OR EXISTS (SELECT 1 FROM dbo.WN_Users
+               WHERE LOWER(LTRIM(RTRIM(Email))) = @NewEmail AND Id <> ISNULL(@UserId, -1)))
+BEGIN
+    RAISERROR(N'Email %s is already used by another customer or user.', 16, 1, @NewEmail);
+    RETURN;
+END
+
+PRINT CONCAT(N'Customer Id ', @CustomerId, N', UserId ', ISNULL(CONVERT(NVARCHAR(20), @UserId), N'(none)'));
+
+-- What this customer has
+SELECT 'Bookings' AS Item, COUNT(*) AS Cnt FROM dbo.WN_Bookings
+ WHERE IsDeleted = 0 AND (UserId = @UserId OR CustomerCode = @CustomerCode)
+UNION ALL
+SELECT 'Booking detail rows (name/email copy)', COUNT(*)
+FROM dbo.WN_BookingDetails bd
+LEFT JOIN dbo.WN_Bookings b ON b.IdGUID = bd.BookingGuid
+WHERE b.UserId = @UserId OR b.CustomerCode = @CustomerCode
+   OR bd.CustomerCode = @CustomerCode OR bd.CustomerEmail = @OldEmail
+UNION ALL
+SELECT 'Invoices', COUNT(*) FROM dbo.WN_Invoices
+ WHERE UserId = @UserId OR CustomerCode = @CustomerCode
+UNION ALL
+SELECT 'Agreements', COUNT(*) FROM dbo.WN_Agreements WHERE CustomerId = @CustomerId
+UNION ALL
+SELECT 'Pending invoice deliveries', COUNT(*) FROM dbo.WN_InvoiceDeliveryQueue
+ WHERE Status NOT IN (N'Sent', N'Delivered') AND TargetEmail = @OldEmail
+UNION ALL
+SELECT 'Pending outbox emails', COUNT(*) FROM dbo.WN_EmailOutbox
+ WHERE Status IN (N'Pending', N'Failed') AND ToEmail = @OldEmail;
+
+BEGIN TRAN;
+
+    -- 1) WN_Customers: the master record
+    UPDATE dbo.WN_Customers SET
+        FirstName          = ISNULL(@NewFirstName, FirstName),
+        LastName           = ISNULL(@NewLastName,  LastName),
+        Email              = ISNULL(@NewEmail,     Email),
+        PhoneNumber        = ISNULL(@NewPhone,     PhoneNumber),
+        CnicOrPassport     = ISNULL(@NewCnic,      CnicOrPassport),
+        Address            = ISNULL(@NewAddress,   Address),
+        Company            = ISNULL(@NewCompany,   Company),
+        NTN                = ISNULL(@NewNTN,       NTN),
+        SecpRegistrationNo = ISNULL(@NewSecpNo,    SecpRegistrationNo),
+        UserId             = ISNULL(UserId, @UserId),
+        UpdatedAt          = GETDATE()
+    WHERE Id = @CustomerId;
+
+    -- 2) WN_Users: the login. Invoice emails go to WN_Users.Email; sign-in matches on it.
+    IF @UserId IS NOT NULL
+        UPDATE u SET
+            Name           = LTRIM(RTRIM(ISNULL(c.FirstName, N'') + N' ' + ISNULL(c.LastName, N''))),
+            Email          = c.Email,
+            UserName       = CASE WHEN @NewEmail IS NOT NULL THEN c.Email ELSE u.UserName END,
+            PhoneNumber    = c.PhoneNumber,
+            CnicOrPassport = c.CnicOrPassport,
+            Address        = c.Address,
+            UpdatedOn      = GETDATE()
+        FROM dbo.WN_Users u
+        JOIN dbo.WN_Customers c ON c.Id = @CustomerId
+        WHERE u.Id = @UserId;
+
+    -- 3) WN_Agreements: copy of the customer's details taken when the agreement was made
+    IF @UpdateAgreements = 1
+        UPDATE a SET
+            CustomerName       = LTRIM(RTRIM(ISNULL(c.FirstName, N'') + N' ' + ISNULL(c.LastName, N''))),
+            CustomerPhone      = c.PhoneNumber,
+            CustomerCnic       = c.CnicOrPassport,
+            CustomerAddress    = c.Address,
+            CompanyName        = c.Company,
+            Ntn                = c.NTN,
+            SecpRegistrationNo = c.SecpRegistrationNo,
+            UpdatedOn          = SYSDATETIME()
+        FROM dbo.WN_Agreements a
+        JOIN dbo.WN_Customers c ON c.Id = a.CustomerId
+        WHERE a.CustomerId = @CustomerId;
+
+    -- 3b) WN_BookingDetails: every booking of this customer (active and past) keeps its own
+    --     copy of the name and email. Fee receipts and invoice generation match the customer
+    --     on that email, so all of them must follow the change.
+    UPDATE bd SET
+        CustomerName  = LTRIM(RTRIM(ISNULL(c.FirstName, N'') + N' ' + ISNULL(c.LastName, N''))),
+        CustomerEmail = c.Email,
+        CustomerCode  = ISNULL(NULLIF(bd.CustomerCode, N''), c.Code)
+    FROM dbo.WN_BookingDetails bd
+    LEFT JOIN dbo.WN_Bookings b ON b.IdGUID = bd.BookingGuid
+    JOIN dbo.WN_Customers c ON c.Id = @CustomerId
+    WHERE b.UserId = @UserId OR b.CustomerCode = @CustomerCode
+       OR bd.CustomerCode = @CustomerCode OR bd.CustomerEmail = @OldEmail;
+
+    -- 4) Emails not sent yet: point them at the new address
+    IF @NewEmail IS NOT NULL AND @NewEmail <> LOWER(@OldEmail)
+    BEGIN
+        UPDATE dbo.WN_InvoiceDeliveryQueue
+           SET TargetEmail = @NewEmail
+         WHERE TargetEmail = @OldEmail
+           AND Status NOT IN (N'Sent', N'Delivered');
+
+        UPDATE dbo.WN_EmailOutbox
+           SET ToEmail = @NewEmail
+         WHERE ToEmail = @OldEmail
+           AND Status IN (N'Pending', N'Failed');
+    END
+
+    -- 5) Contacts/inquiries linked to this login
+    IF @UserId IS NOT NULL
+        UPDATE ct SET
+            Name        = LTRIM(RTRIM(ISNULL(c.FirstName, N'') + N' ' + ISNULL(c.LastName, N''))),
+            Email       = c.Email,
+            PhoneNumber = c.PhoneNumber,
+            UpdatedOn   = SYSDATETIME()
+        FROM dbo.WN_Contacts ct
+        JOIN dbo.WN_Customers c ON c.Id = @CustomerId
+        WHERE ct.UserId = @UserId;
+
+    -- After
+    SELECT 'WN_Customers' AS Src, c.Code, c.FirstName, c.LastName, c.Email, c.PhoneNumber,
+           c.CnicOrPassport, c.Company, c.NTN, c.UserId
+    FROM dbo.WN_Customers c WHERE c.Id = @CustomerId;
+
+    SELECT 'WN_Users' AS Src, u.Id, u.Name, u.UserName, u.Email, u.PhoneNumber, u.CnicOrPassport
+    FROM dbo.WN_Users u WHERE u.Id = @UserId;
+
+    SELECT 'WN_BookingDetails' AS Src, b.Id AS BookingId, b.BookingStatusId, b.StartOn, b.EndOn,
+           bd.SpaceName, bd.CustomerName, bd.CustomerEmail
+    FROM dbo.WN_BookingDetails bd
+    LEFT JOIN dbo.WN_Bookings b ON b.IdGUID = bd.BookingGuid
+    WHERE b.UserId = @UserId OR b.CustomerCode = @CustomerCode
+       OR bd.CustomerCode = @CustomerCode OR bd.CustomerEmail = @NewEmail
+    ORDER BY b.Id;
+
+    SELECT 'WN_Agreements' AS Src, a.Id, a.Status, a.CustomerName, a.CustomerPhone, a.CompanyName
+    FROM dbo.WN_Agreements a WHERE a.CustomerId = @CustomerId;
+
+IF @Commit = 1
+BEGIN
+    COMMIT TRAN;
+    PRINT N'Saved.';
+END
+ELSE
+BEGIN
+    ROLLBACK TRAN;
+    PRINT N'Preview only: rolled back. Set @Commit = 1 to save.';
+END

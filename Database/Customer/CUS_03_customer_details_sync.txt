@@ -1,0 +1,156 @@
+/*
+================================================================================
+  CUS_03: carry a customer's edited details to every place that keeps a copy.
+
+  Called by the API (PUT api/customer/{id}) right after dbo.WN_Customers_Update, so a
+  change made by the super admin in the Customers edit form reaches all bookings.
+
+  Updated, for this customer:
+    - WN_Users            the linked login: name, email, user name, phone, CNIC, address
+    - WN_BookingDetails   every booking (active and past): CustomerName, CustomerEmail
+    - WN_InvoiceDeliveryQueue / WN_EmailOutbox   emails not sent yet -> new address
+    - WN_Contacts         inquiries linked to the login
+    - CustomersVendors    the accounting customer (name, email, phone, CNIC, address) by Code
+
+  Left as they are (by decision): WN_Agreements (signed copy), invoices already issued,
+  emails already sent, complaints. Customer Code and IdGUID never change.
+
+  Safe to run more than once.
+================================================================================
+*/
+SET ANSI_NULLS ON;
+GO
+SET QUOTED_IDENTIFIER ON;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.WN_Customers_SyncDetails
+    @CustomerId INT,
+    @OldEmail   NVARCHAR(255) = NULL     -- email before the edit; NULL when it did not change
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @Code NVARCHAR(50), @Email NVARCHAR(255), @UserId INT, @FullName NVARCHAR(250),
+            @Phone NVARCHAR(50), @Cnic NVARCHAR(50), @Address NVARCHAR(500);
+
+    SELECT @Code     = Code,
+           @Email    = Email,
+           @UserId   = UserId,
+           @FullName = LTRIM(RTRIM(ISNULL(FirstName, N'') + N' ' + ISNULL(LastName, N''))),
+           @Phone    = PhoneNumber,
+           @Cnic     = CnicOrPassport,
+           @Address  = Address
+    FROM dbo.WN_Customers
+    WHERE Id = @CustomerId;
+
+    IF @Code IS NULL
+    BEGIN
+        SELECT CAST(0 AS INT) AS BookingsUpdated, CAST(0 AS INT) AS EmailsRedirected;
+        RETURN;
+    END
+
+    SET @OldEmail = NULLIF(LTRIM(RTRIM(@OldEmail)), N'');
+    IF @OldEmail IS NOT NULL AND LOWER(@OldEmail) = LOWER(@Email) SET @OldEmail = NULL;
+
+    DECLARE @Bookings INT = 0, @Emails INT = 0;
+
+    BEGIN TRAN;
+
+        -- The login
+        IF @UserId IS NOT NULL
+            UPDATE dbo.WN_Users SET
+                Name           = CASE WHEN @FullName <> N'' THEN @FullName ELSE Name END,
+                Email          = @Email,
+                UserName       = CASE WHEN @OldEmail IS NOT NULL THEN @Email ELSE UserName END,
+                PhoneNumber    = ISNULL(@Phone,   PhoneNumber),
+                CnicOrPassport = ISNULL(@Cnic,    CnicOrPassport),
+                Address        = ISNULL(@Address, Address),
+                UpdatedOn      = GETDATE()
+            WHERE Id = @UserId;
+
+        -- Every booking's copy of the name and email
+        UPDATE bd SET
+            CustomerName  = @FullName,
+            CustomerEmail = @Email,
+            CustomerCode  = ISNULL(NULLIF(bd.CustomerCode, N''), @Code)
+        FROM dbo.WN_BookingDetails bd
+        LEFT JOIN dbo.WN_Bookings b ON b.IdGUID = bd.BookingGuid
+        WHERE (@UserId IS NOT NULL AND b.UserId = @UserId)
+           OR b.CustomerCode = @Code
+           OR bd.CustomerCode = @Code
+           OR (@OldEmail IS NOT NULL AND bd.CustomerEmail = @OldEmail);
+        SET @Bookings = @@ROWCOUNT;
+
+        -- Emails not sent yet
+        IF @OldEmail IS NOT NULL
+        BEGIN
+            UPDATE dbo.WN_InvoiceDeliveryQueue
+               SET TargetEmail = @Email
+             WHERE TargetEmail = @OldEmail
+               AND Status NOT IN (N'Sent', N'Delivered');
+            SET @Emails = @@ROWCOUNT;
+
+            UPDATE dbo.WN_EmailOutbox
+               SET ToEmail = @Email
+             WHERE ToEmail = @OldEmail
+               AND Status IN (N'Pending', N'Failed');
+            SET @Emails += @@ROWCOUNT;
+        END
+
+        -- Accounting customer (ledger names, matched on Code). Same name rule as
+        -- WN_CustomersVendors_SyncOnInvoice: the company name when there is one, else the person's name.
+        IF OBJECT_ID(N'dbo.CustomersVendors', N'U') IS NOT NULL
+        BEGIN
+            DECLARE @Company NVARCHAR(255) = (SELECT NULLIF(LTRIM(RTRIM(Company)), N'') FROM dbo.WN_Customers WHERE Id = @CustomerId);
+            DECLARE @LedgerName NVARCHAR(250) = COALESCE(@Company, NULLIF(@FullName, N''), N'Valued Customer');
+            DECLARE @CleanId NVARCHAR(50) = REPLACE(REPLACE(REPLACE(ISNULL(@Cnic, N''), N'-', N''), N' ', N''), N'/', N'');
+            DECLARE @IsCnic BIT = CASE WHEN LEN(@CleanId) = 13 AND @CleanId NOT LIKE N'%[^0-9]%' THEN 1 ELSE 0 END;
+
+            UPDATE dbo.CustomersVendors SET
+                Name         = @LedgerName,
+                Email        = @Email,
+                Phone        = ISNULL(@Phone,   Phone),
+                AddressLine1 = ISNULL(@Address, AddressLine1),
+                CNIC         = CASE WHEN @CleanId = N'' THEN CNIC     WHEN @IsCnic = 1 THEN @Cnic ELSE CNIC END,
+                Passport     = CASE WHEN @CleanId = N'' THEN Passport WHEN @IsCnic = 0 THEN @Cnic ELSE Passport END
+            WHERE Code = @Code;
+        END
+
+        -- Inquiries linked to the login
+        IF @UserId IS NOT NULL
+            UPDATE dbo.WN_Contacts SET
+                Name        = CASE WHEN @FullName <> N'' THEN @FullName ELSE Name END,
+                Email       = @Email,
+                PhoneNumber = ISNULL(@Phone, PhoneNumber),
+                UpdatedOn   = SYSDATETIME()
+            WHERE UserId = @UserId;
+
+    COMMIT TRAN;
+
+    SELECT @Bookings AS BookingsUpdated, @Emails AS EmailsRedirected;
+END;
+GO
+
+/*
+  Is this email used by a different customer or a different login?
+  Returns one row: InUse = 1 / 0.
+*/
+CREATE OR ALTER PROCEDURE dbo.WN_Customers_EmailInUse
+    @CustomerId INT,
+    @Email      NVARCHAR(255)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DECLARE @E NVARCHAR(255) = LOWER(LTRIM(RTRIM(@Email)));
+    DECLARE @UserId INT = (SELECT UserId FROM dbo.WN_Customers WHERE Id = @CustomerId);
+
+    SELECT CAST(CASE WHEN
+               EXISTS (SELECT 1 FROM dbo.WN_Customers
+                       WHERE LOWER(LTRIM(RTRIM(Email))) = @E AND Id <> @CustomerId)
+            OR EXISTS (SELECT 1 FROM dbo.WN_Users
+                       WHERE LOWER(LTRIM(RTRIM(Email))) = @E AND Id <> ISNULL(@UserId, -1))
+           THEN 1 ELSE 0 END AS BIT) AS InUse;
+END;
+GO
