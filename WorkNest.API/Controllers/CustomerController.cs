@@ -138,9 +138,18 @@ namespace WorkNest.API.Controllers
         public async Task<IActionResult> Create([FromBody] CustomerRequest request) =>
             StatusCode(201, await _customers.CreateCustomerAsync(request, User.GetEmail()));
 
+        /// <summary>
+        /// Super admin / sales executive: changes the customer's details everywhere (login, every booking, unsent
+        /// emails). Other staff (the booking form) may only fill in fields the customer has empty. Customer Code and
+        /// GUID never change.
+        /// </summary>
         [HttpPut("api/customer/{id}")]
         public async Task<IActionResult> Update(string id, [FromBody] CustomerRequest request) =>
-            Ok(await _customers.UpdateCustomerAsync(id, request));
+            Ok(await _customers.UpdateCustomerAsync(id, request, CanChangeCustomerDetails()));
+
+        private bool CanChangeCustomerDetails() =>
+            User.IsSuperAdmin() || User.IsInRole("super_admin") || User.IsInRole("SuperAdmin")
+            || User.GetRole() == WorkNest.Common.Constants.Roles.SalesExecutive || User.IsInRole("sales_executive") || User.IsInRole("SalesExecutive");
 
         [HttpDelete("api/customer/{id}")]
         [Authorize(Roles = AdminRoles)]

@@ -178,8 +178,67 @@ namespace WorkNest.Application.Services
             return ApiResponse.Ok(result, message);
         }
 
-        public async Task<ApiResponse> UpdateCustomerAsync(string id, CustomerRequest request)
+        public const string OnlySuperAdminMessage = "Only a super admin or a sales executive can change a customer's details.";
+        public const string SyncDbUpdateMessage = "Database update needed: run the script CUS_03_customer_details_sync";
+
+        /// <summary>
+        /// Customers edit form (super admin, sales executive): saves the customer and carries the change to the login, every booking,
+        /// unsent emails and inquiries (WN_Customers_SyncDetails). Agreements and issued invoices keep the old details.
+        /// Other staff (the booking form) may only fill in fields the customer has empty; changing a value is refused.
+        /// A blank first name or email means "not sent", never "clear it". Customer Code and GUID never change.
+        /// </summary>
+        public async Task<ApiResponse> UpdateCustomerAsync(string id, CustomerRequest request, bool canChangeDetails = false)
         {
+            var current = await _db.GetCustomerByGuidAsync(id);
+            if (current is null)
+                return ApiResponse.Fail("Customer not found.");
+
+            static string? Clean(string? v) => string.IsNullOrWhiteSpace(v) ? null : v.Trim();
+            string? Cur(string key) => current.TryGetValue(key, out var v) ? Clean(v?.ToString()) : null;
+            static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+            int? curCityId = current.TryGetValue("CityId", out var cc) && cc is not null && int.TryParse(cc.ToString(), out var cci) ? cci : null;
+            bool? curActive = current.TryGetValue("IsActive", out var ca) && ca is not null && bool.TryParse(ca.ToString(), out var cab) ? cab : null;
+
+            request.FirstName = Clean(request.FirstName) ?? string.Empty;
+            request.Email = Clean(request.Email) ?? string.Empty;
+
+            if (!canChangeDetails)
+            {
+                // Booking form: fill in what is missing, nothing else.
+                var changesExisting =
+                       (Clean(request.FirstName) is { } fn && Cur("FirstName") is { } cfn && !Same(fn, cfn))
+                    || (Clean(request.LastName) is { } ln && Cur("LastName") is { } cln && !Same(ln, cln))
+                    || (Clean(request.Email) is { } em && Cur("Email") is { } cem && !Same(em, cem))
+                    || (Clean(request.PhoneNumber) is { } ph && Cur("PhoneNumber") is { } cph && !Same(ph, cph))
+                    || (Clean(request.CnicOrPassport) is { } cn && Cur("CnicOrPassport") is { } ccn && !Same(cn, ccn))
+                    || (Clean(request.Address) is { } ad && Cur("Address") is { } cad && !Same(ad, cad))
+                    || (Clean(request.Company) is { } co && Cur("Company") is { } cco && !Same(co, cco))
+                    || (Clean(request.Ntn) is { } nt && Cur("NTN") is { } cnt && !Same(nt, cnt))
+                    || (Clean(request.SecpRegistrationNo) is { } se && Cur("SecpRegistrationNo") is { } cse && !Same(se, cse))
+                    || (Clean(request.Notes) is { } no && Cur("Notes") is { } cno && !Same(no, cno))
+                    || (request.CityId is { } ci && curCityId is { } cci2 && ci != cci2)
+                    || (request.IsActive is { } ia && curActive is { } cia && ia != cia);
+                if (changesExisting)
+                    return ApiResponse.Fail(OnlySuperAdminMessage);
+
+                request = new CustomerRequest
+                {
+                    FirstName = Cur("FirstName") is null ? request.FirstName : string.Empty,
+                    LastName = Cur("LastName") is null ? Clean(request.LastName) : null,
+                    Email = Cur("Email") is null ? request.Email : string.Empty,
+                    PhoneNumber = Cur("PhoneNumber") is null ? Clean(request.PhoneNumber) : null,
+                    CnicOrPassport = Cur("CnicOrPassport") is null ? Clean(request.CnicOrPassport) : null,
+                    Address = Cur("Address") is null ? Clean(request.Address) : null,
+                    Company = Cur("Company") is null ? Clean(request.Company) : null,
+                    Ntn = Cur("NTN") is null ? Clean(request.Ntn) : null,
+                    SecpRegistrationNo = Cur("SecpRegistrationNo") is null ? Clean(request.SecpRegistrationNo) : null,
+                    Notes = Cur("Notes") is null ? Clean(request.Notes) : null,
+                    CityId = curCityId is null ? request.CityId : null,
+                    CustomerType = request.CustomerType,
+                };
+            }
+
             var ntnErr = ValidateCompanyNtn(request);
             if (ntnErr is not null)
                 return ApiResponse.Fail(ntnErr);
@@ -198,7 +257,22 @@ namespace WorkNest.Application.Services
 
             string? companyValue = ResolveCompany(request.CustomerType, request.Company);
 
-            var updated = await _db.UpdateCustomerAsync(id, request.FirstName, request.LastName, request.Email,
+            var newFirstName = Clean(request.FirstName);
+            var newEmail = Clean(request.Email);
+            var oldEmail = Cur("Email");
+            var emailChanged = newEmail is not null && !Same(newEmail, oldEmail);
+            var customerId = current.TryGetValue("Id", out var cid) && cid is not null && int.TryParse(cid.ToString(), out var cidv) ? cidv : 0;
+
+            if (emailChanged && customerId > 0)
+            {
+                bool inUse;
+                try { inUse = await _db.CustomerEmailInUseAsync(customerId, newEmail!); }
+                catch (Exception) { return ApiResponse.Fail(SyncDbUpdateMessage); }
+                if (inUse)
+                    return ApiResponse.Fail($"The email {newEmail} is already used by another customer or user.");
+            }
+
+            var updated = await _db.UpdateCustomerAsync(id, newFirstName, request.LastName, newEmail,
                 request.PhoneNumber, request.CnicOrPassport, request.Address,
                 request.CityId, request.Notes, request.IsActive, companyValue,
                 request.Ntn, request.SecpRegistrationNo);
@@ -209,8 +283,25 @@ namespace WorkNest.Application.Services
             // do not miss the existing user record and create a duplicate user account.
             if (updated.TryGetValue("UserId", out var uidObj) && uidObj != null && int.TryParse(uidObj.ToString(), out var userId) && userId > 0)
             {
-                var fullName = PersonName.Join(request.FirstName, request.LastName);
-                await _db.UpdateUserAsync(userId, fullName, request.PhoneNumber, null, request.CityId, request.Address, request.CnicOrPassport, null, null, null, request.Email);
+                var fullName = newFirstName is null ? null : PersonName.Join(newFirstName, request.LastName);
+                await _db.UpdateUserAsync(userId, fullName, request.PhoneNumber, null, request.CityId, request.Address, request.CnicOrPassport, null, null, null, newEmail);
+            }
+
+            // Every booking, unsent email and inquiry of this customer follows the change.
+            if (customerId > 0)
+            {
+                try
+                {
+                    var bookings = await _db.SyncCustomerDetailsAsync(customerId, emailChanged ? oldEmail : null);
+                    if (canChangeDetails)
+                        return ApiResponse.Ok(updated, bookings > 0
+                            ? $"Customer updated. Details updated on {bookings} booking record{(bookings == 1 ? "" : "s")}."
+                            : "Customer updated successfully.");
+                }
+                catch (Exception)
+                {
+                    return ApiResponse.Ok(updated, $"Customer updated, but their bookings still show the old details. {SyncDbUpdateMessage}, then save again.");
+                }
             }
             return ApiResponse.Ok(updated, "Customer updated successfully.");
         }

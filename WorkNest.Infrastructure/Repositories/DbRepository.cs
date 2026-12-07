@@ -4237,6 +4237,26 @@ WHERE q.Id = @Id";
             return await r.ReadAsync() ? ToDict(r) : null;
         }
 
+        public async Task<int> SyncCustomerDetailsAsync(int customerId, string? oldEmail)
+        {
+            await using var c = await Open();
+            await using var cmd = SP("dbo.WN_Customers_SyncDetails", c);
+            cmd.Parameters.Add("@CustomerId", SqlDbType.Int).Value = customerId;
+            cmd.Parameters.Add("@OldEmail", SqlDbType.NVarChar, 255).Value = (object?)oldEmail ?? DBNull.Value;
+            await using var r = await cmd.ExecuteReaderAsync();
+            return await r.ReadAsync() && !r.IsDBNull(0) ? Convert.ToInt32(r.GetValue(0)) : 0;
+        }
+
+        public async Task<bool> CustomerEmailInUseAsync(int customerId, string email)
+        {
+            await using var c = await Open();
+            await using var cmd = SP("dbo.WN_Customers_EmailInUse", c);
+            cmd.Parameters.Add("@CustomerId", SqlDbType.Int).Value = customerId;
+            cmd.Parameters.Add("@Email", SqlDbType.NVarChar, 255).Value = email;
+            var v = await cmd.ExecuteScalarAsync();
+            return v is not null && v != DBNull.Value && Convert.ToBoolean(v);
+        }
+
         public async Task DeleteCustomerAsync(string guid)
         {
             await using var c = await Open();

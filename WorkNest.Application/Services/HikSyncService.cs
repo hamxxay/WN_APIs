@@ -700,6 +700,29 @@ namespace WorkNest.Application.Services
             return $"renewed {migrated}, extended {extended}";
         }
 
+        public async Task<int> MoveBookingAccessAsync(int fromBookingId, int toBookingId)
+        {
+            var fromRef = $"WNB-{fromBookingId}";
+            var toRef = $"WNB-{toBookingId}";
+            var attendees = await _repo.GetAttendeesByRefAsync(fromRef);
+            if (attendees.Count == 0) return 0;
+
+            // The new booking's access end (paid period, else its end date); an open-ended one keeps the people's current end.
+            var toBooking = await _repo.GetBookingAsync(toBookingId);
+            var newEnd = (toBooking != null ? AccessEndOf(toBooking) : null)
+                         ?? attendees.Select(a => a.ValidEnd).Where(e => !string.IsNullOrEmpty(e)).Max()
+                         ?? "2037-12-31T23:59:59";
+
+            await _repo.RetargetVisitorsAsync(fromRef, toRef, newEnd);
+            foreach (var a in attendees)
+            {
+                await _repo.ResetGrantsToPendingAsync(a.Id);
+                try { await SyncEmployeeAsync(a.Id); } catch { /* machine unreachable — the watcher retries */ }
+            }
+            await Log(null, null, "booking-customer-change", true, new { from = fromRef, to = toRef, attendees = attendees.Count, newEnd });
+            return attendees.Count;
+        }
+
         // ---- snapshots (refreshSnapshots) ------------------------------------------------------
 
         private async Task<string> RefreshSnapshotsAsync(int maxMachines)

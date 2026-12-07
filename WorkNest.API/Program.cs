@@ -371,6 +371,8 @@ try
     builder.Services.AddScoped<ICustomInvoiceService, CustomInvoiceService>();
     builder.Services.AddScoped<ITransferRepository, TransferRepository>();
     builder.Services.AddScoped<ITransferService, TransferService>();
+    builder.Services.AddScoped<IBookingCustomerChangeRepository, WorkNest.Infrastructure.Repositories.BookingCustomerChangeRepository>();
+    builder.Services.AddScoped<WorkNest.Application.Services.BookingCustomerChanges.IBookingCustomerChangeService, WorkNest.Application.Services.BookingCustomerChanges.BookingCustomerChangeService>();
     builder.Services.AddScoped<ITransferAddendumPdfService, TransferAddendumPdfService>();
     // Day pass (api/day-passes; script DP_01_day_pass): before the script the endpoints answer 503 "Day passes are not set up on this server yet".
     builder.Services.AddScoped<IDayPassRepository, WorkNest.Infrastructure.Repositories.DayPassRepository>();

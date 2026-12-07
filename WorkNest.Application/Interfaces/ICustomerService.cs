@@ -11,7 +11,7 @@ namespace WorkNest.Application.Interfaces
         /// <summary>Customer detail page figures and lists (bookings, receipts, payments, agreements, deposits, timeline).</summary>
         Task<CustomerOverviewResult> GetCustomerOverviewAsync(int id);
         Task<ApiResponse> CreateCustomerAsync(CustomerRequest request, string? createdBy);
-        Task<ApiResponse> UpdateCustomerAsync(string id, CustomerRequest request);
+        Task<ApiResponse> UpdateCustomerAsync(string id, CustomerRequest request, bool canChangeDetails = false);
         Task<ApiResponse> DeleteCustomerAsync(string id);
     }
 }

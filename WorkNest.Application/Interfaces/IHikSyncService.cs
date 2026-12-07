@@ -44,6 +44,13 @@ namespace WorkNest.Application.Interfaces
         /// only to these machines (the union is still read from all). Offline machines are left to the periodic credential sync.
         /// </summary>
         Task<HikCredentialCopyResult> CopyPersonCredentialsAsync(string employeeNo, string name, IReadOnlyCollection<int>? onlyDeviceIds = null);
+
+        /// <summary>
+        /// A booking handed over to a new customer (BCC_01): the old booking's door-access people (WNB-{from}) move to the new
+        /// booking (WNB-{to}) with its access end, as a renewal does. Returns how many people moved. Machines that cannot be
+        /// reached are left to the pending-grant watcher.
+        /// </summary>
+        Task<int> MoveBookingAccessAsync(int fromBookingId, int toBookingId);
     }
 
     /// <summary>Result of <see cref="IHikSyncService.CopyPersonCredentialsAsync"/>.</summary>

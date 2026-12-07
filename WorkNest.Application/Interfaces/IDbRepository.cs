@@ -363,6 +363,11 @@ namespace WorkNest.Application.Interfaces
         Task<IDictionary<string, object?>?> GetCustomerByEmailAsync(string email);
         Task<IDictionary<string, object?>> CreateCustomerAsync(string firstName, string? lastName, string email, string? phone, string? cnic, string? address, int? cityId, string? notes, string? createdBy, int? userId = null, string? company = null, string? CustomerTypeId = null, int? CountryId = null, string? IdentificationDocumentTypeId = null, string? ntn = null, string? secp = null);
         Task<IDictionary<string, object?>?> UpdateCustomerAsync(string guid, string? firstName, string? lastName, string? email, string? phone, string? cnic, string? address, int? cityId, string? notes, bool? isActive, string? company = null, string? ntn = null, string? secp = null);
+        /// <summary>dbo.WN_Customers_SyncDetails (CUS_03): copies the customer's details to the login, every booking,
+        /// unsent emails and inquiries. Returns how many booking rows were updated.</summary>
+        Task<int> SyncCustomerDetailsAsync(int customerId, string? oldEmail);
+        /// <summary>dbo.WN_Customers_EmailInUse (CUS_03): true when another customer or login has this email.</summary>
+        Task<bool> CustomerEmailInUseAsync(int customerId, string email);
         Task DeleteCustomerAsync(string guid);
 
         // --- Booking ---
