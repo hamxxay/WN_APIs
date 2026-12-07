@@ -42,6 +42,8 @@ scratch/*
 .dotnet/*
 .dotnet_temp/*
 **/App_Data/
+# Uploaded files (KYC documents, signed agreements, partner offer logos): never committed
+**/WorkNest_Uploads/
 **/PersistentData/
 .dotnet /*
 Table.sql
