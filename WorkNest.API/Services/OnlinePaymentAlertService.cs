@@ -16,10 +16,8 @@ namespace WorkNest.API.Services
     /// <summary>
     /// Tells staff when a customer pays online (EzPay / One Bill: internet banking, mobile banking, ATM, branch...).
     /// The EzPay callback enqueues the payment once it is recorded on the invoice; this service looks up the customer,
-    /// location and balance and sends:
-    ///   - an e-mail to every address in PaymentAlerts:Emails (type "online_payment", mailbox chosen on Email Senders), and
-    ///   - a WhatsApp message to every number in PaymentAlerts:WhatsAppNumbers (optional).
-    /// Lists may be a JSON array or a comma-separated string. "PaymentAlerts:Enabled": false turns it off.
+    /// location and balance and sends an e-mail to every address in PaymentAlerts:Emails (type "online_payment", mailbox
+    /// chosen on Email Senders). The list may be a JSON array or a comma-separated string. "PaymentAlerts:Enabled": false turns it off.
     /// Alerts are kept in memory only: a failed send is logged, never retried, and never affects the payment itself.
     /// </summary>
     public sealed class OnlinePaymentAlertService : BackgroundService, IOnlinePaymentAlerts
@@ -66,10 +64,9 @@ namespace WorkNest.API.Services
         private async Task SendAsync(OnlinePaymentAlert alert, CancellationToken ct)
         {
             var emails = List("PaymentAlerts:Emails");
-            var phones = List("PaymentAlerts:WhatsAppNumbers");
-            if (emails.Count == 0 && phones.Count == 0)
+            if (emails.Count == 0)
             {
-                _logger.LogWarning("Payment alert for invoice {InvoiceId} not sent: set PaymentAlerts:Emails and/or PaymentAlerts:WhatsAppNumbers.", alert.InvoiceId);
+                _logger.LogWarning("Payment alert for invoice {InvoiceId} not sent: set PaymentAlerts:Emails.", alert.InvoiceId);
                 return;
             }
 
@@ -87,59 +84,29 @@ namespace WorkNest.API.Services
                 : $"{currency} {info.Outstanding.ToString("N0", Money)} still due";
 
             using var scope = _scopes.CreateScope();
-
-            if (emails.Count > 0)
+            var subject = $"Payment received: {amount} from {who} via {via}";
+            var html = Html(amount, via, who, invoiceNo, alert.BillNo, info?.Location, info?.Space, when, balance, alert.NotificationId);
+            var email = scope.ServiceProvider.GetRequiredService<IEmailService>();
+            var sent = 0;
+            foreach (var to in emails)
             {
-                var subject = $"Payment received: {amount} from {who} via {via}";
-                var html = Html(amount, via, who, invoiceNo, alert.BillNo, info?.Location, info?.Space, when, balance, alert.NotificationId);
-                var email = scope.ServiceProvider.GetRequiredService<IEmailService>();
-                foreach (var to in emails)
+                try
                 {
-                    try
-                    {
-                        await email.SendTypedEmailAsync(EmailTypes.OnlinePayment, to, subject, html, "WorkNest Payments");
-                    }
-                    catch (EmailHeldException)
-                    {
-                        _logger.LogInformation("Payment alert e-mail to {To} held in Pending emails (Email Sending is off).", to);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogError(ex, "Payment alert e-mail to {To} failed (invoice {InvoiceId}).", to, alert.InvoiceId);
-                    }
+                    await email.SendTypedEmailAsync(EmailTypes.OnlinePayment, to, subject, html, "WorkNest Payments");
+                    sent++;
+                }
+                catch (EmailHeldException)
+                {
+                    _logger.LogInformation("Payment alert e-mail to {To} held in Pending emails (Email Sending is off).", to);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Payment alert e-mail to {To} failed (invoice {InvoiceId}).", to, alert.InvoiceId);
                 }
             }
 
-            if (phones.Count > 0)
-            {
-                var text = new StringBuilder()
-                    .AppendLine("WorkNest: payment received")
-                    .AppendLine()
-                    .AppendLine($"Amount: {amount}")
-                    .AppendLine($"Customer: {who}")
-                    .AppendLine($"Invoice: {invoiceNo}")
-                    .AppendLine($"Paid via: {via}");
-                if (!string.IsNullOrWhiteSpace(info?.Location)) text.AppendLine($"Location: {info!.Location}");
-                if (when != null) text.AppendLine($"Received: {when}");
-                if (balance != null) text.AppendLine($"Balance: {balance}");
-
-                var whatsapp = scope.ServiceProvider.GetRequiredService<IWhatsAppInboxService>();
-                foreach (var phone in phones)
-                {
-                    try
-                    {
-                        var (ok, _, error) = await whatsapp.SendToPhoneAsync(phone, "WorkNest Staff", text.ToString().TrimEnd(), null);
-                        if (!ok) _logger.LogWarning("Payment alert WhatsApp to {Phone} not sent: {Error}", phone, error);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogError(ex, "Payment alert WhatsApp to {Phone} failed (invoice {InvoiceId}).", phone, alert.InvoiceId);
-                    }
-                }
-            }
-
-            _logger.LogInformation("Payment alert sent for invoice {InvoiceNo}: {Amount} via {Via} ({Emails} e-mail(s), {Phones} WhatsApp).",
-                invoiceNo, amount, via, emails.Count, phones.Count);
+            _logger.LogInformation("Payment alert for invoice {InvoiceNo}: {Amount} via {Via}, {Sent} of {Count} e-mail(s) sent.",
+                invoiceNo, amount, via, sent, emails.Count);
         }
 
         // ---- invoice details -------------------------------------------------------------------------------------

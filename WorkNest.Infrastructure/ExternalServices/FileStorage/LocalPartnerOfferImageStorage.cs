@@ -9,7 +9,7 @@ namespace WorkNest.Infrastructure.ExternalServices.FileStorage
 {
     /// <summary>
     /// Partner offer logos, stored outside wwwroot like KYC documents ("PartnerOfferStorage": RootPath, MaxFileSizeBytes,
-    /// AllowedExtensions; default App_Data/Partner Offers under the content root). The database keeps only the file name, which
+    /// AllowedExtensions; default WorkNest_Uploads/Partner Offers under the content root, beside KYC Documents). The database keeps only the file name, which
     /// is always a new GUID plus the extension found from the file's content (e.g. "3f2c9a...e1.png"); nothing from the uploaded
     /// file name is used. Files are served by GET api/partner-offers/images/{fileName}. Only names of that exact shape are read
     /// or deleted, so a path can never leave the folder.
@@ -26,7 +26,7 @@ namespace WorkNest.Infrastructure.ExternalServices.FileStorage
         {
             _log = log;
             var s = settings.Value;
-            var configPath = string.IsNullOrWhiteSpace(s.RootPath) ? "App_Data/Partner Offers" : s.RootPath;
+            var configPath = string.IsNullOrWhiteSpace(s.RootPath) ? "WorkNest_Uploads/Partner Offers" : s.RootPath;
             _root = Path.GetFullPath(Path.IsPathRooted(configPath) ? configPath : Path.Combine(env.ContentRootPath, configPath));
             MaxFileSizeBytes = s.MaxFileSizeBytes > 0 ? s.MaxFileSizeBytes : 2 * 1024 * 1024;
             _allowed = new HashSet<string>(

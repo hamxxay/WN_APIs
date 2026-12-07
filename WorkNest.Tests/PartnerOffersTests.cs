@@ -134,13 +134,13 @@ namespace WorkNest.Tests
         public async Task ImageStorageUsesItsRootOutsideWwwrootAndTouchesOnlyItsOwnFiles()
         {
             var root = Path.Combine(Path.GetTempPath(), "wn-po-" + Guid.NewGuid().ToString("N"));
-            var store = Path.Combine(root, "App_Data", "Partner Offers");
+            var store = Path.Combine(root, "WorkNest_Uploads", "Partner Offers");
             Directory.CreateDirectory(store);
-            var outside = Path.Combine(root, "App_Data", "keep.txt");
+            var outside = Path.Combine(root, "WorkNest_Uploads", "keep.txt");
             File.WriteAllText(outside, "keep");
             try
             {
-                var storage = Storage(root, new PartnerOfferStorageSettings());   // defaults: App_Data/Partner Offers
+                var storage = Storage(root, new PartnerOfferStorageSettings());   // defaults: WorkNest_Uploads/Partner Offers
 
                 var name = await storage.SaveAsync(new MemoryStream(new byte[] { 1, 2, 3 }), ".png");
                 Assert.Matches("^[0-9a-f]{32}\\.png$", name);
