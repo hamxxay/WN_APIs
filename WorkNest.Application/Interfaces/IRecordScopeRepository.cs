@@ -15,5 +15,7 @@ namespace WorkNest.Application.Interfaces
         Task<int?> GetPaymentIdByPublicIdAsync(Guid publicId);
         /// <summary>Ids of the payments whose booking (or invoice's booking) is in one of these locations.</summary>
         Task<HashSet<int>> GetPaymentIdsInLocationsAsync(IEnumerable<int> locationIds);
+        /// <summary>Booking id of a notice period (WN_NoticePeriods.BookingId); null when the notice is not found.</summary>
+        Task<int?> GetNoticeBookingIdAsync(int noticeId);
     }
 }

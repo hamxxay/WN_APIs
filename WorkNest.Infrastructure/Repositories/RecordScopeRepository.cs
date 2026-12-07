@@ -58,6 +58,15 @@ namespace WorkNest.Infrastructure.Repositories
             return await cmd.ExecuteScalarAsync() is int id ? id : null;
         }
 
+        public async Task<int?> GetNoticeBookingIdAsync(int noticeId)
+        {
+            await using var c = new SqlConnection(_connectionString);
+            await c.OpenAsync();
+            await using var cmd = new SqlCommand("SELECT BookingId FROM dbo.WN_NoticePeriods WITH (NOLOCK) WHERE Id = @Id", c);
+            cmd.Parameters.Add("@Id", SqlDbType.Int).Value = noticeId;
+            return await cmd.ExecuteScalarAsync() is int id ? id : null;
+        }
+
         public async Task<HashSet<int>> GetPaymentIdsInLocationsAsync(IEnumerable<int> locationIds)
         {
             var ids = locationIds.Distinct().ToList();
