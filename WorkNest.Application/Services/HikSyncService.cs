@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -72,6 +73,9 @@ namespace WorkNest.Application.Services
         private static readonly TimeSpan RosterFailTtl = TimeSpan.FromSeconds(45);
         private static readonly TimeSpan CardsTtl = TimeSpan.FromMinutes(5);
         private static readonly TimeSpan SnapshotStale = TimeSpan.FromMinutes(10);
+
+        /// <summary>Hash of the rows last written by SyncUsersTableAsync (null until the first rebuild after start).</summary>
+        private string? _lastUsersFingerprint;
 
         // Hikvision access_event_category codes (HIK eventCategories.js).
         private static readonly Dictionary<int, string> EventLabels = new()
@@ -885,7 +889,18 @@ namespace WorkNest.Application.Services
             foreach (var (key, m) in meta.Where(x => !people.ContainsKey(x.Key)))
                 rows.Add(new HikUserRow { EmployeeNo = m.EmployeeNo, Name = m.Name, Machines = "[]", MachineCount = 0, Cnic = m.Cnic, TagId = m.TagId });
 
+            // The rebuild deletes and re-inserts the whole table: skip it when the rows are the same as the last rebuild
+            // (the usual case every 5 minutes), so it does not fill the transaction log with identical data.
+            rows.Sort((a, b) =>
+            {
+                var c = string.CompareOrdinal(a.EmployeeNo, b.EmployeeNo);
+                return c != 0 ? c : string.CompareOrdinal(a.Name, b.Name);
+            });
+            var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(rows)));
+            if (fingerprint == _lastUsersFingerprint) return $"{people.Count} users (unchanged)";
+
             await _repo.RebuildUsersAsync(rows);
+            _lastUsersFingerprint = fingerprint;
             return $"{people.Count} users";
         }
 

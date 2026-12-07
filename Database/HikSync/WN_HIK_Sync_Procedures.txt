@@ -107,6 +107,16 @@ EXEC(N'CREATE OR ALTER PROCEDURE dbo.WN_HIK_Sync_DevCache_Save
 AS
 BEGIN
     SET NOCOUNT ON;
+    -- Same JSON as stored (byte for byte): only refresh the time, so the large snapshot is not rewritten
+    -- (and logged) every few minutes when nothing on the machine changed.
+    IF @IsCards = 1
+        UPDATE dbo.WN_HIK_DevCache SET Cards_UpdatedOn = SYSDATETIME()
+        WHERE Device_id = @DeviceId AND CAST(Cards_snapshot AS VARBINARY(MAX)) = CAST(@Json AS VARBINARY(MAX));
+    ELSE
+        UPDATE dbo.WN_HIK_DevCache SET Users_UpdatedOn = SYSDATETIME()
+        WHERE Device_id = @DeviceId AND CAST(Users_snapshot AS VARBINARY(MAX)) = CAST(@Json AS VARBINARY(MAX));
+    IF @@ROWCOUNT > 0 RETURN;
+
     IF @IsCards = 1
         MERGE dbo.WN_HIK_DevCache WITH (HOLDLOCK) AS t USING (SELECT @DeviceId AS id) s ON t.Device_id = s.id
         WHEN MATCHED THEN UPDATE SET Cards_snapshot = @Json, Cards_UpdatedOn = SYSDATETIME()
