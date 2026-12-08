@@ -23,5 +23,24 @@ namespace WorkNest.Application.DTOs.Customer
         public string? CustomerTypeId { get; set; }
         public int? CountryId { get; set; }
         public string? IdentificationDocumentTypeId { get; set; }
+        /// <summary>
+        /// Create only: staff saw the possible duplicates (CUS_04) and confirm this is a different person. False (the default)
+        /// = a create that matches an existing customer on phone, CNIC, NTN, name or company is refused with the matches.
+        /// </summary>
+        public bool IgnorePossibleDuplicates { get; set; }
+    }
+
+    /// <summary>What a new customer is compared on (dbo.WN_Customers_FindPossibleDuplicates, CUS_04).</summary>
+    public sealed record CustomerDuplicateQuery(
+        string? Phone, string? Cnic, string? Ntn, string? FirstName, string? LastName, string? Company, int? ExcludeCustomerId = null);
+
+    /// <summary>
+    /// POST api/customer refused because the customer probably exists already: data of the failed response.
+    /// Each match has the columns of a customer search row (Id, IdGUID, Code, FullName, Company, Email, PhoneNumber, ...)
+    /// plus UserId and MatchedOn ("phone,name": what is the same).
+    /// </summary>
+    public sealed class PossibleDuplicateCustomers
+    {
+        public IReadOnlyList<IDictionary<string, object?>> PossibleDuplicates { get; init; } = Array.Empty<IDictionary<string, object?>>();
     }
 }

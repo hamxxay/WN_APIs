@@ -87,6 +87,8 @@ namespace WorkNest.Application.DTOs.Booking
 
     public class AdminBookingRequest
     {
+        /// <summary>The customer picked in the booking form (WN_Customers.IdGUID or Id). The booking goes to this customer's login.</summary>
+        public string? CustomerIdGuid { get; set; }
         public string? UserIdGuid { get; set; }
         public int? UserId { get; set; }
         public string? SpaceIdGuid { get; set; }

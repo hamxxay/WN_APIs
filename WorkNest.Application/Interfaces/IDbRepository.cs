@@ -361,6 +361,11 @@ namespace WorkNest.Application.Interfaces
             IEnumerable<int> openStatusIds, IEnumerable<int> paidStatusIds, IEnumerable<int> voidStatusIds, int top);
         Task<IDictionary<string, object?>?> GetCustomerByUserIdAsync(int userId);
         Task<IDictionary<string, object?>?> GetCustomerByEmailAsync(string email);
+        /// <summary>
+        /// Existing customers that are probably the same person (dbo.WN_Customers_FindPossibleDuplicates, CUS_04): same phone,
+        /// CNIC, NTN, name or company. Empty = none. Null when the procedure does not exist yet (SQL error 2812: CUS_04 not run).
+        /// </summary>
+        Task<IReadOnlyList<IDictionary<string, object?>>?> FindPossibleDuplicateCustomersAsync(WorkNest.Application.DTOs.Customer.CustomerDuplicateQuery query);
         Task<IDictionary<string, object?>> CreateCustomerAsync(string firstName, string? lastName, string email, string? phone, string? cnic, string? address, int? cityId, string? notes, string? createdBy, int? userId = null, string? company = null, string? CustomerTypeId = null, int? CountryId = null, string? IdentificationDocumentTypeId = null, string? ntn = null, string? secp = null);
         Task<IDictionary<string, object?>?> UpdateCustomerAsync(string guid, string? firstName, string? lastName, string? email, string? phone, string? cnic, string? address, int? cityId, string? notes, bool? isActive, string? company = null, string? ntn = null, string? secp = null);
         /// <summary>dbo.WN_Customers_SyncDetails (CUS_03): copies the customer's details to the login, every booking,

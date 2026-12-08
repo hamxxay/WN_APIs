@@ -373,31 +373,12 @@ namespace WorkNest.Application.Services
             if (!SecurityDepositRules.IsValidMonths(request.SecurityDepositMonths))
                 return ApiResponse.Fail(SecurityDepositRules.InvalidMonthsMessage);
 
-            int userId = request.UserId ?? 0;
-
-            if (userId == 0 && !string.IsNullOrWhiteSpace(request.UserIdGuid))
-            {
-                if (int.TryParse(request.UserIdGuid, out var uIdInt) && uIdInt > 0)
-                {
-                    userId = uIdInt;
-                }
-                else if (Guid.TryParse(request.UserIdGuid, out var userGuid))
-                {
-                    var userRow = await _db.GetUserByPublicIdAsync(userGuid);
-                    if (userRow is not null)
-                        userId = userRow.TryGetValue("Id", out var uid) ? Convert.ToInt32(uid) : 0;
-                }
-            }
-
-            if (userId == 0 && !string.IsNullOrWhiteSpace(request.CustomerEmail))
-            {
-                var (id, _) = await _db.SyncUserAsync(request.CustomerEmail, request.CustomerName, request.Phone);
-                if (id is null) return ApiResponse.Fail("Failed to resolve or create customer user.");
-                userId = id.Value;
-            }
-
-            if (userId == 0)
-                return ApiResponse.Fail("UserId, UserIdGuid, or CustomerEmail is required.");
+            // Staff bookings go to an existing customer (one with a customer code) only: never to a login made up on the spot.
+            var (userId, bookingCustomer, customerError) = await ResolveAdminBookingCustomerAsync(request);
+            if (customerError is not null)
+                return ApiResponse.Fail(customerError);
+            // WN_Bookings_Insert finds the customer code from the user, then the email: send this customer's email.
+            var customerEmail = Str(bookingCustomer!, "Email") ?? request.CustomerEmail;
 
             int spaceId = request.SpaceId ?? 0;
 
@@ -535,8 +516,8 @@ namespace WorkNest.Application.Services
             var result = await _db.InsertBookingAsync(
                 userId, spaceId, pricingId,
                 startOn, endOn,
-                request.Notes, actorId, request.CustomerEmail,
-                request.CustomerEmail, firstName, lastName, request.Phone,
+                request.Notes, actorId, customerEmail,
+                customerEmail, firstName, lastName, request.Phone,
                 null, null, null, "Created by administrator",
                 discountType == "Percentage" ? discountValue : 0,
                 discountType, discountValue,
@@ -548,6 +529,95 @@ namespace WorkNest.Application.Services
                 return ApiResponse.Fail(err.ToString() ?? "An error occurred");
 
             return ApiResponse.Ok(result, "Admin booking created.");
+        }
+
+        public const string CreateCustomerFirstMessage =
+            "Create the customer first (Create Customer), then pick them for the booking.";
+
+        private static string? Str(IDictionary<string, object?> row, string key) =>
+            row.TryGetValue(key, out var v) && v is not null && v is not DBNull && !string.IsNullOrWhiteSpace(v.ToString())
+                ? v.ToString()!.Trim() : null;
+
+        private static int? IntOf(IDictionary<string, object?>? row, string key) =>
+            row is not null && row.TryGetValue(key, out var v) && v is not null && v is not DBNull
+            && int.TryParse(v.ToString(), out var i) && i > 0 ? i : null;
+
+        /// <summary>
+        /// The customer a staff booking is for, and their login (the booking's UserId). In order:
+        /// the customer picked in the form (CustomerIdGuid; older forms sent the customer's GUID as UserIdGuid), else the login
+        /// given (UserId / UserIdGuid), else the login or customer with CustomerEmail. A customer without a login gets one
+        /// (their own email), as when the customer is created. Refused: no such customer, no customer record with a customer
+        /// code (the booking would miss the customer's ledger and invoices), an inactive customer. A login is never created for
+        /// an email that no customer has.
+        /// </summary>
+        public async Task<(int UserId, IDictionary<string, object?>? Customer, string? Error)> ResolveAdminBookingCustomerAsync(AdminBookingRequest request)
+        {
+            IDictionary<string, object?>? customer = null;
+            int userId = request.UserId ?? 0;
+
+            if (!string.IsNullOrWhiteSpace(request.CustomerIdGuid))
+                customer = await _db.GetCustomerByGuidAsync(request.CustomerIdGuid.Trim());
+
+            if (customer is null && userId == 0 && !string.IsNullOrWhiteSpace(request.UserIdGuid))
+            {
+                var key = request.UserIdGuid.Trim();
+                if (int.TryParse(key, out var uIdInt) && uIdInt > 0)
+                    userId = uIdInt;
+                else if (Guid.TryParse(key, out var guid))
+                {
+                    userId = IntOf(await _db.GetUserByPublicIdAsync(guid), "Id") ?? 0;
+                    if (userId == 0) customer = await _db.GetCustomerByGuidAsync(key);
+                }
+            }
+
+            var email = request.CustomerEmail?.Trim();
+            if (customer is null && userId == 0 && !string.IsNullOrWhiteSpace(email))
+            {
+                userId = IntOf(await _db.GetUserByEmailAsync(email), "Id") ?? 0;
+                if (userId == 0)
+                {
+                    customer = await _db.GetCustomerByEmailAsync(email);
+                    if (customer is null)
+                        return (0, null, $"No customer has the email {email}. {CreateCustomerFirstMessage}");
+                }
+            }
+
+            if (customer is not null)
+            {
+                // The customer's own login: linked, else the login with their email, else a new one for their email.
+                userId = IntOf(customer, "UserId") ?? 0;
+                var customerEmail = Str(customer, "Email");
+                if (userId == 0 && customerEmail is not null)
+                    userId = IntOf(await _db.GetUserByEmailAsync(customerEmail), "Id") ?? 0;
+                if (userId == 0 && customerEmail is not null)
+                {
+                    var name = string.Join(' ', new[] { Str(customer, "FirstName"), Str(customer, "LastName") }.Where(x => x is not null));
+                    var (id, _) = await _db.SyncUserAsync(customerEmail, string.IsNullOrWhiteSpace(name) ? null : name, Str(customer, "PhoneNumber"));
+                    userId = id ?? 0;
+                }
+                if (userId == 0)
+                    return (0, null, $"{(Str(customer, "Code") is { } code ? $"Customer {code}" : "This customer")} has no email, so their login cannot be found. Add their email on the Customers page first.");
+            }
+            else if (userId == 0)
+                return (0, null, "Pick the customer for the booking.");
+            else
+            {
+                // A login was given: its customer record (by login, else by the login's email), as WN_Bookings_Insert looks it up.
+                customer = await _db.GetCustomerByUserIdAsync(userId);
+                if (customer is null)
+                {
+                    var userEmail = Str(await _db.GetUserByIdAsync(userId) ?? new Dictionary<string, object?>(), "Email");
+                    if (userEmail is not null) customer = await _db.GetCustomerByEmailAsync(userEmail);
+                }
+            }
+
+            if (customer is null || Str(customer, "Code") is null)
+                return (0, null, $"This person has no customer record with a customer code, so the booking would not reach the customer's ledger and invoices. {CreateCustomerFirstMessage}");
+
+            if (customer.TryGetValue("IsActive", out var active) && active is bool isActive && !isActive)
+                return (0, null, $"Customer {Str(customer, "Code")} is inactive. Activate the customer on the Customers page first.");
+
+            return (userId, customer, null);
         }
 
         /// <summary>Standard per-seat monthly price (the space's WN_SpaceConfig price, as WN_Bookings_Insert charges it; other categories: s.Price), capacity, category and type name of a space.</summary>
