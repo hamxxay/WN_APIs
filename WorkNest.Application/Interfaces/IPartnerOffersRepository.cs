@@ -22,7 +22,8 @@ namespace WorkNest.Application.Interfaces
     /// </summary>
     public interface IPartnerOffersRepository
     {
-        Task<IReadOnlyList<PartnerOfferCustomerDto>> GetForCustomerAsync(string userEmail, CancellationToken ct = default);
+        /// <summary>The offers a visitor sees; <paramref name="userEmail"/> null = not signed in (all-locations offers only).</summary>
+        Task<IReadOnlyList<PartnerOfferCustomerDto>> GetForCustomerAsync(string? userEmail, CancellationToken ct = default);
         Task<IReadOnlyList<PartnerOfferAdminDto>> GetAdminListAsync(PartnerOfferCaller caller, CancellationToken ct = default);
         Task<PartnerOfferAdminDto?> GetByIdAsync(int id, PartnerOfferCaller caller, CancellationToken ct = default);
         /// <summary>Returns the new offer's Id.</summary>

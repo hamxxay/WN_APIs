@@ -10,9 +10,9 @@ using WorkNest.Common.Responses;
 namespace WorkNest.API.Controllers
 {
     /// <summary>
-    /// GET api/partner-offers: the partner offers (MOU discounts) the signed-in user sees, display only. Any signed-in user
-    /// (staff too, from the Offers link on worknestpk.com); the list is decided by dbo.WN_PartnerOffers_GetForCustomer from the
-    /// email in the sign-in token (no bookings under that email = the all-locations offers).
+    /// GET api/partner-offers: the partner offers (MOU discounts), display only. Public: the Offers page on worknestpk.com is
+    /// open to every visitor. The list is decided by dbo.WN_PartnerOffers_GetForCustomer from the email in the sign-in token;
+    /// no token (or no bookings under that email, e.g. staff) = the all-locations offers only.
     /// </summary>
     [ApiController]
     [Route("api/partner-offers")]
@@ -30,10 +30,10 @@ namespace WorkNest.API.Controllers
         }
 
         [HttpGet]
+        [AllowAnonymous]
         public async Task<IActionResult> List(CancellationToken ct = default)
         {
-            var email = User.GetEmail();
-            if (string.IsNullOrWhiteSpace(email)) return Unauthorized(ApiResponse.Fail("Please sign in again."));
+            var email = User.GetEmail();   // null for a visitor: matches no customer, so all-locations offers only
             try
             {
                 return Ok(ApiResponse.Ok(await _offers.GetForCustomerAsync(email, ct)));

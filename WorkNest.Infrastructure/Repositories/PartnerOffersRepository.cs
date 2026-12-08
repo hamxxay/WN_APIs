@@ -147,9 +147,9 @@ namespace WorkNest.Infrastructure.Repositories
 
         // ── Calls ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-        public Task<IReadOnlyList<PartnerOfferCustomerDto>> GetForCustomerAsync(string userEmail, CancellationToken ct = default) =>
+        public Task<IReadOnlyList<PartnerOfferCustomerDto>> GetForCustomerAsync(string? userEmail, CancellationToken ct = default) =>
             RunAsync<IReadOnlyList<PartnerOfferCustomerDto>>("dbo.WN_PartnerOffers_GetForCustomer",
-                p => p.Add("@UserEmail", SqlDbType.NVarChar, 256).Value = userEmail,
+                p => p.Add("@UserEmail", SqlDbType.NVarChar, 256).Value = (object?)userEmail ?? DBNull.Value,
                 async cmd =>
                 {
                     await using var r = await cmd.ExecuteReaderAsync(ct);
