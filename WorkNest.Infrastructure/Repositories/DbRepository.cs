@@ -4283,6 +4283,30 @@ WHERE q.Id = @Id";
             return await r.ReadAsync() ? ToDict(r) : null;
         }
 
+        public async Task<IReadOnlyList<IDictionary<string, object?>>?> FindPossibleDuplicateCustomersAsync(
+            WorkNest.Application.DTOs.Customer.CustomerDuplicateQuery query)
+        {
+            static object V(string? s) => string.IsNullOrWhiteSpace(s) ? DBNull.Value : s.Trim();
+            try
+            {
+                await using var c = await Open();
+                await using var cmd = SP("dbo.WN_Customers_FindPossibleDuplicates", c);
+                cmd.Parameters.Add("@Phone", SqlDbType.NVarChar, 50).Value = V(query.Phone);
+                cmd.Parameters.Add("@Cnic", SqlDbType.NVarChar, 50).Value = V(query.Cnic);
+                cmd.Parameters.Add("@Ntn", SqlDbType.NVarChar, 50).Value = V(query.Ntn);
+                cmd.Parameters.Add("@FirstName", SqlDbType.NVarChar, 100).Value = V(query.FirstName);
+                cmd.Parameters.Add("@LastName", SqlDbType.NVarChar, 100).Value = V(query.LastName);
+                cmd.Parameters.Add("@Company", SqlDbType.NVarChar, 250).Value = V(query.Company);
+                cmd.Parameters.Add("@ExcludeCustomerId", SqlDbType.Int).Value = (object?)query.ExcludeCustomerId ?? DBNull.Value;
+                await using var r = await cmd.ExecuteReaderAsync();
+                return await ReadAll(r);
+            }
+            catch (SqlException ex) when (ex.Number == 2812) // Could not find stored procedure: CUS_04 not run yet
+            {
+                return null;
+            }
+        }
+
         public async Task<IDictionary<string, object?>?> GetActivePricingForSpaceAsync(int spaceId)
         {
             await using var c = await Open();

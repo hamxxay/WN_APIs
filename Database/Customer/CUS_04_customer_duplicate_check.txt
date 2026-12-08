@@ -1,0 +1,107 @@
+/*
+================================================================================
+  CUS_04: warn before creating a customer who probably exists already.
+
+  Called by the API (POST api/customer) before a new customer is saved. When this
+  returns rows, the API does not create the customer: it returns the matches so
+  staff can pick the existing customer, or confirm that this is a different
+  person (the form sends ignorePossibleDuplicates = true and it is created).
+
+  A customer is a possible duplicate when ANY of these is the same:
+    - phone      the last 10 digits (+92 300 1234567 = 0300-1234567)
+    - CNIC       letters and digits only (passport numbers too), 6 or more
+    - NTN        letters and digits only, 5 or more
+    - name       first + last name, lower case, letters and digits only, 5 or more
+    - company    as name, without "private limited", "pvt", "ltd", "limited", "smc";
+                 3 or more, never the placeholders "company" / "individual"
+  The email is not compared here: an equal email is refused outright, as before.
+
+  Inactive customers are returned too (IsActive = 0), so they can be re-activated
+  instead of created again.
+
+  Read-only. Safe to run more than once.
+================================================================================
+*/
+SET ANSI_NULLS ON;
+GO
+SET QUOTED_IDENTIFIER ON;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.WN_Customers_FindPossibleDuplicates
+    @Phone             NVARCHAR(50)  = NULL,
+    @Cnic              NVARCHAR(50)  = NULL,
+    @Ntn               NVARCHAR(50)  = NULL,
+    @FirstName         NVARCHAR(100) = NULL,
+    @LastName          NVARCHAR(100) = NULL,
+    @Company           NVARCHAR(250) = NULL,
+    @ExcludeCustomerId INT           = NULL   -- the customer being edited (not used by create)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    -- Row Id 0 is the person being created; the rest are the existing customers. Both go through the
+    -- same normalisation below, so a value always compares with a value written the same way.
+    ;WITH src AS (
+        SELECT CAST(0 AS INT) AS Id, @Phone AS PhoneNumber, @Cnic AS CnicOrPassport, @Ntn AS NTN,
+               @FirstName AS FirstName, @LastName AS LastName, @Company AS Company
+        UNION ALL
+        SELECT c.Id, c.PhoneNumber, c.CnicOrPassport, c.NTN, c.FirstName, c.LastName, c.Company
+        FROM dbo.WN_Customers c WITH (NOLOCK)
+        WHERE @ExcludeCustomerId IS NULL OR c.Id <> @ExcludeCustomerId
+    ),
+    n1 AS (
+        SELECT s.Id,
+               -- digits of the phone
+               REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+                   ISNULL(s.PhoneNumber, N''), N' ', N''), N'-', N''), N'+', N''), N'(', N''), N')', N''), N'.', N''), N'/', N'') AS PhoneDigits,
+               UPPER(REPLACE(REPLACE(REPLACE(ISNULL(s.CnicOrPassport, N''), N'-', N''), N' ', N''), N'.', N'')) AS CnicKey,
+               UPPER(REPLACE(REPLACE(REPLACE(REPLACE(ISNULL(s.NTN, N''), N'-', N''), N' ', N''), N'.', N''), N'/', N'')) AS NtnKey,
+               LOWER(REPLACE(REPLACE(REPLACE(REPLACE(
+                   ISNULL(s.FirstName, N'') + ISNULL(s.LastName, N''), N' ', N''), N'.', N''), N'-', N''), N'''', N'')) AS NameKey,
+               LOWER(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+                   ISNULL(s.Company, N''), N' ', N''), N'.', N''), N',', N''), N'-', N''), N'(', N''), N')', N''), N'&', N''), N'''', N'')) AS CompanyFlat
+        FROM src s
+    ),
+    n AS (
+        SELECT n1.Id,
+               CASE WHEN LEN(n1.PhoneDigits) >= 10 THEN RIGHT(n1.PhoneDigits, 10) END AS PhoneKey,
+               CASE WHEN LEN(n1.CnicKey) >= 6 THEN n1.CnicKey END AS CnicKey,
+               CASE WHEN LEN(n1.NtnKey) >= 5 THEN n1.NtnKey END AS NtnKey,
+               CASE WHEN LEN(n1.NameKey) >= 5 THEN n1.NameKey END AS NameKey,
+               CASE WHEN LEN(co.K) >= 3 AND co.K NOT IN (N'company', N'individual') THEN co.K END AS CompanyKey
+        FROM n1
+        CROSS APPLY (SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+                         n1.CompanyFlat, N'privatelimited', N''), N'limited', N''), N'pvt', N''), N'ltd', N''), N'smc', N'') AS K) co
+    ),
+    hits AS (
+        SELECT o.Id,
+               CASE WHEN o.PhoneKey   = p.PhoneKey   THEN 1 ELSE 0 END AS OnPhone,
+               CASE WHEN o.CnicKey    = p.CnicKey    THEN 1 ELSE 0 END AS OnCnic,
+               CASE WHEN o.NtnKey     = p.NtnKey     THEN 1 ELSE 0 END AS OnNtn,
+               CASE WHEN o.NameKey    = p.NameKey    THEN 1 ELSE 0 END AS OnName,
+               CASE WHEN o.CompanyKey = p.CompanyKey THEN 1 ELSE 0 END AS OnCompany
+        FROM n p
+        JOIN n o ON o.Id <> 0
+        WHERE p.Id = 0
+          AND (o.PhoneKey = p.PhoneKey OR o.CnicKey = p.CnicKey OR o.NtnKey = p.NtnKey
+               OR o.NameKey = p.NameKey OR o.CompanyKey = p.CompanyKey)
+    )
+    -- Same columns as dbo.WN_Customers_Search (the booking form picks a row of either), plus UserId and MatchedOn.
+    SELECT TOP 10
+           c.Id, c.IdGUID, c.Code, c.FirstName, c.LastName, c.Company,
+           LTRIM(RTRIM(ISNULL(c.FirstName, N'') + N' ' + ISNULL(c.LastName, N''))) AS FullName,
+           c.Email, c.PhoneNumber, c.CnicOrPassport, c.Address,
+           c.CityId, ci.Description AS CityName, c.IsActive, c.Notes, c.CreatedAt,
+           c.NTN, c.SecpRegistrationNo, c.UserId,
+           STUFF(CONCAT(CASE WHEN h.OnPhone = 1 THEN N',phone' END, CASE WHEN h.OnCnic = 1 THEN N',cnic' END,
+                        CASE WHEN h.OnNtn = 1 THEN N',ntn' END, CASE WHEN h.OnName = 1 THEN N',name' END,
+                        CASE WHEN h.OnCompany = 1 THEN N',company' END), 1, 1, N'') AS MatchedOn
+    FROM hits h
+    JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = h.Id
+    LEFT JOIN dbo.City ci WITH (NOLOCK) ON ci.Id = c.CityId
+    ORDER BY (h.OnPhone + h.OnCnic + h.OnNtn + h.OnName + h.OnCompany) DESC,
+             -- phone / CNIC / NTN identify a person; a name or company alone is weaker
+             (h.OnPhone + h.OnCnic + h.OnNtn) DESC,
+             c.IsActive DESC, c.Id;
+END;
+GO

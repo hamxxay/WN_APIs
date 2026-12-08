@@ -138,6 +138,19 @@ namespace WorkNest.Application.Services
             if (existing is not null && existing.TryGetValue("Id", out var eid) && eid is not null)
                 return ApiResponse.Fail("A customer with this email already exists.");
 
+            // Same person under another email (phone, CNIC, NTN, name or company match): refuse until staff confirm.
+            var duplicateCheckSkipped = false;
+            if (!request.IgnorePossibleDuplicates)
+            {
+                var matches = await _db.FindPossibleDuplicateCustomersAsync(new CustomerDuplicateQuery(
+                    request.PhoneNumber, isCompany ? null : request.CnicOrPassport, request.Ntn,
+                    request.FirstName, request.LastName, ResolveCompany(request.CustomerType, request.Company)));
+                if (matches is null)
+                    duplicateCheckSkipped = true;
+                else if (matches.Count > 0)
+                    return PossibleDuplicatesResponse(matches);
+            }
+
             var (userId, _) = await _db.SyncUserAsync(request.Email,
                 PersonName.Join(request.FirstName, request.LastName),
                 request.PhoneNumber);
@@ -175,7 +188,36 @@ namespace WorkNest.Application.Services
                     message = $"Customer created successfully, but the login could not be created: {error}";
             }
             result["login"] = login;
+            if (duplicateCheckSkipped) message += " " + DuplicateCheckDbUpdateMessage;
             return ApiResponse.Ok(result, message);
+        }
+
+        /// <summary>Added to the create message while CUS_04 has not run: the customer is created, unchecked.</summary>
+        public const string DuplicateCheckDbUpdateMessage =
+            "(Not checked for duplicates: run the database script CUS_04_customer_duplicate_check.)";
+
+        /// <summary>"Customer WN00076 (Zain Raza Shah, Triflux PVT LTD): same phone" for the refusal message.</summary>
+        public static string DescribeMatch(IDictionary<string, object?> m)
+        {
+            string? S(string key) => m.TryGetValue(key, out var v) && v is not null && v is not DBNull && !string.IsNullOrWhiteSpace(v.ToString())
+                ? v.ToString()!.Trim() : null;
+            var who = string.Join(", ", new[] { S("FullName"), S("Company"), S("Email") }.Where(x => x is not null));
+            var on = (S("MatchedOn") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(x => x switch { "cnic" => "CNIC", "ntn" => "NTN", _ => x });
+            var inactive = m.TryGetValue("IsActive", out var a) && a is bool b && !b ? " (inactive)" : "";
+            return $"{S("Code") ?? "Customer"}{inactive} ({who}): same {string.Join(", ", on)}";
+        }
+
+        private static ApiResponse PossibleDuplicatesResponse(IReadOnlyList<IDictionary<string, object?>> matches)
+        {
+            var first = DescribeMatch(matches[0]);
+            var more = matches.Count > 1 ? $" and {matches.Count - 1} more" : "";
+            return new ApiResponse
+            {
+                IsSuccessful = false,
+                Message = $"This customer may already exist: {first}{more}. Use the existing customer, or confirm that this is a different person.",
+                Data = new PossibleDuplicateCustomers { PossibleDuplicates = matches },
+            };
         }
 
         public const string OnlySuperAdminMessage = "Only a super admin or a sales executive can change a customer's details.";
