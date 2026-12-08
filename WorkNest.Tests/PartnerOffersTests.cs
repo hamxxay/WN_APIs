@@ -94,24 +94,6 @@ namespace WorkNest.Tests
             Assert.Null(cmd.WebsiteUrl);
         }
 
-        [Theory]
-        [InlineData("general", false)]
-        [InlineData("General", false)]
-        [InlineData("general_user", false)]
-        [InlineData("customer", false)]
-        [InlineData("", false)]
-        [InlineData(null, false)]
-        [InlineData("super_admin", true)]
-        [InlineData("SuperAdmin", true)]
-        [InlineData("admin", true)]
-        [InlineData("sales_executive", true)]
-        [InlineData("receptionist", true)]
-        [InlineData("ceo", true)]
-        public void CustomerEndpointTreatsEveryNonStaffRoleAsCustomer(string? role, bool staff)
-        {
-            Assert.Equal(staff, PartnerOffersController.IsStaffRole(role));
-        }
-
         [Fact]
         public void DetectImageExtensionReadsTheFileContent()
         {

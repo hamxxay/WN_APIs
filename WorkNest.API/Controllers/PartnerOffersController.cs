@@ -10,8 +10,9 @@ using WorkNest.Common.Responses;
 namespace WorkNest.API.Controllers
 {
     /// <summary>
-    /// GET api/partner-offers: the partner offers (MOU discounts) the signed-in customer sees, display only. Customers (role
-    /// "general") only; the list is decided by dbo.WN_PartnerOffers_GetForCustomer from the email in the sign-in token.
+    /// GET api/partner-offers: the partner offers (MOU discounts) the signed-in user sees, display only. Any signed-in user
+    /// (staff too, from the Offers link on worknestpk.com); the list is decided by dbo.WN_PartnerOffers_GetForCustomer from the
+    /// email in the sign-in token (no bookings under that email = the all-locations offers).
     /// </summary>
     [ApiController]
     [Route("api/partner-offers")]
@@ -28,25 +29,9 @@ namespace WorkNest.API.Controllers
             _log = log;
         }
 
-        /// <summary>
-        /// A customer = any signed-in user whose role is not a staff role (the same rule the website uses). Customers normally
-        /// carry the role "general"; a role spelled differently (or none) still counts as a customer. Staff are refused.
-        /// </summary>
-        public static bool IsStaffRole(string? role) =>
-            !string.IsNullOrWhiteSpace(role)
-            && Roles.ReverseMap.TryGetValue(role.Trim(), out var id)
-            && id != Roles.GeneralId;
-
         [HttpGet]
         public async Task<IActionResult> List(CancellationToken ct = default)
         {
-            var role = User.GetRole();
-            if (IsStaffRole(role) || User.IsStaff())
-            {
-                _log.LogInformation("Partner offers refused: the token's role is {Role} (customers only).", role);
-                return StatusCode(403, ApiResponse.Fail(
-                    $"Partner offers are for customers. You are signed in with a staff account ({role}); sign in with your customer account."));
-            }
             var email = User.GetEmail();
             if (string.IsNullOrWhiteSpace(email)) return Unauthorized(ApiResponse.Fail("Please sign in again."));
             try
