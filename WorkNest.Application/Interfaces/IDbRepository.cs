@@ -96,6 +96,13 @@ namespace WorkNest.Application.Interfaces
         Task<IEnumerable<IDictionary<string, object?>>> GetCustomerAgreementsDbAsync(int customerId);
         /// <summary>Set WN_Agreements.Status (and optionally the proposed SignedDate) on an agreement with no booking yet.</summary>
         Task SetAgreementStatusDbAsync(int agreementId, string status, DateTime? signedDate = null);
+        /// <summary>
+        /// Email Sending was off: the agreement e-mail waits in Pending emails as <paramref name="outboxId"/>. Sets the agreement
+        /// to EmailHeld ("Email switched off") and remembers that e-mail, so WN_EmailOutbox_Finish sets it back to AgreementSent
+        /// once the e-mail goes out
+        /// (AGR_05), or to EmailDiscarded ("Email discarded") when it is discarded (AGR_06). Before AGR_04 only the status is set.
+        /// </summary>
+        Task MarkAgreementEmailHeldDbAsync(int agreementId, int outboxId);
         /// <summary>Pending bookings whose first (non-cancelled) invoice is Paid.</summary>
         Task<List<int>> GetPendingBookingsWithPaidFirstInvoiceDbAsync(IEnumerable<int> pendingStatusIds, IEnumerable<int> paidStatusIds, IEnumerable<int> voidStatusIds);
         Task CancelBookingAsync(int id, string? userEmail, string? cancelReason, int? updatedById);
@@ -450,7 +457,7 @@ namespace WorkNest.Application.Interfaces
         Task UpdateQuotationStatusAsync(int quotationId, string status);
         Task AddQuotationActivityAsync(int quotationId, int version, string activityType, string message, int? userId = null, string? customerNote = null);
         /// <summary>
-        /// Agreements still waiting for the customer's signature (Status AgreementSent / EmailFailed, no booking, no signed copy;
+        /// Agreements still waiting for the customer's signature (Status AgreementSent / EmailFailed / EmailHeld / EmailDiscarded, no booking, no signed copy;
         /// newest agreement per quotation only) with customer email, space name and the count / last date of
         /// 'AgreementReminder' activities logged for the quotation since the agreement was sent.
         /// Pass <paramref name="agreementId"/> to re-check a single agreement.

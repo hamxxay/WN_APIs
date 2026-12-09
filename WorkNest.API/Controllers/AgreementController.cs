@@ -378,7 +378,7 @@ namespace WorkNest.API.Controllers
                 var status = (agreement.Status ?? "").Trim();
                 if (status.Equals("SignedUploaded", StringComparison.OrdinalIgnoreCase))
                     return BadRequest(new { isSuccessful = false, message = "Your signed agreement is already with our team. We will confirm your booking shortly." });
-                if (!(status.Equals("AgreementSent", StringComparison.OrdinalIgnoreCase) || status.Equals("Sent", StringComparison.OrdinalIgnoreCase) || status.Equals("EmailFailed", StringComparison.OrdinalIgnoreCase)))
+                if (!(status.Equals("AgreementSent", StringComparison.OrdinalIgnoreCase) || status.Equals("Sent", StringComparison.OrdinalIgnoreCase) || status.Equals("EmailFailed", StringComparison.OrdinalIgnoreCase) || status.Equals("EmailHeld", StringComparison.OrdinalIgnoreCase) || status.Equals("EmailDiscarded", StringComparison.OrdinalIgnoreCase)))
                     return BadRequest(new { isSuccessful = false, message = "This agreement can no longer be signed online. Please contact us." });
                 if (await IsSupersededAsync(email, agreement))
                     return BadRequest(new { isSuccessful = false, message = "A newer version of this agreement was sent to you. Please sign the latest one." });

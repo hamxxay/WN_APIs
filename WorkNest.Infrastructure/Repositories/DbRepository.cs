@@ -1959,6 +1959,22 @@ WHERE q.Id = @Id";
             await cmd.ExecuteNonQueryAsync();
         }
 
+        public async Task MarkAgreementEmailHeldDbAsync(int agreementId, int outboxId)
+        {
+            await using var c = await Open();
+            // AGR_04 adds HeldEmailOutboxId; before it, only the status changes (the agreement then stays "Email switched off").
+            bool hasColumn;
+            await using (var chk = new SqlCommand("SELECT CASE WHEN COL_LENGTH(N'dbo.WN_Agreements', N'HeldEmailOutboxId') IS NULL THEN 0 ELSE 1 END", c))
+                hasColumn = Convert.ToInt32(await chk.ExecuteScalarAsync()) == 1;
+            var sql = hasColumn
+                ? @"UPDATE dbo.WN_Agreements SET Status = 'EmailHeld', HeldEmailOutboxId = @Outbox WHERE Id = @Id AND BookingId IS NULL;"
+                : @"UPDATE dbo.WN_Agreements SET Status = 'EmailHeld' WHERE Id = @Id AND BookingId IS NULL;";
+            await using var cmd = new SqlCommand(sql, c);
+            cmd.Parameters.Add("@Id", SqlDbType.Int).Value = agreementId;
+            cmd.Parameters.Add("@Outbox", SqlDbType.Int).Value = outboxId;
+            await cmd.ExecuteNonQueryAsync();
+        }
+
         public async Task<bool> IsInvoiceOwnedByDbAsync(int invoiceId, string email)
         {
             await using var c = await Open();
@@ -3769,7 +3785,7 @@ WHERE q.Id = @Id";
         /// work waiting on staff right now. @Loc limits the counts that have a location (via the space) to that
         /// location; machines stay global; tour inquiries (contacts) follow @branchLocationIds (their branches + those without
         /// one, BR_01). Status values are the ones the screens and services write:
-        /// agreements 'EmailFailed' / signed copy on file (WN_Agreements.SignedPdfPath), contacts StatusId 1 = New,
+        /// agreements 'EmailFailed' / 'EmailHeld' / 'EmailDiscarded' / signed copy on file (WN_Agreements.SignedPdfPath), contacts StatusId 1 = New,
         /// bookings 1 / 5 = old / new Pending, quotations 'Accepted' / 'Declined', KYC document Status 0 = Pending.
         /// </summary>
         public async Task<List<(string Key, string ItemKey)>> GetNavBadgeItemsDbAsync(IReadOnlyCollection<int>? locationIds, IEnumerable<int> openInvoiceStatusIds, DateTime businessToday, DateTime businessNow,
@@ -3821,7 +3837,7 @@ WHERE q.Id = @Id";
                   FROM dbo.WN_Agreements a WITH (NOLOCK)
                   JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = a.QuotationId
                  WHERE a.BookingId IS NULL
-                   AND (a.Status = 'EmailFailed' OR (a.SignedPdfPath IS NOT NULL AND a.SignedPdfPath <> ''))
+                   AND (a.Status IN ('EmailFailed', 'EmailHeld', 'EmailDiscarded') OR (a.SignedPdfPath IS NOT NULL AND a.SignedPdfPath <> ''))
                    AND ISNULL(q.Status, '') NOT IN ('Declined', 'Rejected', 'Cancelled', 'Expired')
                    AND NOT EXISTS (SELECT 1 FROM dbo.WN_Agreements a2 WITH (NOLOCK)
                                     WHERE a2.QuotationId = a.QuotationId AND a2.Id > a.Id)
@@ -5647,7 +5663,7 @@ END";
                                WHERE qa.QuotationId = a.QuotationId
                                  AND qa.ActivityType = 'AgreementReminder'
                                  AND qa.CreatedDate >= a.SentDate) rem
-                 WHERE a.Status IN ('AgreementSent', 'EmailFailed')
+                 WHERE a.Status IN ('AgreementSent', 'EmailFailed', 'EmailHeld', 'EmailDiscarded')
                    AND a.BookingId IS NULL
                    AND (a.SignedPdfPath IS NULL OR a.SignedPdfPath = '')
                    AND a.SentDate IS NOT NULL

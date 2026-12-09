@@ -212,7 +212,14 @@ namespace WorkNest.Application.Services
                     catch (EmailHeldException held)
                     {
                         // Email Sending is off: the e-mail waits in Pending emails and goes out when it is switched on again.
-                        // Not a failure, so the agreement stays "AgreementSent" (live 17 Nov: logged as failed by mistake).
+                        // Not a failure (live 17 Nov: logged as failed by mistake): the agreement shows "Email switched off"
+                        // (EmailHeld) until that e-mail goes out, then WN_EmailOutbox_Finish sets it back to AgreementSent; if the e-mail is
+                        // discarded, WN_EmailOutbox_Discard sets it to EmailDiscarded ("Email discarded").
+                        try
+                        {
+                            await _db.MarkAgreementEmailHeldDbAsync(agreementId, held.OutboxId);
+                        }
+                        catch (Exception markEx) { _logger.LogWarning(markEx, "Agreement {AgreementId}: could not mark it EmailHeld.", agreementId); }
                         try
                         {
                             await _db.AddQuotationActivityAsync(q.Id, q.Version, "AgreementEmailHeld",
@@ -627,7 +634,15 @@ namespace WorkNest.Application.Services
         public async Task<IEnumerable<IDictionary<string, object?>>> GetMyAgreementsAsync(string email)
         {
             int customerId = await ResolveCustomerIdAsync(email);
-            return customerId > 0 ? await _db.GetCustomerAgreementsDbAsync(customerId) : Enumerable.Empty<IDictionary<string, object?>>();
+            if (customerId <= 0) return Enumerable.Empty<IDictionary<string, object?>>();
+            var rows = (await _db.GetCustomerAgreementsDbAsync(customerId)).ToList();
+            // "Email switched off" / "Email discarded" are for staff: to the customer (website / app) the agreement is simply
+            // sent and can be signed.
+            foreach (var r in rows)
+                if (r.TryGetValue("Status", out var st) && (string.Equals(st?.ToString(), "EmailHeld", StringComparison.OrdinalIgnoreCase)
+                                                            || string.Equals(st?.ToString(), "EmailDiscarded", StringComparison.OrdinalIgnoreCase)))
+                    r["Status"] = "AgreementSent";
+            return rows;
         }
 
         public async Task<bool> IsOwnAgreementAsync(string email, int agreementId)
