@@ -227,6 +227,21 @@ namespace WorkNest.Application.Helpers
             };
         }
 
+        /// <summary>
+        /// The monthly fee of a table (WN_Agreements.FeeAmount, shown as "Monthly Fee" and "PKR x / month"): rent after discount + tax of a
+        /// normal month = the first full month without an offer, else the first full month, else the first row. Deposits left out.
+        /// The same rule as Database/Agreements/AGR_09_monthly_fee_from_schedule.sql. 0 when the table has no rows.
+        /// </summary>
+        public static decimal MonthlyFeeOf(RentScheduleDto? schedule)
+        {
+            var rows = schedule?.Rows?.OrderBy(r => r.RowNo).ToList();
+            if (rows == null || rows.Count == 0) return 0m;
+            var row = rows.FirstOrDefault(r => r.MonthFraction >= 1m && (r.OfferDiscount ?? 0m) <= 0m)
+                ?? rows.FirstOrDefault(r => r.MonthFraction >= 1m)
+                ?? rows[0];
+            return Math.Max(0m, row.RentAfterDiscount + row.Tax);
+        }
+
         public static ScheduleTotalsDto TotalsOf(IEnumerable<ScheduleRowDto> rows)
         {
             var list = rows.ToList();

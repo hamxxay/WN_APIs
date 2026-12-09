@@ -1262,19 +1262,21 @@ CREATE   PROCEDURE [dbo].[WN_Agreements_Insert]
 AS
 BEGIN
     SET NOCOUNT ON;
+    DECLARE @ids TABLE (Id INT);   -- OUTPUT ... INTO: WN_Agreements has a trigger (TR_WN_Agreements_NoDayPass, AGR_08)
     INSERT INTO dbo.WN_Agreements (
         QuotationId, CustomerId, EntityType, Status, SentDate,
         RefundDays, FeeAmount, SecurityDeposit, OperatingHours,
         CustomerName, CustomerCnic, CustomerPhone, CustomerAddress,
         CompanyName, Ntn, SecpRegistrationNo, CreatedById, TemplateVersionId, CreatedOn
     )
-    OUTPUT INSERTED.Id
+    OUTPUT INSERTED.Id INTO @ids
     VALUES (
         @QuotationId, @CustomerId, @EntityType, 'AgreementSent', SYSDATETIME(),
         ISNULL(NULLIF(@RefundDays, 0), 30), @FeeAmount, @SecurityDeposit, ISNULL(@OperatingHours, '24/7'),
         @CustomerName, @CustomerCnic, @CustomerPhone, @CustomerAddress,
         @CompanyName, @Ntn, @SecpRegistrationNo, @CreatedById, @TemplateVersionId, SYSDATETIME()
     );
+    SELECT TOP (1) Id FROM @ids;
 END;
 GO
 /****** Object:  StoredProcedure [dbo].[WN_Agreements_MarkSigned]    Script Date: 04/11/2026 10:31:37 am ******/
