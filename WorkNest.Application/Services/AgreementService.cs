@@ -104,7 +104,7 @@ namespace WorkNest.Application.Services
             request.Schedule = q.Schedule;
             SetSupportCharge(request, q);
             if (q.Schedule != null)
-                request.FeeAmount = Math.Max(0m, q.Schedule.Totals.Total - q.Schedule.Totals.SecurityDeposit);   // rent after discount + tax, deposits left out
+                request.FeeAmount = RentSchedule.MonthlyFeeOf(q.Schedule);   // a normal month's rent after discount + tax (not the whole term)
             else if (request.FeeAmount <= 0)
                 throw new InvalidOperationException(RecurringFeeRequiredMessage);
 
