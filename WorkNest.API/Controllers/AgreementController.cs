@@ -12,6 +12,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using WorkNest.Application.DTOs.Agreement;
 using WorkNest.Application.Interfaces;
+using WorkNest.Application.Services;
 using WorkNest.API.Extensions;
 using WorkNest.API.Filters;
 using WorkNest.Common.Configurations;
@@ -354,7 +355,20 @@ namespace WorkNest.API.Controllers
             var email = CurrentUserEmail();
             if (string.IsNullOrWhiteSpace(email) || !await _agreement.IsOwnAgreementAsync(email, id))
                 return NotFound(new { isSuccessful = false, message = "Agreement not found." });
+            return await ESignCoreAsync(id, email, req, a => IsSupersededAsync(email, a));
+        }
 
+        /// <summary>Statuses an agreement can be signed online in (no booking yet, no signed copy waiting).</summary>
+        private static bool IsSignableStatus(string? status) =>
+            status is not null && new[] { "AgreementSent", "Sent", "EmailFailed", "EmailHeld", "EmailDiscarded" }
+                .Any(s => s.Equals(status.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>
+        /// E-signature of agreement <paramref name="id"/> by <paramref name="email"/> (signed-in customer, or the address a
+        /// sign link was e-mailed to): checks, signed PDF with certificate page, evidence, activity and booking.
+        /// </summary>
+        private async Task<IActionResult> ESignCoreAsync(int id, string email, ESignAgreementRequest? req, Func<AgreementResponseDto, Task<bool>> isSuperseded)
+        {
             // 1. Request
             if (req == null) return BadRequest(new { isSuccessful = false, message = "Please sign the agreement first." });
             if (!req.Consent)
@@ -378,9 +392,9 @@ namespace WorkNest.API.Controllers
                 var status = (agreement.Status ?? "").Trim();
                 if (status.Equals("SignedUploaded", StringComparison.OrdinalIgnoreCase))
                     return BadRequest(new { isSuccessful = false, message = "Your signed agreement is already with our team. We will confirm your booking shortly." });
-                if (!(status.Equals("AgreementSent", StringComparison.OrdinalIgnoreCase) || status.Equals("Sent", StringComparison.OrdinalIgnoreCase) || status.Equals("EmailFailed", StringComparison.OrdinalIgnoreCase) || status.Equals("EmailHeld", StringComparison.OrdinalIgnoreCase) || status.Equals("EmailDiscarded", StringComparison.OrdinalIgnoreCase)))
+                if (!IsSignableStatus(status))
                     return BadRequest(new { isSuccessful = false, message = "This agreement can no longer be signed online. Please contact us." });
-                if (await IsSupersededAsync(email, agreement))
+                if (await isSuperseded(agreement))
                     return BadRequest(new { isSuccessful = false, message = "A newer version of this agreement was sent to you. Please sign the latest one." });
 
                 // 3. Signed PDF = agreement as downloaded + certificate page
@@ -430,6 +444,89 @@ namespace WorkNest.API.Controllers
             {
                 gate.Release();
             }
+        }
+
+        // ── Sign link ("View and sign your agreement" in the e-mails): no login, valid 2 days ──────────────────────
+        // The website sends the token from the URL's #fragment in this header, so it is never in a URL or server log.
+        public const string LinkHeader = "X-Agreement-Link";
+        public const string LinkInvalidMessage = "This link has expired or is not valid. Sign in at worknestpk.com with your email address and open My Agreements, or ask WorkNest to send you a new link.";
+
+        /// <summary>The agreement a valid sign link opens, or an error result (404 for a bad or expired link).</summary>
+        private async Task<(AgreementLinkClaim? Claim, AgreementResponseDto? Agreement, IActionResult? Error)> ReadLinkAsync()
+        {
+            var links = HttpContext.RequestServices.GetService(typeof(IAgreementLinks)) as IAgreementLinks;
+            var claim = links?.Read(Request.Headers[LinkHeader].ToString());
+            if (claim == null) return (null, null, NotFound(new { isSuccessful = false, message = LinkInvalidMessage }));
+            var agreement = await _agreement.GetAgreementByIdAsync(claim.AgreementId);
+            if (agreement == null) return (null, null, NotFound(new { isSuccessful = false, message = LinkInvalidMessage }));
+            return (claim, agreement, null);
+        }
+
+        /// <summary>Sign link: the agreement's details and whether it can still be signed (and if not, why).</summary>
+        [AllowAnonymous]
+        [EnableRateLimiting("pdf")]
+        [HttpGet("link")]
+        public async Task<IActionResult> GetLinkedAgreement()
+        {
+            var (claim, a, error) = await ReadLinkAsync();
+            if (error != null) return error;
+            string? reason = null;
+            var status = (a!.Status ?? "").Trim();
+            if (a.BookingId != null || status.Equals("Signed", StringComparison.OrdinalIgnoreCase) || status.Equals("Converted", StringComparison.OrdinalIgnoreCase))
+                reason = "This agreement is already signed and your booking has been created.";
+            else if (status.Equals("SignedUploaded", StringComparison.OrdinalIgnoreCase))
+                reason = "Your signed agreement is already with our team. We will confirm your booking shortly.";
+            else if (!IsSignableStatus(status))
+                reason = "This agreement can no longer be signed online. Please contact us.";
+            else if (await _agreement.HasNewerAgreementAsync(a))
+                reason = "A newer version of this agreement was sent to you. Please use the link in the newest email.";
+            return Ok(new
+            {
+                isSuccessful = true,
+                data = new
+                {
+                    agreementId = a.Id,
+                    quotationNumber = a.QuotationNumber,
+                    customerName = a.CustomerName,
+                    companyName = a.CompanyName,
+                    email = claim!.Email,
+                    expiresAt = claim.ExpiresAt,
+                    canSign = reason == null,
+                    reason
+                }
+            });
+        }
+
+        /// <summary>Sign link: the agreement PDF (same as My Agreements → Download).</summary>
+        [AllowAnonymous]
+        [EnableRateLimiting("pdf")]
+        [HttpGet("link/pdf")]
+        public async Task<IActionResult> DownloadLinkedAgreementPdf()
+        {
+            var (_, a, error) = await ReadLinkAsync();
+            if (error != null) return error;
+            try
+            {
+                var pdfBytes = await _agreement.GetAgreementPdfAsync(a!.Id);
+                return File(pdfBytes, "application/pdf", $"WorkNest-Agreement-{a.Id}.pdf");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Sign link: could not build the PDF of agreement {AgreementId}.", a!.Id);
+                return NotFound(new { isSuccessful = false, message = "We could not load the agreement. Please try again in a few minutes." });
+            }
+        }
+
+        /// <summary>Sign link: sign electronically, exactly like My Agreements (the signer e-mail is the address the link was sent to).</summary>
+        [AllowAnonymous]
+        [EnableRateLimiting("pdf")]
+        [HttpPost("link/esign")]
+        [RequestSizeLimit(1024 * 1024)]
+        public async Task<IActionResult> ESignLinkedAgreement([FromBody] ESignAgreementRequest? req)
+        {
+            var (claim, a, error) = await ReadLinkAsync();
+            if (error != null) return error;
+            return await ESignCoreAsync(a!.Id, claim!.Email, req, _agreement.HasNewerAgreementAsync);
         }
 
         /// <summary>AGR_02: the WorkNest signature of an agreement and whether the signed-in user may sign it.</summary>

@@ -557,7 +557,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Email
             }
         }
 
-        public async Task SendAgreementEmailAsync(string toEmail, string customerName, string quotationNumber, byte[] pdfBytes)
+        public async Task SendAgreementEmailAsync(string toEmail, string customerName, string quotationNumber, byte[] pdfBytes, string? signUrl = null)
         {
             var route = await RouteAsync(EmailTypes.Agreement);
             var (fromEmail, password, host, port) = GetEmailSettings(route.Notifications);
@@ -575,8 +575,13 @@ namespace WorkNest.Infrastructure.ExternalServices.Email
             {
                 string encCustomerName = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(customerName) ? "Valued Customer" : customerName);
                 string encQuotationNumber = WebUtility.HtmlEncode(quotationNumber ?? "");
-                // Customers sign on the public website (worknestpk.com/my-agreements), same link as the reminders.
-                string portalLink = WebUtility.HtmlEncode(WorkNest.Application.DTOs.Agreement.AgreementReminderOptions.DefaultPortalUrl);
+                // The button opens the agreement straight away for 2 days (signUrl, no login needed); without one, or after
+                // that, the customer signs in at worknestpk.com/my-agreements.
+                string portalLink = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(signUrl)
+                    ? WorkNest.Application.DTOs.Agreement.AgreementReminderOptions.DefaultPortalUrl : signUrl);
+                string howToSign = string.IsNullOrWhiteSpace(signUrl)
+                    ? "You can review and sign it online: sign in at worknestpk.com with this email address and open <strong>My Agreements</strong>. You can also print it, sign it and upload the signed copy there."
+                    : "Click the button below to read and sign it online. No sign-in or password is needed; the button works for 2 days. After that, sign in at worknestpk.com with this email address and open <strong>My Agreements</strong>, where you can also upload a signed copy.";
 
                 using var mail = new MailMessage();
                 mail.From = new MailAddress(fromEmail, route.From("WorkNest Office Spaces"));
@@ -589,7 +594,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Email
                     <h2 style=""color: #2563eb; margin-top: 0;"">Coworking Space Use Agreement</h2>
                     <p>Dear <strong>{encCustomerName}</strong>,</p>
                     <p>Please find attached your Coworking Space Use Agreement for quotation <strong>{encQuotationNumber}</strong>.</p>
-                    <p>You can review and sign it online: sign in at worknestpk.com with this email address and open <strong>My Agreements</strong>. You can also print it, sign it and upload the signed copy there.</p>
+                    <p>{howToSign}</p>
                     <p style=""text-align: center; margin: 24px 0;"">
                         <a href=""{portalLink}"" style=""background: #0f766e; color: #ffffff; padding: 12px 22px; border-radius: 8px; text-decoration: none; font-weight: bold;"">View and sign your agreement</a>
                     </p>
@@ -616,7 +621,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Email
             }
         }
 
-        public async Task SendAgreementReminderEmailAsync(string toEmail, string customerName, string quotationNumber, string? spaceName, DateTime sentDate, int reminderNumber, string portalUrl, byte[]? pdfBytes = null)
+        public async Task SendAgreementReminderEmailAsync(string toEmail, string customerName, string quotationNumber, string? spaceName, DateTime sentDate, int reminderNumber, string portalUrl, byte[]? pdfBytes = null, string? signUrl = null)
         {
             var route = await RouteAsync(EmailTypes.AgreementReminder);
             var (fromEmail, password, host, port) = GetEmailSettings(route.Notifications);
@@ -636,7 +641,18 @@ namespace WorkNest.Infrastructure.ExternalServices.Email
                 string name = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(customerName) ? "Valued Customer" : customerName);
                 string qNum = WebUtility.HtmlEncode(quotationNumber);
                 string space = string.IsNullOrWhiteSpace(spaceName) ? "" : WebUtility.HtmlEncode(spaceName);
-                string link = WebUtility.HtmlEncode(portalUrl);
+                bool direct = !string.IsNullOrWhiteSpace(signUrl);
+                string link = WebUtility.HtmlEncode(direct ? signUrl : portalUrl);
+                string attachedNote = pdfBytes != null && pdfBytes.Length > 0 ? " (a copy is also attached to this email)" : "";
+                string steps = direct
+                    ? $@"<p><strong>To complete your booking</strong>, click the button below to read your agreement{attachedNote} and sign it online. No sign-in or password is needed; the button works for 2 days.</p>"
+                    : $@"<p><strong>To complete your booking:</strong></p>
+                    <ol style=""padding-left: 20px; line-height: 1.6;"">
+                        <li>Download your agreement from <strong>My Agreements</strong>{attachedNote}.</li>
+                        <li>Sign it.</li>
+                        <li>Upload the signed copy on the same My Agreements page, or simply reply to this email with the signed copy attached.</li>
+                    </ol>";
+                string buttonText = direct ? "View and sign your agreement" : "Open My Agreements";
                 string sentOn = sentDate.ToString("dd MMM yyyy");
                 string spaceLine = string.IsNullOrEmpty(space) ? "" : $@"<p style=""margin: 4px 0;""><strong>Space:</strong> {space}</p>";
                 string intro = reminderNumber > 1
@@ -659,14 +675,9 @@ namespace WorkNest.Infrastructure.ExternalServices.Email
                         {spaceLine}
                         <p style=""margin: 4px 0;""><strong>Agreement sent on:</strong> {sentOn}</p>
                     </div>
-                    <p><strong>To complete your booking:</strong></p>
-                    <ol style=""padding-left: 20px; line-height: 1.6;"">
-                        <li>Download your agreement from <strong>My Agreements</strong>{(pdfBytes != null && pdfBytes.Length > 0 ? " (a copy is also attached to this email)" : "")}.</li>
-                        <li>Sign it.</li>
-                        <li>Upload the signed copy on the same My Agreements page, or simply reply to this email with the signed copy attached.</li>
-                    </ol>
+                    {steps}
                     <p style=""text-align: center; margin: 24px 0;"">
-                        <a href=""{link}"" style=""background: #2563eb; color: #ffffff; text-decoration: none; padding: 10px 22px; border-radius: 6px; display: inline-block;"">Open My Agreements</a>
+                        <a href=""{link}"" style=""background: #2563eb; color: #ffffff; text-decoration: none; padding: 10px 22px; border-radius: 6px; display: inline-block;"">{buttonText}</a>
                     </p>
                     <p style=""font-size: 0.9em; color: #64748b;"">If the button does not work, copy this link into your browser: <a href=""{link}"">{link}</a></p>
                     <p>If you have already sent the signed agreement, please ignore this reminder. If you have any questions, just reply to this email.</p>

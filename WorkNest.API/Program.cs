@@ -328,6 +328,9 @@ try
     builder.Services.AddScoped<IRentScheduleGate, WorkNest.API.Services.RentScheduleGate>();
     builder.Services.AddScoped<IBookingScheduleService, WorkNest.Application.Services.BookingSchedules.BookingScheduleService>();
     builder.Services.AddScoped<IAgreementService, AgreementService>();
+    // "View and sign your agreement" links (2 days, no login): signed with a key derived from the JWT secret.
+    // AgreementLinks:PageUrl overrides the website page (default https://worknestpk.com/sign-agreement).
+    builder.Services.AddSingleton<IAgreementLinks>(new AgreementLinks(secretKey, builder.Configuration["AgreementLinks:PageUrl"]));
     builder.Services.AddScoped<ILeaseTemplateService, LeaseTemplateService>();
     builder.Services.AddScoped<IAccessCardService, AccessCardService>();
     builder.Services.AddScoped<IAttendantService, AttendantService>();

@@ -22,6 +22,8 @@ namespace WorkNest.Application.Interfaces
         Task<IEnumerable<IDictionary<string, object?>>> GetMyAgreementsAsync(string email);
         /// <summary>Customer portal: true when the agreement belongs to the logged-in customer.</summary>
         Task<bool> IsOwnAgreementAsync(string email, int agreementId);
+        /// <summary>A newer agreement was sent for the same quotation (only the latest one can be signed).</summary>
+        Task<bool> HasNewerAgreementAsync(AgreementResponseDto agreement);
         /// <summary>Customer uploaded the signed copy: hold it for admin verification with the date they signed.</summary>
         Task MarkCustomerSignedUploadAsync(int agreementId, DateTime signedDate);
         Task<AgreementResponseDto?> GetAgreementByIdAsync(int agreementId);

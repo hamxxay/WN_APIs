@@ -21,6 +21,7 @@ namespace WorkNest.Application.Services
         private readonly IPdfMergeService _pdfMergeService;
         private readonly IBusinessClock _clock;
         private readonly ILogger<AgreementService> _logger;
+        private readonly IAgreementLinks? _links;
 
         public AgreementService(
             IDbRepository db,
@@ -31,10 +32,12 @@ namespace WorkNest.Application.Services
             IHtmlToPdfService htmlToPdfService,
             IPdfMergeService pdfMergeService,
             IBusinessClock clock,
-            ILogger<AgreementService> logger)
+            ILogger<AgreementService> logger,
+            IAgreementLinks? links = null)
         {
             _clock = clock;
             _logger = logger;
+            _links = links;
             _db = db;
             _quotations = quotations;
             _email = email;
@@ -207,7 +210,11 @@ namespace WorkNest.Application.Services
                 {
                     try
                     {
-                        await _email.SendAgreementEmailAsync(recipientEmail, customerDisplay, qNum, mergedPdf);
+                        // "View and sign your agreement" opens it for 2 days without a login.
+                        string? signUrl = null;
+                        try { signUrl = _links?.CreateUrl(agreementId, recipientEmail); }
+                        catch (Exception linkEx) { _logger.LogWarning(linkEx, "Agreement {AgreementId}: no sign link; the e-mail points to My Agreements.", agreementId); }
+                        await _email.SendAgreementEmailAsync(recipientEmail, customerDisplay, qNum, mergedPdf, signUrl);
                     }
                     catch (EmailHeldException held)
                     {
@@ -643,6 +650,15 @@ namespace WorkNest.Application.Services
                                                             || string.Equals(st?.ToString(), "EmailDiscarded", StringComparison.OrdinalIgnoreCase)))
                     r["Status"] = "AgreementSent";
             return rows;
+        }
+
+        /// <summary>A newer agreement was sent for the same quotation (only the latest one can be signed).</summary>
+        public async Task<bool> HasNewerAgreementAsync(AgreementResponseDto agreement)
+        {
+            if (agreement.CustomerId <= 0) return false;
+            var rows = await _db.GetCustomerAgreementsDbAsync(agreement.CustomerId);
+            return rows.Any(r => r.TryGetValue("QuotationId", out var q) && q != null && Convert.ToInt32(q) == agreement.QuotationId
+                              && r.TryGetValue("Id", out var id) && id != null && Convert.ToInt32(id) > agreement.Id);
         }
 
         public async Task<bool> IsOwnAgreementAsync(string email, int agreementId)

@@ -21,9 +21,12 @@ namespace WorkNest.Application.Services
         private readonly IAgreementService _agreements;
         private readonly IBusinessClock _clock;
         private readonly ILogger<AgreementReminderProcessor> _logger;
+        private readonly IAgreementLinks? _links;
 
-        public AgreementReminderProcessor(IDbRepository db, IEmailService email, IAgreementService agreements, IBusinessClock clock, ILogger<AgreementReminderProcessor> logger)
+        public AgreementReminderProcessor(IDbRepository db, IEmailService email, IAgreementService agreements, IBusinessClock clock, ILogger<AgreementReminderProcessor> logger,
+            IAgreementLinks? links = null)
         {
+            _links = links;
             _db = db;
             _email = email;
             _agreements = agreements;
@@ -78,6 +81,17 @@ namespace WorkNest.Application.Services
             return outcomes;
         }
 
+        /// <summary>A fresh 2-day "View and sign" link for this reminder; null = the e-mail points to My Agreements.</summary>
+        private string? SignUrl(AgreementReminderOutcome outcome)
+        {
+            try { return _links?.CreateUrl(outcome.AgreementId, outcome.Email!); }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Agreement reminder: no sign link for agreement #{AgreementId}.", outcome.AgreementId);
+                return null;
+            }
+        }
+
         private async Task SendOneAsync(AgreementReminderOutcome outcome, AgreementReminderOptions options)
         {
             // One instance at a time per quotation; if another instance holds it, it is sending this one now.
@@ -121,7 +135,8 @@ namespace WorkNest.Application.Services
                 sentDate,
                 outcome.ReminderNumber,
                 portalUrl,
-                pdf);
+                pdf,
+                SignUrl(outcome));
 
             try
             {
