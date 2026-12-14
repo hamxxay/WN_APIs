@@ -127,6 +127,7 @@ namespace WorkNest.API.Controllers
             name = d.Name,
             code = d.Code,
             groupName = d.Grp,
+            area = d.Location,
             locationId = d.LocationId,
             locationName = d.LocationName,
             host = d.Host,
