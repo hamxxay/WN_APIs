@@ -64,11 +64,11 @@ namespace WorkNest.Application.Services.BookingEnds
             BookingScheduleRow? cutRow = null;
             var holder = rows.FirstOrDefault(r => r.PeriodStart.Date <= end && end < r.PeriodEnd.Date);
             if (holder != null && (holder.InvoiceId == null || (rebillInvoiceId != null && holder.InvoiceId == rebillInvoiceId)))
-                cutRow = Cut(holder, end);
+                cutRow = CutRow(holder, end);
             return new ScheduleCut(delete, cutRow);
         }
 
-        private static BookingScheduleRow Cut(BookingScheduleRow row, DateTime end)
+        public static BookingScheduleRow CutRow(BookingScheduleRow row, DateTime end)
         {
             decimal months = BillingPeriods.MonthsBetween(row.PeriodStart, end);
             decimal f = row.MonthFraction > 0m ? months / row.MonthFraction : 1m;
