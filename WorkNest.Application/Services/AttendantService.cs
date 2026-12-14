@@ -19,10 +19,14 @@ namespace WorkNest.Application.Services
         private readonly ILogger<AttendantService> _logger;
         private readonly IAttendantAddedInfoRepository _addedInfo;
         private readonly IBookingRoomsRepository? _rooms;
+        private readonly IBookingRoomEndRepository? _roomEnds;
+
+        public const string RoomEndedMessage = "This room has ended. Add the person to another room of the booking.";
 
         public AttendantService(IDbRepository db, IEmailService email, IHikEnrollmentService hikEnrollment, ILogger<AttendantService> logger,
-            IAttendantAddedInfoRepository addedInfo, IBookingRoomsRepository? rooms = null)
+            IAttendantAddedInfoRepository addedInfo, IBookingRoomsRepository? rooms = null, IBookingRoomEndRepository? roomEnds = null)
         {
+            _roomEnds = roomEnds;
             _rooms = rooms;
             _addedInfo = addedInfo;
             _logger = logger;
@@ -327,6 +331,10 @@ namespace WorkNest.Application.Services
 
         public async Task<IDictionary<string, object?>> AssignAttendantToBookingAsync(AssignBookingAttendantRequest request, bool allowOverCapacity = true)
         {
+            // End room (MRQ_51): nobody joins a room that has ended (the capacity-request approval comes through here too).
+            if (_roomEnds != null && await _roomEnds.IsSetUpAsync() && await _roomEnds.IsRoomEndedAsync(request.BookingDetailId))
+                throw new InvalidOperationException(RoomEndedMessage);
+
             var capCheck = await CheckCapacityBeforeAssignAsync(request.BookingDetailId);
             if (capCheck.WouldExceedCapacity && !capCheck.AllowsOverCapacity)
             {
