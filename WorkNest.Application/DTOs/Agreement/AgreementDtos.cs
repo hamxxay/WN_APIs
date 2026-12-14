@@ -12,6 +12,10 @@ namespace WorkNest.Application.DTOs.Agreement
         [System.Text.Json.Serialization.JsonIgnore]
         public WorkNest.Application.DTOs.Quotation.RentScheduleDto? Schedule { get; set; }
 
+        /// <summary>Server-set from a multi-room quotation (never read from the body): the page-1 schedule of premises; null for a single room.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public WorkNest.Application.Helpers.AgreementPremises? Premises { get; set; }
+
         /// <summary>Server-set from the quotation (never read from the body): seats the support service charge is billed on (0 = no note).</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public int SupportSeats { get; set; }

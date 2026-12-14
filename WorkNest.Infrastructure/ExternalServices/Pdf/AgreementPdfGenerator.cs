@@ -81,6 +81,17 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
             return $"* The recurring fee amount includes support service charges of PKR {amount:N0} ({seats} x PKR {req.PerSeatSupportRate:N0}), and Sales Tax shall be applied on this amount.";
         }
 
+        public const string PremisesNote = "Monthly rent before tax. Month-by-month amounts, yearly increases and any offer: see Annexure C \u2013 Rent Schedule.";
+
+        /// <summary>Rows of the page-1 schedule of premises: each room, the discount (when any), then the total.</summary>
+        public static IReadOnlyList<string[]> PremisesRows(WorkNest.Application.Helpers.AgreementPremises p)
+        {
+            var rows = p.Rooms.Select(r => new[] { r.Name, r.Seats.ToString(), $"PKR {r.MonthlyRent:N0}" }).ToList();
+            if (p.Discount > 0m) rows.Add(new[] { p.DiscountLabel, "", $"- PKR {p.Discount:N0}" });
+            rows.Add(new[] { "Total monthly rent", p.Seats.ToString(), $"PKR {p.Total:N0}" });
+            return rows;
+        }
+
         /// <summary>Schedule A (key commercial and occupancy terms) as printed on page 1.</summary>
         public static IReadOnlyList<ScheduleRow> BuildScheduleRows(SendAgreementRequest req, int securityDepositMonths = 0)
         {
@@ -334,6 +345,34 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                         // "* The recurring fee amount includes support service charges ..." under the table
                         if (SupportChargeNote(req) is { } supportNote)
                             col.Item().Text(supportNote).Italic().FontSize(8f).FontColor("#334155");
+
+                        // Multi-room agreements: the schedule of premises (rooms, seats, monthly rent, discount, total)
+                        if (req.Premises is { } premises)
+                        {
+                            col.Item().Text("SCHEDULE OF PREMISES").Bold().FontSize(9.5f).FontColor("#0f172a");
+                            var premRows = PremisesRows(premises);
+                            col.Item().Table(table =>
+                            {
+                                table.ColumnsDefinition(cols =>
+                                {
+                                    cols.RelativeColumn(6);
+                                    cols.RelativeColumn(2);
+                                    cols.RelativeColumn(4);
+                                });
+                                foreach (var h in new[] { "Room", "Seats", "Monthly rent" })
+                                    table.Cell().Background("#f1f5f9").Padding(5).Text(h).Bold().FontSize(8.5f).FontColor("#475569");
+                                for (int i = 0; i < premRows.Count; i++)
+                                {
+                                    bool total = i == premRows.Count - 1;
+                                    foreach (var c in premRows[i])
+                                    {
+                                        var t = table.Cell().Padding(5).Text(c).FontSize(8.5f).FontColor("#0f172a");
+                                        if (total) t.Bold();
+                                    }
+                                }
+                            });
+                            col.Item().Text(PremisesNote).Italic().FontSize(8f).FontColor("#334155");
+                        }
 
                         // Core Acknowledgement Note
                         col.Item().Background("#eff6ff").Border(1).BorderColor("#bfdbfe").Padding(8).Column(ac =>
