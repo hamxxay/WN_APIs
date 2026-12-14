@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace WorkNest.Application.DTOs.Booking
 {
     public class BookingDetailsResponseDto
@@ -72,6 +74,10 @@ namespace WorkNest.Application.DTOs.Booking
         public string? AccessSuspendedInvoiceNumber { get; set; }
         public ContractDetailsDto Contract { get; set; } = new();
         public List<object> Details { get; set; } = new();
+        /// <summary>Several-room booking only ("PerRoom" or "Total"); omitted for a single-room booking.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DiscountMode { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public decimal? DiscountPercent { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<BookingRoomDto>? Rooms { get; set; }
         // Offer snapshot (script OFFER_01_offers); all null without an offer. Amounts are for ONE full month.
         public int? OfferId { get; set; }
         public string? OfferName { get; set; }

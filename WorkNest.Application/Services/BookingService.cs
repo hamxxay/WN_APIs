@@ -103,10 +103,13 @@ namespace WorkNest.Application.Services
                 rows[i]["TotalPayable"] = totalPayable;
             }
 
+            // Several-room bookings: one query for all the rows; a single-room row gets no key.
+            var roomsOf = _rooms == null || ids.Count == 0 ? null : await _rooms.GetRoomsOfBookingsAsync(ids);
             var suspensions = await SuspensionsOfAsync(ids);
             for (int i = 0; i < rows.Count; i++)
             {
                 var row = rows[i];
+                if (roomsOf != null && roomsOf.TryGetValue(ids[i], out var roomInfo)) MultiRoomBooking.PutRooms(row, roomInfo);
                 bool closed = CustomerBills.IsClosedBooking(RowText(row, "BookingStatusCode"), RowText(row, "BookingStatusLabel"));
                 var s = !closed && suspensions.TryGetValue(ids[i], out var found) ? found : null;
                 row["AccessSuspended"] = s != null;
@@ -910,6 +913,15 @@ namespace WorkNest.Application.Services
                 await BookingEnds.ScheduledEndDates.OfAsync(_ends, new[] { result.BookingId }), result.BookingId);
             if ((await BookingEnds.ScheduledEndDates.KindsAsync(_ends, new[] { result.BookingId })).TryGetValue(result.BookingId, out var kind))
                 result.BookingKind = kind;
+
+            // Several-room booking: the rooms and the discount mode (omitted from the JSON for a single-room booking).
+            var roomInfo = _rooms == null ? null : await _rooms.GetRoomsAsync(result.BookingId);
+            if (roomInfo != null)
+            {
+                result.DiscountMode = roomInfo.DiscountMode;
+                result.DiscountPercent = roomInfo.DiscountPercent;
+                result.Rooms = roomInfo.Rooms.ToList();
+            }
 
             return ApiResponse.Ok(result);
         }
