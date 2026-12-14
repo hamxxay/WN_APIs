@@ -14,6 +14,13 @@ namespace WorkNest.Application.Interfaces
         /// then their vault / user rows; otherwise only blocks them on the booked rooms (the customer has another active booking).
         /// </summary>
         Task<WorkNest.Application.DTOs.Booking.BookingEndDoorResult> RemoveBookingPeopleAsync(int bookingId, bool deleteCompletely);
+        /// <summary>
+        /// End room: blocks every enrolled person of the room on its machine (SetAccessEnabledAsync per person); the Entrance stays open while
+        /// another room or booking still allows them. Nothing is deleted.
+        /// </summary>
+        Task<WorkNest.Application.DTOs.Booking.BookingEndDoorResult> BlockRoomPeopleAsync(int bookingDetailId);
+        /// <summary>Distinct enrolled people (Machine IDs) on the room.</summary>
+        Task<int> CountRoomPeopleAsync(int bookingDetailId);
         /// <summary>The booked room's capture machine and whether enrolment can start (online).</summary>
         Task<HikRoomMachineStatusDto> GetRoomMachineAsync(int bookingDetailId);
         /// <summary>
