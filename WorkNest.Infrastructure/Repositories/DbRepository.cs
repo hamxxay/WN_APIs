@@ -495,6 +495,52 @@ namespace WorkNest.Infrastructure.Repositories
             return (resRows, total);
         }
 
+        /// <summary>The batch ConvertQuotationToBookingAsync runs after the procedure (booking totals, deposit, invoices).</summary>
+        public const string ConvertSyncSql = @"
+                    UPDATE dbo.WN_Bookings
+                    SET MonthlyRent = @MonthlyRent,
+                        SubtotalAmount = @SubtotalAmount,
+                        BillingPeriodMonths = @BPM,
+                        AdvanceRentMonths = @BPM,
+                        SecurityDepositMonths = @SecMonths,
+                        SecurityDepositRequired = @SecurityDeposit,
+                        DiscountType = @DiscountType,
+                        DiscountPercentage = @DiscountPct,
+                        DiscountValue = @DiscountVal,
+                        DiscountAmount = @DiscountVal,
+                        WHTRate = @WhtRate
+                    WHERE Id = @BookingId;
+
+                    -- WHT invoice flag travels with the quotation (rate already copied above as WHTRate).
+                    IF COL_LENGTH('dbo.WN_Bookings', 'SendWhtInvoice') IS NOT NULL AND COL_LENGTH('dbo.WN_Quotations', 'SendWhtInvoice') IS NOT NULL
+                        EXEC sp_executesql
+                            N'UPDATE b SET SendWhtInvoice = ISNULL(q.SendWhtInvoice, 0)
+                                FROM dbo.WN_Bookings b JOIN dbo.WN_Quotations q ON q.Id = @QID
+                               WHERE b.Id = @BID',
+                            N'@QID INT, @BID INT', @QID = @QuotationId, @BID = @BookingId;
+
+                    UPDATE dbo.WN_BookingDetails
+                    SET SecurityDeposit = @SecurityDeposit
+                    WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId);
+
+                    UPDATE dbo.WN_Invoices
+                    SET AdvanceRentMonths = @BPM,
+                        BillingPeriodMonths = @BPM,
+                        SecurityDepositMonths = @SecMonths,
+                        SecurityDepositAmount = @SecurityDeposit
+                    WHERE BookingId = @BookingId;";
+
+        private const string ConvertDetailDepositWhere = "WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId);";
+
+        /// <summary>
+        /// <see cref="ConvertSyncSql"/>; for a multi-room booking the deposit goes on the first detail row only (the other rooms' rows keep 0).
+        /// A single-room booking gets today's text unchanged.
+        /// </summary>
+        public static string ConvertSyncSqlFor(bool multiRoom) => multiRoom
+            ? ConvertSyncSql.Replace(ConvertDetailDepositWhere,
+                "WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId) AND Id = (SELECT MIN(d.Id) FROM dbo.WN_BookingDetails d WHERE d.BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId));")
+            : ConvertSyncSql;
+
         public async Task<IDictionary<string, object?>> ConvertQuotationToBookingAsync(
             int quotationId,
             int? createdById)
@@ -566,39 +612,8 @@ namespace WorkNest.Infrastructure.Repositories
                 else if (offerExpired) resolvedSecDeposit = SecurityDepositRules.Amount(secMonths, resolvedMonthlyRent, depositDiscount);   // no offer: months x rent less the manual discount
                 if (resolvedSecDeposit <= 0m) secMonths = 0;
 
-                string syncSql = @"
-                    UPDATE dbo.WN_Bookings
-                    SET MonthlyRent = @MonthlyRent,
-                        SubtotalAmount = @SubtotalAmount,
-                        BillingPeriodMonths = @BPM,
-                        AdvanceRentMonths = @BPM,
-                        SecurityDepositMonths = @SecMonths,
-                        SecurityDepositRequired = @SecurityDeposit,
-                        DiscountType = @DiscountType,
-                        DiscountPercentage = @DiscountPct,
-                        DiscountValue = @DiscountVal,
-                        DiscountAmount = @DiscountVal,
-                        WHTRate = @WhtRate
-                    WHERE Id = @BookingId;
-
-                    -- WHT invoice flag travels with the quotation (rate already copied above as WHTRate).
-                    IF COL_LENGTH('dbo.WN_Bookings', 'SendWhtInvoice') IS NOT NULL AND COL_LENGTH('dbo.WN_Quotations', 'SendWhtInvoice') IS NOT NULL
-                        EXEC sp_executesql
-                            N'UPDATE b SET SendWhtInvoice = ISNULL(q.SendWhtInvoice, 0)
-                                FROM dbo.WN_Bookings b JOIN dbo.WN_Quotations q ON q.Id = @QID
-                               WHERE b.Id = @BID',
-                            N'@QID INT, @BID INT', @QID = @QuotationId, @BID = @BookingId;
-
-                    UPDATE dbo.WN_BookingDetails
-                    SET SecurityDeposit = @SecurityDeposit
-                    WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId);
-
-                    UPDATE dbo.WN_Invoices
-                    SET AdvanceRentMonths = @BPM,
-                        BillingPeriodMonths = @BPM,
-                        SecurityDepositMonths = @SecMonths,
-                        SecurityDepositAmount = @SecurityDeposit
-                    WHERE BookingId = @BookingId;";
+                bool multiRoom = await BookingRoomsRepository.IsMultiRoomQuotationAsync(c, quotationId);
+                string syncSql = ConvertSyncSqlFor(multiRoom);
 
                 syncSql = syncSql.Replace("WHTRate = @WhtRate", (await WhtIdColumnAsync(c, "dbo.WN_Bookings", "WHTRate")) + " = @WhtRate");
                 await using var syncCmd = new SqlCommand(syncSql, c);
@@ -621,7 +636,11 @@ namespace WorkNest.Infrastructure.Repositories
                 {
                     // The booking keeps no offer; the deposit records the procedure made from the quotation's (offer-reduced) deposit follow the full one.
                     await OfferSnapshotStore.ClearAsync(c, OfferEntity.Booking, bookingId);
-                    if (tableOffer) await RentScheduleBookingRepository.RemoveOfferFromBookingRowsAsync(c, bookingId, resolvedSecDeposit);
+                    if (tableOffer)
+                    {
+                        await RentScheduleBookingRepository.RemoveOfferFromBookingRowsAsync(c, bookingId, resolvedSecDeposit);
+                        if (multiRoom) await BookingRoomsRepository.RemoveOfferFromRoomRowsAsync(c, bookingId, resolvedSecDeposit);   // each room's rows too
+                    }
                     await using var depCmd = new SqlCommand(@"
                         UPDATE dbo.WN_SecurityDeposits SET Amount = @SD WHERE BookingId = @BID AND RefId IS NULL AND @SD > 0;
                         UPDATE dbo.WN_BookingLines SET UnitPrice = CASE WHEN @SDM > 0 THEN @SD / @SDM ELSE @SD END, Quantity = CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END
