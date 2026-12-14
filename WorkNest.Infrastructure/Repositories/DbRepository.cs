@@ -35,7 +35,7 @@ namespace WorkNest.Infrastructure.Repositories
 
         private static object? N(object? v) => v is DBNull ? null : v;
 
-        private static IDictionary<string, object?> ToDict(SqlDataReader r)
+        private static IDictionary<string, object?> ToDict(System.Data.Common.DbDataReader r)
         {
             var d = new Dictionary<string, object?>(r.FieldCount, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < r.FieldCount; i++)
@@ -495,6 +495,72 @@ namespace WorkNest.Infrastructure.Repositories
             return (resRows, total);
         }
 
+        /// <summary>The batch ConvertQuotationToBookingAsync runs after the procedure (booking totals, deposit, invoices).</summary>
+        public const string ConvertSyncSql = @"
+                    UPDATE dbo.WN_Bookings
+                    SET MonthlyRent = @MonthlyRent,
+                        SubtotalAmount = @SubtotalAmount,
+                        BillingPeriodMonths = @BPM,
+                        AdvanceRentMonths = @BPM,
+                        SecurityDepositMonths = @SecMonths,
+                        SecurityDepositRequired = @SecurityDeposit,
+                        DiscountType = @DiscountType,
+                        DiscountPercentage = @DiscountPct,
+                        DiscountValue = @DiscountVal,
+                        DiscountAmount = @DiscountVal,
+                        WHTRate = @WhtRate
+                    WHERE Id = @BookingId;
+
+                    -- WHT invoice flag travels with the quotation (rate already copied above as WHTRate).
+                    IF COL_LENGTH('dbo.WN_Bookings', 'SendWhtInvoice') IS NOT NULL AND COL_LENGTH('dbo.WN_Quotations', 'SendWhtInvoice') IS NOT NULL
+                        EXEC sp_executesql
+                            N'UPDATE b SET SendWhtInvoice = ISNULL(q.SendWhtInvoice, 0)
+                                FROM dbo.WN_Bookings b JOIN dbo.WN_Quotations q ON q.Id = @QID
+                               WHERE b.Id = @BID',
+                            N'@QID INT, @BID INT', @QID = @QuotationId, @BID = @BookingId;
+
+                    UPDATE dbo.WN_BookingDetails
+                    SET SecurityDeposit = @SecurityDeposit
+                    WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId);
+
+                    UPDATE dbo.WN_Invoices
+                    SET AdvanceRentMonths = @BPM,
+                        BillingPeriodMonths = @BPM,
+                        SecurityDepositMonths = @SecMonths,
+                        SecurityDepositAmount = @SecurityDeposit
+                    WHERE BookingId = @BookingId;";
+
+        private const string ConvertDetailDepositWhere = "WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId);";
+
+        /// <summary>
+        /// <see cref="ConvertSyncSql"/>; for a multi-room booking the deposit goes on the first detail row only (the other rooms' rows keep 0).
+        /// A single-room booking gets today's text unchanged.
+        /// </summary>
+        public static string ConvertSyncSqlFor(bool multiRoom) => multiRoom
+            ? ConvertSyncSql.Replace(ConvertDetailDepositWhere,
+                "WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId) AND Id = (SELECT MIN(d.Id) FROM dbo.WN_BookingDetails d WHERE d.BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId));")
+            : ConvertSyncSql;
+
+        /// <summary>
+        /// The first row of the convert procedure's first result set; but MRQ_05 can answer a later error row (BookingId NULL, ErrorMessage set,
+        /// the transaction rolled back) AFTER the success row WN_Bookings_Insert returned. Every later result set is read, and such an error row
+        /// replaces the success row, so a rolled-back conversion never reports its booking id.
+        /// </summary>
+        public static async Task<Dictionary<string, object?>> ReadConvertResultAsync(System.Data.Common.DbDataReader r)
+        {
+            var result = new Dictionary<string, object?>();
+            if (await r.ReadAsync())
+                result = new Dictionary<string, object?>(ToDict(r), StringComparer.OrdinalIgnoreCase);
+            while (await r.NextResultAsync())
+            {
+                if (!await r.ReadAsync()) continue;
+                var later = new Dictionary<string, object?>(ToDict(r), StringComparer.OrdinalIgnoreCase);
+                if (later.TryGetValue("ErrorMessage", out var err) && err != null && !string.IsNullOrWhiteSpace(err.ToString()))
+                    return later;
+            }
+            return result;
+        }
+
         public async Task<IDictionary<string, object?>> ConvertQuotationToBookingAsync(
             int quotationId,
             int? createdById)
@@ -508,9 +574,7 @@ namespace WorkNest.Infrastructure.Repositories
             cmd.Parameters.AddWithValue("@CreatedById", (object?)createdById ?? DBNull.Value);
 
             await using var r = await cmd.ExecuteReaderAsync();
-            var result = new Dictionary<string, object?>();
-            if (await r.ReadAsync())
-                result = new Dictionary<string, object?>(ToDict(r), StringComparer.OrdinalIgnoreCase);
+            var result = await ReadConvertResultAsync(r);
             await r.CloseAsync();
 
             if (result.TryGetValue("BookingId", out var bIdObj) && bIdObj != null && Convert.ToInt32(bIdObj) > 0 && quotation != null)
@@ -566,39 +630,8 @@ namespace WorkNest.Infrastructure.Repositories
                 else if (offerExpired) resolvedSecDeposit = SecurityDepositRules.Amount(secMonths, resolvedMonthlyRent, depositDiscount);   // no offer: months x rent less the manual discount
                 if (resolvedSecDeposit <= 0m) secMonths = 0;
 
-                string syncSql = @"
-                    UPDATE dbo.WN_Bookings
-                    SET MonthlyRent = @MonthlyRent,
-                        SubtotalAmount = @SubtotalAmount,
-                        BillingPeriodMonths = @BPM,
-                        AdvanceRentMonths = @BPM,
-                        SecurityDepositMonths = @SecMonths,
-                        SecurityDepositRequired = @SecurityDeposit,
-                        DiscountType = @DiscountType,
-                        DiscountPercentage = @DiscountPct,
-                        DiscountValue = @DiscountVal,
-                        DiscountAmount = @DiscountVal,
-                        WHTRate = @WhtRate
-                    WHERE Id = @BookingId;
-
-                    -- WHT invoice flag travels with the quotation (rate already copied above as WHTRate).
-                    IF COL_LENGTH('dbo.WN_Bookings', 'SendWhtInvoice') IS NOT NULL AND COL_LENGTH('dbo.WN_Quotations', 'SendWhtInvoice') IS NOT NULL
-                        EXEC sp_executesql
-                            N'UPDATE b SET SendWhtInvoice = ISNULL(q.SendWhtInvoice, 0)
-                                FROM dbo.WN_Bookings b JOIN dbo.WN_Quotations q ON q.Id = @QID
-                               WHERE b.Id = @BID',
-                            N'@QID INT, @BID INT', @QID = @QuotationId, @BID = @BookingId;
-
-                    UPDATE dbo.WN_BookingDetails
-                    SET SecurityDeposit = @SecurityDeposit
-                    WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId);
-
-                    UPDATE dbo.WN_Invoices
-                    SET AdvanceRentMonths = @BPM,
-                        BillingPeriodMonths = @BPM,
-                        SecurityDepositMonths = @SecMonths,
-                        SecurityDepositAmount = @SecurityDeposit
-                    WHERE BookingId = @BookingId;";
+                bool multiRoom = await BookingRoomsRepository.IsMultiRoomQuotationAsync(c, quotationId);
+                string syncSql = ConvertSyncSqlFor(multiRoom);
 
                 syncSql = syncSql.Replace("WHTRate = @WhtRate", (await WhtIdColumnAsync(c, "dbo.WN_Bookings", "WHTRate")) + " = @WhtRate");
                 await using var syncCmd = new SqlCommand(syncSql, c);
@@ -621,7 +654,11 @@ namespace WorkNest.Infrastructure.Repositories
                 {
                     // The booking keeps no offer; the deposit records the procedure made from the quotation's (offer-reduced) deposit follow the full one.
                     await OfferSnapshotStore.ClearAsync(c, OfferEntity.Booking, bookingId);
-                    if (tableOffer) await RentScheduleBookingRepository.RemoveOfferFromBookingRowsAsync(c, bookingId, resolvedSecDeposit);
+                    if (tableOffer)
+                    {
+                        await RentScheduleBookingRepository.RemoveOfferFromBookingRowsAsync(c, bookingId, resolvedSecDeposit);
+                        if (multiRoom) await BookingRoomsRepository.RemoveOfferFromRoomRowsAsync(c, bookingId, resolvedSecDeposit);   // each room's rows too
+                    }
                     await using var depCmd = new SqlCommand(@"
                         UPDATE dbo.WN_SecurityDeposits SET Amount = @SD WHERE BookingId = @BID AND RefId IS NULL AND @SD > 0;
                         UPDATE dbo.WN_BookingLines SET UnitPrice = CASE WHEN @SDM > 0 THEN @SD / @SDM ELSE @SD END, Quantity = CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END
@@ -5067,7 +5104,7 @@ END";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetCustomerActiveSpacesDbAsync(int customerId)
         {
             await using var c = await Open();
-            const string sql = @"
+            const string sqlTemplate = @"
                 SELECT 
                     bd.Id AS BookingDetailId,
                     bd.BookingGuid,
@@ -5081,10 +5118,10 @@ END";
                 FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
                 JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
                 CROSS JOIN (SELECT Code, Email FROM dbo.WN_Customers WITH (NOLOCK) WHERE Id = @CustomerId) cust
-                -- The booking's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity.
+                -- The detail's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity. A room of a multi-room booking uses its own detail's space.
                 OUTER APPLY (SELECT TOP 1 sp.Capacity, sp.Price FROM dbo.WN_Spaces sp WITH (NOLOCK)
-                              WHERE sp.Id = b.SpaceId OR (b.SpaceId IS NULL AND sp.Code = bd.SpaceCode)
-                              ORDER BY CASE WHEN sp.Id = b.SpaceId THEN 0 ELSE 1 END, sp.Id) s
+                              WHERE sp.Id = {room} OR ({room} IS NULL AND sp.Code = bd.SpaceCode)
+                              ORDER BY CASE WHEN sp.Id = {room} THEN 0 ELSE 1 END, sp.Id) s
                 WHERE (bd.CustomerCode = cust.Code OR (cust.Email IS NOT NULL AND bd.CustomerEmail = cust.Email))
                   AND bd.IsDeleted = 0
                   -- current bookings only (same rule as the door-access overview / suspensions):
@@ -5092,6 +5129,8 @@ END";
                   AND b.BookingStatusId NOT IN (3, 4, 6, 86) -- rejected / old cancelled / no show / cancelled
                   AND bd.EndDateTime >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE) -- not ended
                 ORDER BY bd.Id DESC;";
+            var room = await BookingRoomsRepository.HasRoomColumnsAsync(c) ? "COALESCE(bd.SpaceId, b.SpaceId)" : "b.SpaceId";
+            var sql = sqlTemplate.Replace("{room}", room);
             await using var cmd = new SqlCommand(sql, c);
             cmd.Parameters.AddWithValue("@CustomerId", customerId);
             await using var r = await cmd.ExecuteReaderAsync();
@@ -5101,7 +5140,7 @@ END";
         public async Task<IDictionary<string, object?>?> GetBookingDetailSummaryDbAsync(int bookingDetailId)
         {
             await using var c = await Open();
-            const string sql = @"
+            const string sqlTemplate = @"
                 SELECT 
                     bd.Id AS BookingDetailId,
                     bd.BookingGuid,
@@ -5115,11 +5154,13 @@ END";
                     (SELECT COUNT(1) FROM dbo.WN_BookingAttendants ba WHERE ba.BookingDetailId = bd.Id AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))) AS CurrentActiveAttendants
                 FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
                 LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
-                -- The booking's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity.
+                -- The detail's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity. A room of a multi-room booking uses its own detail's space.
                 OUTER APPLY (SELECT TOP 1 sp.Capacity, sp.Price FROM dbo.WN_Spaces sp WITH (NOLOCK)
-                              WHERE sp.Id = b.SpaceId OR (b.SpaceId IS NULL AND sp.Code = bd.SpaceCode)
-                              ORDER BY CASE WHEN sp.Id = b.SpaceId THEN 0 ELSE 1 END, sp.Id) s
+                              WHERE sp.Id = {room} OR ({room} IS NULL AND sp.Code = bd.SpaceCode)
+                              ORDER BY CASE WHEN sp.Id = {room} THEN 0 ELSE 1 END, sp.Id) s
                 WHERE bd.Id = @BookingDetailId;";
+            var room = await BookingRoomsRepository.HasRoomColumnsAsync(c) ? "COALESCE(bd.SpaceId, b.SpaceId)" : "b.SpaceId";
+            var sql = sqlTemplate.Replace("{room}", room);
             await using var cmd = new SqlCommand(sql, c);
             cmd.Parameters.AddWithValue("@BookingDetailId", bookingDetailId);
             await using var r = await cmd.ExecuteReaderAsync();
@@ -6661,6 +6702,7 @@ END";
                     bd.EndDateTime,
                     bd.SpaceCode,
                     bd.SpaceName,
+                    bd.BookingGuid,
                     ISNULL(acc.IsEnabled, 1) AS IsEnabled,
                     hpm.MachineID AS EmployeeNo,
                     CASE WHEN EXISTS (
@@ -6697,6 +6739,7 @@ END";
                     EndDateTime = row["EndDateTime"] is DateTime e ? e : null,
                     SpaceCode = Convert.ToString(row["SpaceCode"]),
                     SpaceName = Convert.ToString(row["SpaceName"]),
+                    BookingGuid = row["BookingGuid"] is Guid g ? g : null,
                     IsEnabled = row["IsEnabled"] == null || Convert.ToBoolean(row["IsEnabled"]),
                     EmployeeNo = Convert.ToString(row["EmployeeNo"]),
                     IsSuspended = row["IsSuspended"] != null && Convert.ToInt32(row["IsSuspended"]) == 1

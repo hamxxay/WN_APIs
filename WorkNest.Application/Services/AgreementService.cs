@@ -693,6 +693,8 @@ namespace WorkNest.Application.Services
         // used to create two bookings (each with its own deposit and invoices).
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, System.Threading.SemaphoreSlim> ConvertLocks = new();
 
+        public Task EnsureQuotationBookableAsync(int quotationId) => _quotations.EnsureMultiRoomBookableAsync(quotationId);
+
         public async Task<AgreementResponseDto> MarkAgreementSignedAsync(int agreementId, int? userId, string? note, DateTime? signedDate = null)
         {
             var row = await _db.GetAgreementByIdDbAsync(agreementId);
@@ -717,7 +719,7 @@ namespace WorkNest.Application.Services
             var current = await GetAgreementByIdAsync(agreementId)
                           ?? throw new InvalidOperationException("Agreement record not found.");
             if (current.BookingId is > 0) return current; // already converted (e.g. the first of two clicks)
-            await _quotations.EnsureNotMultiRoomAsync(quotationId);   // R14: nothing is marked signed for a multi-room quotation until stage 3
+            await _quotations.EnsureMultiRoomBookableAsync(quotationId);   // a multi-room quotation: nothing is marked signed until MRQ_03 to MRQ_14 have run
             await EnsureProviderSignedAsync(agreementId);   // AGR_02: WorkNest signs before the booking exists
             var quotation = await _db.GetQuotationByIdAsync(quotationId);
             if (quotation != null && quotation.TryGetValue("Status", out var qs) && string.Equals(qs?.ToString(), "Converted", StringComparison.OrdinalIgnoreCase))
@@ -804,9 +806,9 @@ namespace WorkNest.Application.Services
             int agreementId = evidence.AgreementId;
             DateTime signedDate = evidence.SignedAt.Date;
 
-            // R14: a multi-room quotation is not signed until stage 3 (refused before anything about the agreement changes).
+            // A multi-room quotation is not signed until MRQ_03 to MRQ_14 have run (refused before anything about the agreement changes).
             var target = await GetAgreementByIdAsync(agreementId) ?? throw new InvalidOperationException("Agreement record not found.");
-            await _quotations.EnsureNotMultiRoomAsync(target.QuotationId);
+            await _quotations.EnsureMultiRoomBookableAsync(target.QuotationId);
 
             // 1. Same state as a portal upload until the booking exists
             await _db.SetAgreementStatusDbAsync(agreementId, "SignedUploaded", signedDate);

@@ -16,5 +16,10 @@ namespace WorkNest.Application.Interfaces
         Task<WorkNest.Application.DTOs.Booking.BookingEndDoorResult> RemoveBookingPeopleAsync(int bookingId, bool deleteCompletely);
         /// <summary>The booked room's capture machine and whether enrolment can start (online).</summary>
         Task<HikRoomMachineStatusDto> GetRoomMachineAsync(int bookingDetailId);
+        /// <summary>
+        /// Multi-room booking: puts an already enrolled person on the room machines of this room (entrances untouched) and copies their
+        /// credentials there. <c>Skipped</c> when they are not enrolled yet.
+        /// </summary>
+        Task<HikRoomAccessResultDto> ExtendToRoomAsync(int bookingDetailId, int personId);
     }
 }
