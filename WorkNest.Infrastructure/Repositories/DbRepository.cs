@@ -5104,7 +5104,7 @@ END";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetCustomerActiveSpacesDbAsync(int customerId)
         {
             await using var c = await Open();
-            const string sql = @"
+            const string sqlTemplate = @"
                 SELECT 
                     bd.Id AS BookingDetailId,
                     bd.BookingGuid,
@@ -5118,10 +5118,10 @@ END";
                 FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
                 JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
                 CROSS JOIN (SELECT Code, Email FROM dbo.WN_Customers WITH (NOLOCK) WHERE Id = @CustomerId) cust
-                -- The booking's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity.
+                -- The detail's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity. A room of a multi-room booking uses its own detail's space.
                 OUTER APPLY (SELECT TOP 1 sp.Capacity, sp.Price FROM dbo.WN_Spaces sp WITH (NOLOCK)
-                              WHERE sp.Id = b.SpaceId OR (b.SpaceId IS NULL AND sp.Code = bd.SpaceCode)
-                              ORDER BY CASE WHEN sp.Id = b.SpaceId THEN 0 ELSE 1 END, sp.Id) s
+                              WHERE sp.Id = {room} OR ({room} IS NULL AND sp.Code = bd.SpaceCode)
+                              ORDER BY CASE WHEN sp.Id = {room} THEN 0 ELSE 1 END, sp.Id) s
                 WHERE (bd.CustomerCode = cust.Code OR (cust.Email IS NOT NULL AND bd.CustomerEmail = cust.Email))
                   AND bd.IsDeleted = 0
                   -- current bookings only (same rule as the door-access overview / suspensions):
@@ -5129,6 +5129,8 @@ END";
                   AND b.BookingStatusId NOT IN (3, 4, 6, 86) -- rejected / old cancelled / no show / cancelled
                   AND bd.EndDateTime >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE) -- not ended
                 ORDER BY bd.Id DESC;";
+            var room = await BookingRoomsRepository.HasRoomColumnsAsync(c) ? "COALESCE(bd.SpaceId, b.SpaceId)" : "b.SpaceId";
+            var sql = sqlTemplate.Replace("{room}", room);
             await using var cmd = new SqlCommand(sql, c);
             cmd.Parameters.AddWithValue("@CustomerId", customerId);
             await using var r = await cmd.ExecuteReaderAsync();
@@ -5138,7 +5140,7 @@ END";
         public async Task<IDictionary<string, object?>?> GetBookingDetailSummaryDbAsync(int bookingDetailId)
         {
             await using var c = await Open();
-            const string sql = @"
+            const string sqlTemplate = @"
                 SELECT 
                     bd.Id AS BookingDetailId,
                     bd.BookingGuid,
@@ -5152,11 +5154,13 @@ END";
                     (SELECT COUNT(1) FROM dbo.WN_BookingAttendants ba WHERE ba.BookingDetailId = bd.Id AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))) AS CurrentActiveAttendants
                 FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
                 LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
-                -- The booking's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity.
+                -- The detail's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity. A room of a multi-room booking uses its own detail's space.
                 OUTER APPLY (SELECT TOP 1 sp.Capacity, sp.Price FROM dbo.WN_Spaces sp WITH (NOLOCK)
-                              WHERE sp.Id = b.SpaceId OR (b.SpaceId IS NULL AND sp.Code = bd.SpaceCode)
-                              ORDER BY CASE WHEN sp.Id = b.SpaceId THEN 0 ELSE 1 END, sp.Id) s
+                              WHERE sp.Id = {room} OR ({room} IS NULL AND sp.Code = bd.SpaceCode)
+                              ORDER BY CASE WHEN sp.Id = {room} THEN 0 ELSE 1 END, sp.Id) s
                 WHERE bd.Id = @BookingDetailId;";
+            var room = await BookingRoomsRepository.HasRoomColumnsAsync(c) ? "COALESCE(bd.SpaceId, b.SpaceId)" : "b.SpaceId";
+            var sql = sqlTemplate.Replace("{room}", room);
             await using var cmd = new SqlCommand(sql, c);
             cmd.Parameters.AddWithValue("@BookingDetailId", bookingDetailId);
             await using var r = await cmd.ExecuteReaderAsync();
@@ -6698,6 +6702,7 @@ END";
                     bd.EndDateTime,
                     bd.SpaceCode,
                     bd.SpaceName,
+                    bd.BookingGuid,
                     ISNULL(acc.IsEnabled, 1) AS IsEnabled,
                     hpm.MachineID AS EmployeeNo,
                     CASE WHEN EXISTS (
@@ -6734,6 +6739,7 @@ END";
                     EndDateTime = row["EndDateTime"] is DateTime e ? e : null,
                     SpaceCode = Convert.ToString(row["SpaceCode"]),
                     SpaceName = Convert.ToString(row["SpaceName"]),
+                    BookingGuid = row["BookingGuid"] is Guid g ? g : null,
                     IsEnabled = row["IsEnabled"] == null || Convert.ToBoolean(row["IsEnabled"]),
                     EmployeeNo = Convert.ToString(row["EmployeeNo"]),
                     IsSuspended = row["IsSuspended"] != null && Convert.ToInt32(row["IsSuspended"]) == 1

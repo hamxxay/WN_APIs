@@ -18,10 +18,12 @@ namespace WorkNest.Application.Services
 
         private readonly ILogger<AttendantService> _logger;
         private readonly IAttendantAddedInfoRepository _addedInfo;
+        private readonly IBookingRoomsRepository? _rooms;
 
         public AttendantService(IDbRepository db, IEmailService email, IHikEnrollmentService hikEnrollment, ILogger<AttendantService> logger,
-            IAttendantAddedInfoRepository addedInfo)
+            IAttendantAddedInfoRepository addedInfo, IBookingRoomsRepository? rooms = null)
         {
+            _rooms = rooms;
             _addedInfo = addedInfo;
             _logger = logger;
             _db = db;
@@ -410,7 +412,19 @@ namespace WorkNest.Application.Services
                 }
             }
 
-            return result ?? new Dictionary<string, object?>();
+            result ??= new Dictionary<string, object?>();
+
+            // A room of a multi-room booking: an already enrolled person also needs this room's door machines.
+            if (_rooms != null && await _rooms.IsMultiRoomDetailAsync(request.BookingDetailId))
+            {
+                try { result["RoomAccess"] = await _hikEnrollment.ExtendToRoomAsync(request.BookingDetailId, request.PersonId); }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Door access for the new room failed for booking detail {BookingDetailId}, person {PersonId}", request.BookingDetailId, request.PersonId);
+                    result["RoomAccess"] = new HikRoomAccessResultDto { Warning = "The attendant was added, but their door access for this room could not be set up. Enrol them again on this room." };
+                }
+            }
+            return result;
         }
 
         public async Task SoftRemoveAttendantFromBookingAsync(int bookingDetailId, int personId)
