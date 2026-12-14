@@ -3407,29 +3407,19 @@ WHERE q.Id = @Id";
         private const string DashboardClosedBookingStatuses =
             "SELECT bs_.Id FROM dbo.WN_BookingStatuses bs_ WITH (NOLOCK) WHERE bs_.Code IN (N'Rejected', N'NoShow', N'Cancelled')";
 
-        /// <summary>
-        /// Admin dashboard overview (read-only): [0] headline numbers, [1] last 6 months,
-        /// [2] overdue invoices, [3] leases ending soon, [4] bookings waiting for confirmation,
-        /// [5] receivables aging, [6] occupancy by space type, [7] top customers, [8] lease expiries next 6 months.
-        /// Live bookings = WN_BookingStatuses Pending / Confirmed; leases ending soon (card and list) = Confirmed, as the
-        /// chart drill-down (WN_Dash_OverviewBookings, BK_12). The previous period never reaches into the current one.
-        /// A custom range (<paramref name="customFrom"/> .. <paramref name="customTo"/>, both days included) replaces the
-        /// period: invoiced / paid / top customers count invoices issued in it, the comparison is the same number of days
-        /// just before it (occupancy and active bookings: that many days ago), the trend shows every month it touches
-        /// (inside the range) and lease expiries look 3 months ahead, as for a month. Without it nothing changes.
-        /// </summary>
-        /// <summary>dbo.WN_BookingRoomLines (MRQ_61) is on the server: a yes is kept, a no is re-checked every minute (per instance).</summary>
-        private bool _roomLines;
-        private long _roomLinesCheckedTicks;
+        /// <summary>dbo.WN_BookingRoomLines (MRQ_61) is on the server: a yes is kept, a no is re-checked every minute (process-wide).</summary>
+        private static volatile bool _roomLines;
+        private static long _roomLinesCheckedTicks;
 
-        private async Task<bool> HasRoomLinesAsync(SqlConnection c)
+        private static async Task<bool> HasRoomLinesAsync(SqlConnection c)
         {
             if (_roomLines) return true;
-            if (_roomLinesCheckedTicks != 0 && DateTime.UtcNow.Ticks - _roomLinesCheckedTicks < TimeSpan.TicksPerMinute) return false;
+            long last = Interlocked.Read(ref _roomLinesCheckedTicks);
+            if (last != 0 && DateTime.UtcNow.Ticks - last < TimeSpan.TicksPerMinute) return false;
             await using var cmd = new SqlCommand("SELECT CASE WHEN OBJECT_ID(N'dbo.WN_BookingRoomLines', N'IF') IS NOT NULL THEN 1 ELSE 0 END", c);
-            _roomLines = Convert.ToInt32(await cmd.ExecuteScalarAsync()) == 1;
-            _roomLinesCheckedTicks = DateTime.UtcNow.Ticks;
-            return _roomLines;
+            bool ok = Convert.ToInt32(await cmd.ExecuteScalarAsync()) == 1;
+            if (ok) _roomLines = true; else Interlocked.Exchange(ref _roomLinesCheckedTicks, DateTime.UtcNow.Ticks);
+            return ok;
         }
 
         /// <summary>WN_Invoices has its own LocationId (custom invoices); read once, it does not go away.</summary>
@@ -3444,6 +3434,17 @@ WHERE q.Id = @Id";
             return has;
         }
 
+        /// <summary>
+        /// Admin dashboard overview (read-only): [0] headline numbers, [1] last 6 months,
+        /// [2] overdue invoices, [3] leases ending soon, [4] bookings waiting for confirmation,
+        /// [5] receivables aging, [6] occupancy by space type, [7] top customers, [8] lease expiries next 6 months.
+        /// Live bookings = WN_BookingStatuses Pending / Confirmed; leases ending soon (card and list) = Confirmed, as the
+        /// chart drill-down (WN_Dash_OverviewBookings, BK_12). The previous period never reaches into the current one.
+        /// A custom range (<paramref name="customFrom"/> .. <paramref name="customTo"/>, both days included) replaces the
+        /// period: invoiced / paid / top customers count invoices issued in it, the comparison is the same number of days
+        /// just before it (occupancy and active bookings: that many days ago), the trend shows every month it touches
+        /// (inside the range) and lease expiries look 3 months ahead, as for a month. Without it nothing changes.
+        /// </summary>
         public async Task<List<List<IDictionary<string, object?>>>> GetDashboardOverviewDbAsync(IReadOnlyCollection<int>? locationIds, int endingSoonDays,
             IEnumerable<int> openInvoiceStatusIds, IEnumerable<int> paidStatusIds, IEnumerable<int> voidStatusIds, string period = "month", DateTime? businessNow = null,
             DateTime? customFrom = null, DateTime? customTo = null)

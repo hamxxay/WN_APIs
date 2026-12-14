@@ -27,7 +27,7 @@ namespace WorkNest.API.Controllers
         private readonly IBookingService _bookings;
         private readonly IDbRepository _db;
         private readonly IPdfService _pdf;
-        private readonly IBookingRoomsRepository? _rooms;   // several-room bookings: extend is refused (WN_Bookings_Extend is not known to check the other rooms)
+        private readonly IBookingRoomsRepository? _rooms;   // several-room bookings: extend is refused (WN_Bookings_Extend is not known to check the other rooms); list rows show the rooms
         public BookingController(IBookingService bookings, IDbRepository db, IPdfService pdf, IBookingRoomsRepository? rooms = null)
         {
             _bookings = bookings;
@@ -44,7 +44,6 @@ namespace WorkNest.API.Controllers
 
         /// <summary>End booking data (the "Ending on" badge, scheduledEndDate on list rows); null when not registered (tests).</summary>
         private IBookingEndRepository? BookingEnds => HttpContext?.RequestServices?.GetService<IBookingEndRepository>();
-        private IBookingRoomsRepository? BookingRooms => HttpContext?.RequestServices?.GetService<IBookingRoomsRepository>();
 
         [HttpGet("api/booking/available-spaces")]
         [AllowAnonymous]
@@ -155,7 +154,7 @@ namespace WorkNest.API.Controllers
                     var (rows, count) = await MultiLocationList.FetchAsync(User.ScopedLocations(locationId), page, limit,
                         (p, l, loc) => lists.GetBookingsAsync(p, l, search, loc, filter));
                     await ScheduledEndDates.PutAsync(BookingEnds, rows);
-                    await BookingRoomsDisplay.PutAsync(BookingRooms, rows);   // several-room bookings (stage 6)
+                    await BookingRoomsDisplay.PutAsync(_rooms, rows);   // several-room bookings (stage 6)
                     return Ok(new PaginatedResponse<object> { Data = rows, Total = count });
                 });
 
@@ -198,7 +197,7 @@ namespace WorkNest.API.Controllers
             if (row != null)
             {
                 await ScheduledEndDates.PutAsync(BookingEnds, new object[] { row });
-                await BookingRoomsDisplay.PutAsync(BookingRooms, new object[] { row });   // several-room bookings (stage 6)
+                await BookingRoomsDisplay.PutAsync(_rooms, new object[] { row });   // several-room bookings (stage 6)
             }
             return row == null ? NotFound(ApiResponse.Fail($"Booking #{id} not found.")) : Ok(ApiResponse.Ok(row));
         }
