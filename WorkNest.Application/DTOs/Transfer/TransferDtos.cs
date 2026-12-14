@@ -141,6 +141,8 @@ namespace WorkNest.Application.DTOs.Transfer
     public class TransferPlanRequest
     {
         public int BookingId { get; set; }
+        /// <summary>Set = transfer this one room of a multi-room booking; null = the whole booking (today's path).</summary>
+        public int? BookingDetailId { get; set; }
         public int NewSpaceId { get; set; }
         public DateTime? EffectiveDate { get; set; }
         public decimal TransferFee { get; set; } = 0m;
@@ -205,6 +207,8 @@ namespace WorkNest.Application.DTOs.Transfer
     public class TransferPlanDto
     {
         public int BookingId { get; set; }
+        public int? BookingDetailId { get; set; }
+        public string? OldSpaceName { get; set; }
         public int NewSpaceId { get; set; }
         public string? NewSpaceName { get; set; }
         public DateTime EffectiveDate { get; set; }
