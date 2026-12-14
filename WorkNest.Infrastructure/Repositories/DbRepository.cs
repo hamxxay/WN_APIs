@@ -6675,7 +6675,7 @@ END";
         public async Task<IEnumerable<HikAttendantContext>> GetHikAttendantContextsDbAsync(int? bookingDetailId, int? personId)
         {
             await using var c = await Open();
-            const string sql = @"
+            const string sqlTemplate = @"
                 SELECT
                     p.PersonId,
                     ba.BookingDetailId,
@@ -6687,6 +6687,9 @@ END";
                     bd.EndDateTime,
                     bd.SpaceCode,
                     bd.SpaceName,
+                    bd.SpaceCategory,
+                    spt.SpaceTypeName,
+                    spt.SpaceTypeCategory,
                     bd.BookingGuid,
                     ISNULL(acc.IsEnabled, 1) AS IsEnabled,
                     hpm.MachineID AS EmployeeNo,
@@ -6701,9 +6704,18 @@ END";
                 JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = ba.BookingDetailId
                 LEFT JOIN dbo.WN_AccessStatus acc WITH (NOLOCK) ON acc.BookingDetailId = ba.BookingDetailId AND acc.PersonId = ba.PersonId
                 LEFT JOIN dbo.WN_HIK_PersonMap hpm WITH (NOLOCK) ON hpm.PersonId = ba.PersonId
+                -- The booked space's type (a shared space has no room machine: enrolment uses the entrance machines). A room of a multi-room booking uses its own detail's space.
+                OUTER APPLY (SELECT TOP 1 st.Name AS SpaceTypeName, sc.Label AS SpaceTypeCategory
+                             FROM dbo.WN_Bookings b WITH (NOLOCK)
+                             JOIN dbo.WN_Spaces sp WITH (NOLOCK) ON sp.Id = {room}
+                             JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = sp.SpaceTypeId
+                             LEFT JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId
+                             WHERE b.IdGUID = bd.BookingGuid) spt
                 WHERE (@BookingDetailId IS NULL OR ba.BookingDetailId = @BookingDetailId)
                   AND (@PersonId IS NULL OR ba.PersonId = @PersonId)
                   AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE));";
+            var room = await BookingRoomsRepository.HasRoomColumnsAsync(c) ? "COALESCE(bd.SpaceId, b.SpaceId)" : "b.SpaceId";
+            var sql = sqlTemplate.Replace("{room}", room);
             await using var cmd = new SqlCommand(sql, c);
             cmd.Parameters.Add("@BookingDetailId", SqlDbType.Int).Value = (object?)bookingDetailId ?? DBNull.Value;
             cmd.Parameters.Add("@PersonId", SqlDbType.Int).Value = (object?)personId ?? DBNull.Value;
@@ -6724,6 +6736,9 @@ END";
                     EndDateTime = row["EndDateTime"] is DateTime e ? e : null,
                     SpaceCode = Convert.ToString(row["SpaceCode"]),
                     SpaceName = Convert.ToString(row["SpaceName"]),
+                    SpaceCategory = row["SpaceCategory"] == null ? null : Convert.ToString(row["SpaceCategory"]),
+                    SpaceTypeName = row["SpaceTypeName"] == null ? null : Convert.ToString(row["SpaceTypeName"]),
+                    SpaceTypeCategory = row["SpaceTypeCategory"] == null ? null : Convert.ToString(row["SpaceTypeCategory"]),
                     BookingGuid = row["BookingGuid"] is Guid g ? g : null,
                     IsEnabled = row["IsEnabled"] == null || Convert.ToBoolean(row["IsEnabled"]),
                     EmployeeNo = Convert.ToString(row["EmployeeNo"]),

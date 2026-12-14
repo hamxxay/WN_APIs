@@ -106,7 +106,7 @@ namespace WorkNest.API.Controllers
         public async Task<IActionResult> Enroll(string employeeNo, string type, [FromBody] HikStaffEnrollRequest request)
         {
             if (await GuardStaffAsync(employeeNo) is { } refused) return refused;
-            if (request.CaptureDeviceId > 0 && await ForeignMachinesAsync(new[] { request.CaptureDeviceId }) is { } foreign) return foreign;
+            if (request.CaptureDeviceId is int captureId && captureId > 0 && await ForeignMachinesAsync(new[] { captureId }) is { } foreign) return foreign;
 
             var result = await _staff.EnrollStaffAsync(employeeNo, type, request, Scope());
             return result.Ok ? Ok(result) : BadRequest(result);
