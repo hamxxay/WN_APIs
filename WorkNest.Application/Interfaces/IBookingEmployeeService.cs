@@ -14,13 +14,15 @@ namespace WorkNest.Application.Interfaces
         /// <summary>The signed-in user's WN_Users.Id (by email; older tokens carried the numeric id).</summary>
         Task<int?> ResolveUserIdAsync(string? email, string? idClaim);
 
-        Task<BookingEmployeeOutcome> GetAsync(int bookingId, int userId);
-        Task<BookingEmployeeOutcome> AddAsync(int bookingId, int userId, AddBookingEmployeeRequest? body);
-        Task<BookingEmployeeOutcome> RemoveAsync(int bookingId, int userId, int personId);
+        // room: a BookingDetailId of a several-room booking (?room=); null = the booking's own room, as before. A room that is
+        // not an active room of this booking answers 400 "This room is not part of the booking.".
+        Task<BookingEmployeeOutcome> GetAsync(int bookingId, int userId, int? room = null);
+        Task<BookingEmployeeOutcome> AddAsync(int bookingId, int userId, AddBookingEmployeeRequest? body, int? room = null);
+        Task<BookingEmployeeOutcome> RemoveAsync(int bookingId, int userId, int personId, int? room = null);
 
         /// <summary>The owner sets the e-mail of a person on the booking (the e-mail the app's door login must match). 404 not the owner's
         /// booking / person not on it; 400 invalid or used by another person.</summary>
-        Task<BookingEmployeeOutcome> SetEmailAsync(int bookingId, int userId, int personId, SetBookingEmployeeEmailRequest? body);
+        Task<BookingEmployeeOutcome> SetEmailAsync(int bookingId, int userId, int personId, SetBookingEmployeeEmailRequest? body, int? room = null);
 
         /// <summary>Staff (CMS): who was added / removed / enrolled / e-mail changed on the booking, newest first. The caller checks the staff's location scope.</summary>
         Task<List<BookingEmployeeHistoryItemDto>> GetHistoryAsync(int bookingId);
@@ -30,7 +32,7 @@ namespace WorkNest.Application.Interfaces
         /// machines (the staff / Access Officer enrolment). 400 when blocked (not confirmed, ended, access suspended, machine
         /// offline, nothing captured), 404 not the owner's booking, 409 while a capture runs for the room.
         /// </summary>
-        Task<BookingEmployeeOutcome> EnrollAsync(int bookingId, int userId, int personId, string? kind);
+        Task<BookingEmployeeOutcome> EnrollAsync(int bookingId, int userId, int personId, string? kind, int? room = null);
 
         /// <summary>
         /// Sales: verify a customer-added employee by CNIC and add them to the booked space. <paramref name="acceptOtherIds"/>

@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using WorkNest.Application.DTOs.Attendant;
+using WorkNest.Application.DTOs.Booking;
 using WorkNest.Application.DTOs.HikDevice;
 using WorkNest.Application.Helpers;
 using WorkNest.Application.Interfaces;
@@ -30,7 +31,8 @@ namespace WorkNest.Application.Services
         private readonly ILogger<BookingEmployeeService> _logger;
         private readonly IHikEnrollmentService _hik;
         private readonly IHikAccessSuspensionService _suspension;
-        private readonly IDayPassRepository? _dayPass;   // Day pass bookings: reception-only passes have no door access, seats are the pass's
+        private readonly IDayPassRepository? _dayPass;
+        private readonly IBookingRoomsRepository? _rooms;   // several-room bookings (MRQ_03 to MRQ_14): ?room= picks the room; null = every booking is single-room   // Day pass bookings: reception-only passes have no door access, seats are the pass's
 
         /// <summary>One capture at a time per booked room (the customer stands at the room's machine). In-process only.</summary>
         private static readonly ConcurrentDictionary<int, SemaphoreSlim> RoomLocks = new();
@@ -40,8 +42,9 @@ namespace WorkNest.Application.Services
 
         public BookingEmployeeService(IBookingEmployeeRepository repo, IAttendantService attendants, IDbRepository db,
             IBusinessClock clock, ILogger<BookingEmployeeService> logger, IHikEnrollmentService hik, IHikAccessSuspensionService suspension,
-            IDayPassRepository? dayPass = null)
+            IDayPassRepository? dayPass = null, IBookingRoomsRepository? rooms = null)
         {
+            _rooms = rooms;
             _dayPass = dayPass;
             _hik = hik;
             _suspension = suspension;
@@ -64,10 +67,12 @@ namespace WorkNest.Application.Services
 
         // ---- Customer ------------------------------------------------------------------------------
 
-        public async Task<BookingEmployeeOutcome> GetAsync(int bookingId, int userId)
+        public async Task<BookingEmployeeOutcome> GetAsync(int bookingId, int userId, int? room = null)
         {
-            var (booking, requests) = await _repo.GetAsync(bookingId, userId);
-            if (booking == null) return NotFound("Booking not found.");
+            var v = await GetRoomViewAsync(bookingId, userId, room);
+            if (v.Booking == null) return NotFound("Booking not found.");
+            if (v.NotThisBooking) return Bad(RoomNotInBookingMessage);
+            var (booking, requests) = (v.Booking, v.Requests);
             var s = await LoadAsync(booking, requests);
 
             var verified = requests.Where(r => IsStatus(r, "Verified")).Select(r => r.PersonId).ToHashSet();
@@ -119,13 +124,27 @@ namespace WorkNest.Application.Services
                 Employees = employees,
                 SavedEmployees = await SavedEmployeesAsync(booking.CustomerId, s)
             };
+            if (v.ActiveRooms is { Count: >= 2 } rooms)
+            {
+                dto.RoomId = booking.BookingDetailId;
+                dto.Rooms = new List<BookingEmployeeRoomDto>();
+                foreach (var r in rooms)
+                {
+                    var (seats, used) = r.BookingDetailId == booking.BookingDetailId
+                        ? (s.Seats, s.Used)
+                        : await SeatsOfRoomAsync(r.BookingDetailId, v.AllRequests, booking.BookingDetailId);
+                    dto.Rooms.Add(new BookingEmployeeRoomDto { BookingDetailId = r.BookingDetailId, Name = RoomName(r), Seats = seats, Used = used });
+                }
+            }
             return new BookingEmployeeOutcome { Message = "Success", Data = dto };
         }
 
-        public async Task<BookingEmployeeOutcome> AddAsync(int bookingId, int userId, AddBookingEmployeeRequest? body)
+        public async Task<BookingEmployeeOutcome> AddAsync(int bookingId, int userId, AddBookingEmployeeRequest? body, int? room = null)
         {
-            var (booking, requests) = await _repo.GetAsync(bookingId, userId);
-            if (booking == null) return NotFound("Booking not found.");
+            var v = await GetRoomViewAsync(bookingId, userId, room);
+            if (v.Booking == null) return NotFound("Booking not found.");
+            if (v.NotThisBooking) return Bad(RoomNotInBookingMessage);
+            var (booking, requests) = (v.Booking, v.Requests);
 
             var mode = (body?.Mode ?? "").Trim().ToLowerInvariant();
             if (body == null || (mode != "new" && mode != "existing"))
@@ -223,10 +242,12 @@ namespace WorkNest.Application.Services
             };
         }
 
-        public async Task<BookingEmployeeOutcome> RemoveAsync(int bookingId, int userId, int personId)
+        public async Task<BookingEmployeeOutcome> RemoveAsync(int bookingId, int userId, int personId, int? room = null)
         {
-            var (booking, requests) = await _repo.GetAsync(bookingId, userId);
-            if (booking == null) return NotFound("Booking not found.");
+            var v = await GetRoomViewAsync(bookingId, userId, room);
+            if (v.Booking == null) return NotFound("Booking not found.");
+            if (v.NotThisBooking) return Bad(RoomNotInBookingMessage);
+            var (booking, requests) = (v.Booking, v.Requests);
             var s = await LoadAsync(booking, requests);
 
             var isActive = s.Active.Any(a => a.PersonId == personId);
@@ -243,7 +264,10 @@ namespace WorkNest.Application.Services
                     _logger.LogWarning("Customer removed person {PersonId} from booking {BookingId}; machines: {Error}",
                         personId, booking.BookingId, machines.Error ?? string.Join("; ", machines.Devices.Where(d => !d.Ok && !d.Queued).Select(d => $"{d.Device}: {d.Error}")));
             }
-            await _repo.RemoveRequestsAsync(booking.BookingId, personId);
+            // The requests are per booking (WN_BookingEmployees_RemoveRequests): kept while the person is still on another room
+            // of a several-room booking, so that room still shows who added them.
+            if (isPending || !isActive || !await IsOnOtherRoomAsync(v, personId))
+                await _repo.RemoveRequestsAsync(booking.BookingId, personId);
             await LogDayPassAsync(s.DayPassId, "AccessRemoved", personId, userId, "removed by the customer");
 
             return new BookingEmployeeOutcome
@@ -266,10 +290,12 @@ namespace WorkNest.Application.Services
 
         // ---- Customer: e-mail of an employee (the app's door login) ---------------------------------------
 
-        public async Task<BookingEmployeeOutcome> SetEmailAsync(int bookingId, int userId, int personId, SetBookingEmployeeEmailRequest? body)
+        public async Task<BookingEmployeeOutcome> SetEmailAsync(int bookingId, int userId, int personId, SetBookingEmployeeEmailRequest? body, int? room = null)
         {
-            var (booking, requests) = await _repo.GetAsync(bookingId, userId);
-            if (booking == null) return NotFound("Booking not found.");
+            var v = await GetRoomViewAsync(bookingId, userId, room);
+            if (v.Booking == null) return NotFound("Booking not found.");
+            if (v.NotThisBooking) return Bad(RoomNotInBookingMessage);
+            var (booking, requests) = (v.Booking, v.Requests);
             var s = await LoadAsync(booking, requests);
             if (!s.IsOnBooking(personId)) return NotFound("This employee is not on this booking.");
             // Allowed at any time (like remove): it only helps the person sign in.
@@ -301,10 +327,12 @@ namespace WorkNest.Application.Services
 
         // ---- Customer: fingerprint / face on the room machine -------------------------------------------
 
-        public async Task<BookingEmployeeOutcome> EnrollAsync(int bookingId, int userId, int personId, string? kind)
+        public async Task<BookingEmployeeOutcome> EnrollAsync(int bookingId, int userId, int personId, string? kind, int? room = null)
         {
-            var (booking, requests) = await _repo.GetAsync(bookingId, userId);
-            if (booking == null) return NotFound("Booking not found.");
+            var v = await GetRoomViewAsync(bookingId, userId, room);
+            if (v.Booking == null) return NotFound("Booking not found.");
+            if (v.NotThisBooking) return Bad(RoomNotInBookingMessage);
+            var (booking, requests) = (v.Booking, v.Requests);
 
             var type = (kind ?? "").Trim().ToLowerInvariant();
             if (type != "fingerprint" && type != "face") return Bad("Choose fingerprint or face.");
@@ -367,9 +395,10 @@ namespace WorkNest.Application.Services
         /// </summary>
         private async Task<string?> AssignToRoomAsync(int bookingDetailId, int personId, int customerId, int userId, int? removeRequestOnFailure)
         {
+            IDictionary<string, object?>? assigned;
             try
             {
-                await _attendants.AssignAttendantToBookingAsync(new AssignBookingAttendantRequest
+                assigned = await _attendants.AssignAttendantToBookingAsync(new AssignBookingAttendantRequest
                 {
                     BookingDetailId = bookingDetailId, PersonId = personId, CustomerId = customerId
                 }, allowOverCapacity: false);
@@ -384,6 +413,11 @@ namespace WorkNest.Application.Services
                 if (removeRequestOnFailure is int bookingId) await _repo.RemoveRequestsAsync(bookingId, personId);
                 throw;
             }
+            // Several-room booking: the assignment already put an enrolled person on this room's machines
+            // (AttendantService -> ExtendToRoomAsync, never failing the assignment); a problem there is only logged.
+            if (assigned != null && assigned.TryGetValue("RoomAccess", out var roomAccess) && roomAccess is HikRoomAccessResultDto { Warning: { } warning })
+                _logger.LogWarning("Customer added person {PersonId} to booking detail {BookingDetailId}; door access for the room: {Warning}",
+                    personId, bookingDetailId, warning);
             await MarkVerifiedIfRequestedAsync(bookingDetailId, personId, userId);
             return null;
         }
@@ -540,6 +574,91 @@ namespace WorkNest.Application.Services
         }
 
         // ---- helpers ---------------------------------------------------------------------------------
+
+        public const string RoomNotInBookingMessage = "This room is not part of the booking.";
+
+        /// <summary>
+        /// The booking seen from one room. Single-room booking (or no rooms repository): the booking and requests as read,
+        /// ?room= only accepted when it is the booking's own room. Several-room booking: ?room= must be one of its Active
+        /// rooms (default: the booking's own room); the booking row then carries that room's detail, name and end, and only
+        /// that room's requests are used.
+        /// </summary>
+        private sealed class RoomView
+        {
+            public BookingEmployeeBookingRow? Booking { get; set; }
+            public List<BookingEmployeeRequestRow> Requests { get; set; } = new();
+            /// <summary>Every request of the booking (all rooms).</summary>
+            public List<BookingEmployeeRequestRow> AllRequests { get; set; } = new();
+            /// <summary>Several-room booking: its Active rooms in detail Id order; null otherwise.</summary>
+            public List<BookingRoomDto>? ActiveRooms { get; set; }
+            public bool NotThisBooking { get; set; }
+        }
+
+        private async Task<RoomView> GetRoomViewAsync(int bookingId, int userId, int? room)
+        {
+            var (booking, requests) = await _repo.GetAsync(bookingId, userId);
+            var v = new RoomView { Booking = booking, Requests = requests, AllRequests = requests };
+            if (booking == null) return v;
+
+            var info = _rooms == null ? null : await _rooms.GetRoomsAsync(booking.BookingId);
+            if (info == null)
+            {
+                v.NotThisBooking = room is int r && r != booking.BookingDetailId;
+                return v;
+            }
+
+            var active = info.Rooms.Where(x => string.Equals(x.RoomStatus, "Active", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(x => x.BookingDetailId).ToList();
+            var chosen = room is int id
+                ? active.FirstOrDefault(x => x.BookingDetailId == id)
+                : info.Rooms.FirstOrDefault(x => x.BookingDetailId == booking.BookingDetailId);
+            if (chosen == null)
+            {
+                v.NotThisBooking = room != null; // no ?room= and the booking's own detail is not a room row: as before
+                return v;
+            }
+
+            var own = booking.BookingDetailId;
+            v.ActiveRooms = active;
+            v.Requests = requests.Where(x => (x.BookingDetailId ?? own) == chosen.BookingDetailId).ToList();
+            v.Booking = new BookingEmployeeBookingRow
+            {
+                BookingId = booking.BookingId,
+                BookingStatusId = booking.BookingStatusId,
+                StartOn = booking.StartOn,
+                EndOn = booking.EndOn,
+                BookingDetailId = chosen.BookingDetailId,
+                DetailEnd = chosen.RoomEndDate ?? booking.DetailEnd,
+                SpaceName = RoomName(chosen),
+                LocationName = booking.LocationName,
+                CustomerId = booking.CustomerId
+            };
+            return v;
+        }
+
+        private static string RoomName(BookingRoomDto r) =>
+            !string.IsNullOrWhiteSpace(r.SpaceName) ? r.SpaceName! : !string.IsNullOrWhiteSpace(r.SpaceCode) ? r.SpaceCode! : "Room";
+
+        /// <summary>Seats and seats used of another room, counted as <see cref="LoadAsync"/> does.</summary>
+        private async Task<(int Seats, int Used)> SeatsOfRoomAsync(int bookingDetailId, List<BookingEmployeeRequestRow> allRequests, int? ownDetailId)
+        {
+            var onRoom = (await _attendants.GetBookingAttendantsAsync(bookingDetailId)).Select(a => a.PersonId).ToHashSet();
+            var pending = allRequests
+                .Where(r => (r.BookingDetailId ?? ownDetailId) == bookingDetailId && IsStatus(r, "Pending") && !onRoom.Contains(r.PersonId))
+                .Select(r => r.PersonId).Distinct().Count();
+            var seats = (await _attendants.CheckCapacityBeforeAssignAsync(bookingDetailId)).RoomCapacity;
+            return (seats, onRoom.Count + pending);
+        }
+
+        /// <summary>The person is still on another Active room of this several-room booking.</summary>
+        private async Task<bool> IsOnOtherRoomAsync(RoomView v, int personId)
+        {
+            if (v.ActiveRooms == null) return false;
+            foreach (var r in v.ActiveRooms.Where(r => r.BookingDetailId != v.Booking!.BookingDetailId))
+                if ((await _attendants.GetBookingAttendantsAsync(r.BookingDetailId)).Any(a => a.PersonId == personId))
+                    return true;
+            return false;
+        }
 
         /// <summary>The booking's people right now: on the room (attendants) + Pending requests of anyone else.</summary>
         private sealed class Snapshot
