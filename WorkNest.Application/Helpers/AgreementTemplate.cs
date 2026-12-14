@@ -31,13 +31,16 @@ namespace WorkNest.Application.Helpers
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
         private static readonly Regex Token = new(@"\{\{\s*RENT_SCHEDULE\s*\}\}", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        public static string Compose(string? html, RentScheduleDto? schedule = null)
+        public static string Compose(string? html, RentScheduleDto? schedule = null, IReadOnlyList<QuotationRoomDto>? rooms = null)
         {
             html ??= string.Empty;
             if (TryRemoveTypedBlock(html, out var removed)) html = removed;
             html = BreakBeforeAnnexures(html);
             if (!Token.IsMatch(html)) return html;
-            string table = schedule is { Rows.Count: > 0 } ? RentScheduleTableHtml(schedule)
+            string table = schedule is { Rows.Count: > 0 } && rooms is { Count: >= 2 }
+                ? "<p><strong>Rent by year (monthly, after discount)</strong></p>" + RoomsByYearTableHtml(rooms, schedule)
+                    + "<p><strong>Month by month, all rooms</strong></p>" + RentScheduleTableHtml(schedule)
+                : schedule is { Rows.Count: > 0 } ? RentScheduleTableHtml(schedule)
                 : "<p><em>No month-by-month rent schedule applies to this agreement.</em></p>";
             html = TokenParagraph.Replace(html, _ => table);   // a table can't sit inside a <p>
             return Token.Replace(html, _ => table);
@@ -70,6 +73,53 @@ namespace WorkNest.Application.Helpers
             for (int i = 0; i < tot.Length; i++)
                 sb.Append($"<td style=\"background:#f0fdfa;border:none;border-top:1px solid {accent};padding:5px 6px;font-size:8.5pt;font-weight:bold;color:#0f172a;text-align:{Align(i)};\">{E(tot[i])}</td>");
             sb.Append("</tr></tbody></table>");
+            return sb.ToString();
+        }
+
+        /// <summary>Multi-room rent by year (same layout as RentScheduleTable.MultiRoom): up to 3 rooms one table, more rooms a block per year.</summary>
+        public static string RoomsByYearTableHtml(IReadOnlyList<QuotationRoomDto> rooms, RentScheduleDto combined)
+        {
+            const string accent = "#0f766e", rule = "#e2e8f0";
+            static string E(string s) => WebUtility.HtmlEncode(s);
+            const string tableOpen = "<table style=\"width:100%;border-collapse:collapse;margin:10px 0;page-break-inside:auto;\">";
+            static string Th(string t, bool right) =>
+                $"<th style=\"background:{accent};color:#fff;border:none;padding:6px 6px;font-size:8.5pt;font-weight:bold;text-align:{(right ? "right" : "left")};vertical-align:middle;\">{E(t)}</th>";
+            static string Td(string t, bool right, bool bold, string bg) =>
+                $"<td style=\"background:{bg};border:none;border-bottom:0.5px solid {rule};padding:5px 6px;font-size:8.5pt;color:#1e293b;{(bold ? "font-weight:bold;" : "")}text-align:{(right ? "right" : "left")};\">{E(t)}</td>";
+
+            var ordered = rooms.OrderBy(r => r.SortOrder).ToList();
+            var years = RentScheduleCells.ByYear(rooms, combined);
+            var sb = new StringBuilder();
+            if (ordered.Count <= 3)
+            {
+                sb.Append(tableOpen).Append("<thead><tr>").Append(Th("Year", false));
+                foreach (var room in ordered) sb.Append(Th(RentScheduleCells.RoomName(room), true));
+                sb.Append(Th("Monthly total", true)).Append("</tr></thead><tbody>");
+                for (int y = 0; y < years.Count; y++)
+                {
+                    string bg = y % 2 == 0 ? "#ffffff" : "#f8fafc";
+                    sb.Append("<tr style=\"page-break-inside:avoid;\">").Append(Td($"Year {years[y].Year}", false, false, bg));
+                    foreach (var rent in years[y].RoomRents) sb.Append(Td(rent, true, false, bg));
+                    sb.Append(Td(years[y].MonthlyTotal, true, true, bg)).Append("</tr>");
+                }
+                sb.Append("</tbody></table>");
+            }
+            else
+            {
+                foreach (var yr in years)
+                {
+                    sb.Append($"<p><strong>Year {yr.Year}</strong></p>");
+                    sb.Append(tableOpen).Append("<thead><tr>").Append(Th("Room", false)).Append(Th("Monthly rent", true)).Append("</tr></thead><tbody>");
+                    for (int i = 0; i < ordered.Count; i++)
+                    {
+                        string bg = i % 2 == 0 ? "#ffffff" : "#f8fafc";
+                        sb.Append("<tr style=\"page-break-inside:avoid;\">").Append(Td(RentScheduleCells.RoomName(ordered[i]), false, false, bg))
+                          .Append(Td(yr.RoomRents[i], true, false, bg)).Append("</tr>");
+                    }
+                    sb.Append("<tr style=\"page-break-inside:avoid;\">").Append(Td("Monthly total", false, true, "#f0fdfa")).Append(Td(yr.MonthlyTotal, true, true, "#f0fdfa")).Append("</tr>");
+                    sb.Append("</tbody></table>");
+                }
+            }
             return sb.ToString();
         }
 
