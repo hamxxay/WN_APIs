@@ -19,7 +19,10 @@ namespace WorkNest.Application.Interfaces
         Task<ApiResponse> RecalculateRequestAsync(WorkNest.Application.Services.Transfers.TransferCaller caller, int id, TransferDecisionRequest? decision);
         Task<ApiResponse> ApproveRequestAsync(WorkNest.Application.Services.Transfers.TransferCaller caller, int id, TransferDecisionRequest? decision, string? userEmail);
         Task<ApiResponse> SendBackRequestAsync(WorkNest.Application.Services.Transfers.TransferCaller caller, int id, string? note);
-        Task<ApiResponse> GetAvailableTargetSpacesAsync(int bookingId, DateTime effectiveDate, IReadOnlyCollection<int>? allowedLocationIds);
+        Task<ApiResponse> GetAvailableTargetSpacesAsync(int bookingId, DateTime effectiveDate, IReadOnlyCollection<int>? allowedLocationIds, int? bookingDetailId = null);
+
+        /// <summary>The rooms of a multi-room booking still active on <paramref name="asOf"/> (the room picker); empty for a single-room booking or before MRQ_71–74.</summary>
+        Task<ApiResponse> GetRoomsAsync(int bookingId, DateTime? asOf, IReadOnlyCollection<int>? allowedLocationIds);
         Task<byte[]> GenerateAddendumPdfAsync(int oldBookingId, int newBookingId, int newSpaceId, DateTime effectiveDate, string note);
 
         // Phase 2

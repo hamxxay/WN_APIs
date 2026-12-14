@@ -28,5 +28,9 @@ namespace WorkNest.Application.Interfaces
         /// credentials there. <c>Skipped</c> when they are not enrolled yet.
         /// </summary>
         Task<HikRoomAccessResultDto> ExtendToRoomAsync(int bookingDetailId, int personId);
+
+        /// <summary>Room transfer: the people of the new room (moved there by WN_BookingRoom_Transfer) are blocked on the old room's
+        /// machine(s) and registered on the new room's machine(s), credentials copied. Entrance machines are not touched.</summary>
+        Task<RoomDoorMoveResult> MoveRoomPeopleAsync(int newBookingDetailId, string? oldSpaceCode, string? oldSpaceName);
     }
 }

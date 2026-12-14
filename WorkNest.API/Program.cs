@@ -378,6 +378,7 @@ try
     builder.Services.AddScoped<ICustomInvoiceAccessService, CustomInvoiceAccessService>();
     builder.Services.AddScoped<ICustomInvoiceService, CustomInvoiceService>();
     builder.Services.AddScoped<ITransferRepository, TransferRepository>();
+    builder.Services.AddScoped<IRoomTransferRepository, RoomTransferRepository>();   // one room of a multi-room booking (scripts MRQ_71 to MRQ_74)
     builder.Services.AddScoped<ITransferService, TransferService>();
     builder.Services.AddScoped<IBookingCustomerChangeRepository, WorkNest.Infrastructure.Repositories.BookingCustomerChangeRepository>();
     builder.Services.AddScoped<WorkNest.Application.Services.BookingCustomerChanges.IBookingCustomerChangeService, WorkNest.Application.Services.BookingCustomerChanges.BookingCustomerChangeService>();
