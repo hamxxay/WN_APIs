@@ -1761,6 +1761,9 @@ namespace WorkNest.Application.Services
         {
             var q = await GetQuotationByIdAsync(quotationId);
             if (q == null) return null;
+            await EnsureRoomsReadAsync(q);
+            // A multi-room quotation: the lowest room cap (each room's cap is already whole-contract). Never worked out from the header or the first room.
+            if (IsMultiRoom(q)) return q.Rooms!.Min(r => r.MaxDiscountPercent);
             return (await CapLimitsAsync(q))?.MaxPercent;
         }
 

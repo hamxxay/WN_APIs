@@ -20,6 +20,10 @@ namespace WorkNest.Application.Helpers
             return null;
         }
 
+        /// <summary>The rooms of a multi-room quotation as one text for emails and lists ("Room 101, Room 204"); a single-room quotation shows its space name.</summary>
+        public static string RoomsLabel(QuotationResponse q) =>
+            q.Rooms is { Count: >= 2 } ? string.Join(", ", q.Rooms.Select(r => r.SpaceName ?? r.SpaceCode ?? $"Space {r.SpaceId}")) : (q.SpaceName ?? "");
+
         public static string NormalizeMode(string? mode)
         {
             if (string.Equals(mode, PerRoom, StringComparison.OrdinalIgnoreCase)) return PerRoom;
