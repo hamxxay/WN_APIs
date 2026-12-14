@@ -1,6 +1,7 @@
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using WorkNest.Application.DTOs.Booking;
@@ -26,7 +27,13 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
 
             // Always the original layout; a rent schedule table is printed in the agreement (Annexure C), and its first billing period
             // gives this layout its figures.
+            var combinedSchedule = q.Schedule;
             q = QuotationOldStyle.FirstBillingView(q);
+
+            // A multi-room quotation lists its rooms; the first billing period figures then come from each room's own table.
+            bool multiRoom = q.Rooms is { Count: >= 2 };
+            var rooms = q.Rooms ?? new List<QuotationRoomDto>();
+            if (multiRoom) MultiRoomDetails(q, rooms);
 
             string spaceType = q.SpaceType;
             if (string.IsNullOrWhiteSpace(spaceType)) spaceType = "MeetingRoom";
@@ -81,7 +88,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             row.RelativeItem(1.0f).Column(c =>
                             {
                                 c.Item().Text("Quotation For").FontSize(9).Bold().FontColor("#000000");
-                                c.Item().Text(q.SpaceName ?? q.SpaceCode ?? "-");
+                                c.Item().Text(multiRoom ? $"{rooms.Count} rooms" : (q.SpaceName ?? q.SpaceCode ?? "-"));
                                 c.Item().Text(q.SpaceTypeName ?? "-").FontColor("#555555");
 
                                 string cityName = !string.IsNullOrWhiteSpace(q.CityName) ? q.CityName : "Islamabad";
@@ -118,7 +125,11 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                         int billingMonths = q.BillingPeriodMonths > 0 ? q.BillingPeriodMonths : 3;
                         decimal totalContract = q.TotalContractAmount > 0 ? q.TotalContractAmount : q.TotalAmount;
                         var rentDetail = q.Details?.FirstOrDefault(d => string.Equals(d.FeeType, "RoomRent", StringComparison.OrdinalIgnoreCase) || (!string.Equals(d.FeeType, "SecurityDeposit", StringComparison.OrdinalIgnoreCase) && d.Description != null && !d.Description.Contains("Security Deposit", StringComparison.OrdinalIgnoreCase)));
-                        decimal monthlyRent = rentDetail != null && rentDetail.UnitPrice > 0 
+                        // Several rooms: the room rent is the sum of the RoomRent lines, not the first one.
+                        decimal roomLinesRent = multiRoom ? (q.Details ?? new()).Where(d => string.Equals(d.FeeType, "RoomRent", StringComparison.OrdinalIgnoreCase)).Sum(d => d.UnitPrice) : 0m;
+                        decimal monthlyRent = roomLinesRent > 0
+                            ? roomLinesRent
+                            : rentDetail != null && rentDetail.UnitPrice > 0 
                             ? rentDetail.UnitPrice 
                             : (q.MonthlyRent > 0 ? q.MonthlyRent : (contractMonths > 0 ? totalContract / contractMonths : totalContract));
                         decimal firstCycleRent = monthlyRent * billingMonths;
@@ -166,7 +177,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
 
                         decimal supportCharge = q.SupportChargeAmount > 0 
                             ? q.SupportChargeAmount 
-                            : (spaceType == "MeetingRoom" ? Math.Round(firstCycleRent * 0.10m, 2) : 2000.00m * (q.Capacity.HasValue && q.Capacity.Value > 0 ? q.Capacity.Value : 1) * billingMonths);
+                            : (spaceType == "MeetingRoom" ? Math.Round(firstCycleRent * 0.10m, 2) : 2000.00m * (multiRoom ? Math.Max(1, rooms.Sum(r => r.Seats)) : (q.Capacity.HasValue && q.Capacity.Value > 0 ? q.Capacity.Value : 1)) * billingMonths);
                         decimal taxPct = q.AppliedTaxPercentage >= 0 ? q.AppliedTaxPercentage : 16.00m;
                         decimal taxOnAdvanceRent = q.AppliedTaxPercentage == 0 ? 0m : (q.TaxAmountOnAdvanceRent > 0 
                             ? q.TaxAmountOnAdvanceRent 
@@ -255,6 +266,8 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                         //     }
                         // });
 
+                        if (multiRoom) col.Item().Element(c => ComposeRooms(c, q, rooms));
+
                         col.Item().Table(table =>
                         {
                             table.ColumnsDefinition(cols =>
@@ -297,7 +310,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                                     table.Cell().Background(bg).Padding(6).Text(sno++.ToString());
 
                                     string desc = d.Description ?? "";
-                                    if (!isSecurityDeposit)
+                                    if (!isSecurityDeposit && !multiRoom)
                                     {
                                         if (!desc.Contains("(including support service charges)", StringComparison.OrdinalIgnoreCase))
                                         {
@@ -457,6 +470,12 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             }
                         });
 
+                        if (multiRoom && combinedSchedule is { Rows.Count: > 0 })
+                        {
+                            col.Item().Text("Rent by year (monthly, after discount)").Bold().FontSize(9).FontColor("#000000");
+                            col.Item().Element(RentScheduleTable.MultiRoom(rooms, combinedSchedule));
+                        }
+
                         if (!string.IsNullOrWhiteSpace(q.Remarks))
                         {
                             col.Item().Background("#f5f5f5").Padding(10).Column(c =>
@@ -530,6 +549,102 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                     page.Footer().Element(ComposeFooter);
                 });
             }).GeneratePdf();
+        }
+
+        /// <summary>One RoomRent line per room, worked out from the room's own first billing period (the shared view gives every line the combined figures).</summary>
+        private static void MultiRoomDetails(QuotationResponse q, List<QuotationRoomDto> rooms)
+        {
+            int months = q.BillingPeriodMonths > 0 ? q.BillingPeriodMonths : 3;
+            var lines = new List<QuotationDetailDto>();
+            foreach (var room in rooms.OrderBy(r => r.SortOrder))
+            {
+                var first = (room.Schedule?.Rows ?? new List<ScheduleRowDto>()).OrderBy(r => r.RowNo).Take(months).ToList();
+                decimal unit = room.MonthlyPrice;
+                int qty = months;
+                if (first.Count > 0)
+                {
+                    qty = first.Count;
+                    unit = first.All(r => !r.IsShort) ? first[0].MonthlyRent : Math.Round(first.Sum(r => r.MonthlyRent) / first.Count, 2);
+                }
+                lines.Add(new QuotationDetailDto
+                {
+                    FeeType = "RoomRent", Description = $"Room rent - {room.SpaceName ?? room.SpaceCode ?? "Room"}",
+                    Quantity = qty, UnitPrice = unit, Amount = Math.Round(unit * qty, 2)
+                });
+            }
+            lines.AddRange((q.Details ?? new List<QuotationDetailDto>()).Where(d =>
+                string.Equals(d.FeeType, "SecurityDeposit", StringComparison.OrdinalIgnoreCase)
+                || (d.Description?.Contains("Security Deposit", StringComparison.OrdinalIgnoreCase) ?? false)));
+            q.Details = lines;
+        }
+
+        /// <summary>The Rooms table (Room, Seats, Per seat, Monthly rent, and Discount in PerRoom mode) and the monthly total.</summary>
+        private static void ComposeRooms(IContainer container, QuotationResponse q, List<QuotationRoomDto> rooms)
+        {
+            bool perRoom = !string.Equals(q.DiscountMode, "Total", StringComparison.OrdinalIgnoreCase);
+            decimal monthlyTotal = rooms.Sum(r => r.MonthlyPrice);
+            // Total mode: the % is stored on every room (the header is Amount / 0%).
+            decimal totalPct = perRoom ? 0m : (rooms[0].DiscountValue ?? 0m);
+
+            container.Column(c =>
+            {
+                c.Spacing(4);
+                c.Item().Text("Rooms").FontSize(9).Bold().FontColor("#000000");
+                c.Item().Table(table =>
+                {
+                    table.ColumnsDefinition(cols =>
+                    {
+                        cols.RelativeColumn(4);
+                        cols.RelativeColumn(1);
+                        cols.RelativeColumn(2);
+                        cols.RelativeColumn(2);
+                        if (perRoom) cols.RelativeColumn(2);
+                    });
+                    var heads = perRoom ? new[] { "Room", "Seats", "Per seat", "Monthly rent", "Discount" } : new[] { "Room", "Seats", "Per seat", "Monthly rent" };
+                    table.Header(header =>
+                    {
+                        for (int i = 0; i < heads.Length; i++)
+                        {
+                            var cell = header.Cell().Border(1).BorderColor("#000000").Background(Colors.White).Padding(6);
+                            if (i == 0) cell.Text(heads[i]).FontColor("#000000").Bold().FontSize(9);
+                            else cell.AlignRight().Text(heads[i]).FontColor("#000000").Bold().FontSize(9);
+                        }
+                    });
+                    bool alt = false;
+                    foreach (var r in rooms.OrderBy(x => x.SortOrder))
+                    {
+                        var bg = alt ? "#f9f9f9" : "#ffffff";
+                        table.Cell().Background(bg).Padding(6).Text(r.SpaceName ?? r.SpaceCode ?? "-");
+                        table.Cell().Background(bg).Padding(6).AlignRight().Text(r.Seats.ToString());
+                        table.Cell().Background(bg).Padding(6).AlignRight().Text($"PKR {r.PerSeatPrice:N0}");
+                        table.Cell().Background(bg).Padding(6).AlignRight().Text($"PKR {r.MonthlyPrice:N0}");
+                        if (perRoom)
+                        {
+                            decimal v = r.DiscountValue ?? 0m;
+                            string disc = v <= 0m ? "-" : (string.Equals(r.DiscountType, "Percentage", StringComparison.OrdinalIgnoreCase) ? $"{v:0.##}%" : $"PKR {v:N0}");
+                            table.Cell().Background(bg).Padding(6).AlignRight().Text(disc);
+                        }
+                        alt = !alt;
+                    }
+                });
+                c.Item().AlignRight().Column(t =>
+                {
+                    t.Spacing(3);
+                    t.Item().Row(r =>
+                    {
+                        r.ConstantItem(220).AlignRight().Text("Monthly total:");
+                        r.ConstantItem(120).PaddingRight(6).AlignRight().Text($"PKR {monthlyTotal:N0}").Bold();
+                    });
+                    if (!perRoom && totalPct > 0m)
+                    {
+                        t.Item().Row(r =>
+                        {
+                            r.ConstantItem(220).AlignRight().Text($"Discount on total ({totalPct:0.##}%):").FontColor("#000000");
+                            r.ConstantItem(120).PaddingRight(6).AlignRight().Text($"- PKR {Math.Round(monthlyTotal * totalPct / 100m, 2):N0}").FontColor("#000000");
+                        });
+                    }
+                });
+            });
         }
 
         public byte[] GenerateBookingConfirmationPdf(ChallanResponseDto c)
