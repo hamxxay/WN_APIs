@@ -147,7 +147,7 @@ namespace WorkNest.Application.Services
             return ApiResponse.Ok(new CeoDiscountRecordsDto<CeoDiscountBookingDto>
             {
                 Title = $"{(all ? "Bookings" : "Discounted bookings")}: {string.Join(", ", bp)}",
-                Total = sorted.Count,
+                Total = BookingCount(sorted),   // stage 6: a multi-room booking is one row per room, counted once
                 DiscountTotal = disc,
                 BaseTotal = baseM,
                 DiscountPct = Pct(disc, baseM),
@@ -314,10 +314,10 @@ namespace WorkNest.Application.Services
             var baseAll = bookings.Sum(b => b.BaseMonthly);
             return new CeoDiscountSummaryDto
             {
-                Bookings = bookings.Count,
+                Bookings = BookingCount(bookings),   // stage 6: rooms are rows; a booking counts once
                 Priced = bookings.Count(b => b.Pricing != null),
                 Unpriced = bookings.Count(b => b.Pricing == null),
-                Discounted = discounted.Count,
+                Discounted = BookingCount(discounted),
                 ExpectedMonthly = bookings.Sum(b => b.ExpectedMonthly ?? 0m),
                 BaseMonthly = baseAll,
                 SoldMonthly = bookings.Sum(b => b.SoldMonthly),
@@ -325,17 +325,21 @@ namespace WorkNest.Application.Services
                 DiscountPct = Pct(total, baseAll),
                 AverageDiscountPct = Pct(total, discounted.Sum(b => b.BaseMonthly)),
                 BelowPriceMonthly = bookings.Sum(b => b.BelowPriceMonthly),
-                BelowPriceBookings = bookings.Count(b => b.BelowPriceMonthly > 0),
+                BelowPriceBookings = BookingCount(bookings.Where(b => b.BelowPriceMonthly > 0)),
                 FixedMonthly = bookings.Sum(b => b.FixedMonthly),
-                FixedBookings = bookings.Count(b => b.FixedMonthly > 0),
-                NewBookings = fresh.Count,
-                NewDiscounted = fresh.Count(b => b.DiscountMonthly > 0),
+                FixedBookings = BookingCount(bookings.Where(b => b.FixedMonthly > 0)),
+                NewBookings = BookingCount(fresh),
+                NewDiscounted = BookingCount(fresh.Where(b => b.DiscountMonthly > 0)),
                 NewDiscountMonthly = fresh.Sum(b => b.DiscountMonthly),
                 InvoiceDiscount = invoices.Sum(i => i.Discount),
                 InvoicesDiscounted = invoices.Count,
                 InvoiceDiscountPaid = invoices.Where(i => i.Paid).Sum(i => i.Discount)
             };
         }
+
+        /// <summary>Stage 6 (multi-room): WN_Ceo_Discounts (MRQ_63_03) gives one row per room, so bookings are counted by distinct BookingId;
+        /// money stays the sum of the rows. A single-room booking is one row, so its counts are unchanged.</summary>
+        private static int BookingCount(IEnumerable<CeoDiscountBookingDto> rows) => rows.Select(b => b.BookingId).Distinct().Count();
 
         private static CeoDiscountGroupDto Group(string? key, string name, string? role, IReadOnlyCollection<CeoDiscountBookingDto> rows)
         {
@@ -344,8 +348,8 @@ namespace WorkNest.Application.Services
             return new CeoDiscountGroupDto
             {
                 Key = key, Name = name, Role = role,
-                Bookings = rows.Count,
-                Discounted = rows.Count(b => b.DiscountMonthly > 0),
+                Bookings = BookingCount(rows),
+                Discounted = BookingCount(rows.Where(b => b.DiscountMonthly > 0)),
                 BaseMonthly = baseMonthly,
                 DiscountMonthly = discount,
                 DiscountPct = Pct(discount, baseMonthly),
