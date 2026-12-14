@@ -105,6 +105,7 @@ namespace WorkNest.Application.Services
                 ?? throw new InvalidOperationException($"Quotation #{request.QuotationId} not found.");
 
             request.Schedule = q.Schedule;
+            request.Premises = AgreementPremises.Of(q);
             SetSupportCharge(request, q);
             if (q.Schedule != null)
                 request.FeeAmount = RentSchedule.MonthlyFeeOf(q.Schedule);   // a normal month's rent after discount + tax (not the whole term)
@@ -169,7 +170,7 @@ namespace WorkNest.Application.Services
             // 3. Pages 2+ from the active template via PuppeteerSharp: its typed signature places removed (signed on page 1),
             //    each annexure on a new page, and {{RENT_SCHEDULE}} filled with the rent schedule table
             byte[] staticPagesPdf = await _htmlToPdfService.ConvertHtmlToPdfAsync(
-                AgreementTemplate.Compose(activeTemplate.ContentHtml, AgreementTemplate.RentScheduleFor(q, request.SecurityDeposit)));
+                AgreementTemplate.Compose(activeTemplate.ContentHtml, AgreementTemplate.RentScheduleFor(q, request.SecurityDeposit), q.Rooms));
 
             // 4. Merge Page 1 and the terms into one combined PDF
             byte[] mergedPdf = _pdfMergeService.MergePdfs(new[] { page1Pdf, staticPagesPdf });
@@ -411,6 +412,7 @@ namespace WorkNest.Application.Services
                 if (sq != null)
                 {
                     SetSupportCharge(req, sq);
+                    req.Premises = AgreementPremises.Of(sq);
                     req.Schedule = sq.Schedule;   // page 1 says "see Annexure C" for a table quotation, as in the emailed copy
                 }
             }
@@ -432,7 +434,7 @@ namespace WorkNest.Application.Services
 
             if (string.IsNullOrWhiteSpace(templateHtml)) return page1Pdf;
             byte[] terms = await _htmlToPdfService.ConvertHtmlToPdfAsync(
-                AgreementTemplate.Compose(templateHtml, sq == null ? null : AgreementTemplate.RentScheduleFor(sq, req.SecurityDeposit)));
+                AgreementTemplate.Compose(templateHtml, sq == null ? null : AgreementTemplate.RentScheduleFor(sq, req.SecurityDeposit), sq?.Rooms));
             return _pdfMergeService.MergePdfs(new[] { page1Pdf, terms });
         }
 
@@ -649,6 +651,20 @@ namespace WorkNest.Application.Services
                 if (r.TryGetValue("Status", out var st) && (string.Equals(st?.ToString(), "EmailHeld", StringComparison.OrdinalIgnoreCase)
                                                             || string.Equals(st?.ToString(), "EmailDiscarded", StringComparison.OrdinalIgnoreCase)))
                     r["Status"] = "AgreementSent";
+            // A multi-room agreement names every room, not just the first.
+            foreach (var r in rows)
+            {
+                try
+                {
+                    if (r.TryGetValue("QuotationId", out var qid) && qid != null
+                        && await _quotations.GetRoomsLabelAsync(Convert.ToInt32(qid)) is string label)
+                        r["SpaceName"] = label;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not read the rooms of an agreement's quotation; My Agreements shows the first room.");
+                }
+            }
             return rows;
         }
 

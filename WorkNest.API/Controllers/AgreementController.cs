@@ -490,6 +490,14 @@ namespace WorkNest.API.Controllers
                 reason = "This agreement can no longer be signed online. Please contact us.";
             else if (await _agreement.HasNewerAgreementAsync(a))
                 reason = "A newer version of this agreement was sent to you. Please use the link in the newest email.";
+            // Multi-room: shown on the page, and not signable online until stage 3 (same wording as the e-sign refusal).
+            string? rooms = null;
+            if (HttpContext.RequestServices?.GetService(typeof(IQuotationService)) is IQuotationService quotations)
+            {
+                try { rooms = await quotations.GetRoomsLabelAsync(a.QuotationId); }
+                catch (Exception ex) { _logger.LogWarning(ex, "Sign link: could not read the rooms of agreement {AgreementId}.", a.Id); }
+            }
+            if (rooms != null && reason == null) reason = WorkNest.Application.Helpers.MultiRoomNotAvailableException.DefaultMessage;
             return Ok(new
             {
                 isSuccessful = true,
@@ -502,7 +510,8 @@ namespace WorkNest.API.Controllers
                     email = claim!.Email,
                     expiresAt = claim.ExpiresAt,
                     canSign = reason == null,
-                    reason
+                    reason,
+                    rooms
                 }
             });
         }
