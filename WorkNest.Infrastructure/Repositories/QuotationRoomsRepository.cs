@@ -137,10 +137,11 @@ namespace WorkNest.Infrastructure.Repositories
 
         public async Task<string?> GetDiscountModeAsync(int quotationId, CancellationToken ct = default)
         {
+            // Before MRQ_01 the column does not exist: that is a single-room quotation. The column is checked in its own query
+            // first, because a batch that names a missing column fails to compile (Msg 207) whatever CASE guards it.
+            if (!await IsSetUpAsync(ct)) return null;
             await using var c = await OpenAsync(ct);
-            // Before MRQ_01 the column does not exist: that is a single-room quotation.
-            await using var cmd = new SqlCommand(@"SELECT CASE WHEN COL_LENGTH(N'dbo.WN_Quotations', N'DiscountMode') IS NULL THEN NULL
-                ELSE (SELECT DiscountMode FROM dbo.WN_Quotations WITH (NOLOCK) WHERE Id = @Id) END", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = new SqlCommand("SELECT DiscountMode FROM dbo.WN_Quotations WITH (NOLOCK) WHERE Id = @Id", c) { CommandTimeout = CommandTimeoutSeconds };
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             var v = await cmd.ExecuteScalarAsync(ct);
             return v == null || v is DBNull ? null : (string)v;

@@ -98,6 +98,8 @@ namespace WorkNest.Application.Services
 
         public async Task<(byte[] PdfBytes, AgreementResponseDto Agreement)> GenerateLeaseAgreementAsync(GenerateLeaseAgreementRequest request, int? userId)
         {
+            // R14: no agreement for a multi-room quotation until stage 3 (before the form checks: no detail the staff member fills in can fix it).
+            if (request is { QuotationId: > 0 }) await _quotations.EnsureNotMultiRoomAsync(request.QuotationId);
             // The recurring fee is checked once the quotation is read: a quotation with a rent schedule has no fee box (the table is the fee).
             ValidateAgreementData(request, feeRequired: false);
 
@@ -701,6 +703,7 @@ namespace WorkNest.Application.Services
             var current = await GetAgreementByIdAsync(agreementId)
                           ?? throw new InvalidOperationException("Agreement record not found.");
             if (current.BookingId is > 0) return current; // already converted (e.g. the first of two clicks)
+            await _quotations.EnsureNotMultiRoomAsync(quotationId);   // R14: nothing is marked signed for a multi-room quotation until stage 3
             await EnsureProviderSignedAsync(agreementId);   // AGR_02: WorkNest signs before the booking exists
             var quotation = await _db.GetQuotationByIdAsync(quotationId);
             if (quotation != null && quotation.TryGetValue("Status", out var qs) && string.Equals(qs?.ToString(), "Converted", StringComparison.OrdinalIgnoreCase))
@@ -786,6 +789,10 @@ namespace WorkNest.Application.Services
         {
             int agreementId = evidence.AgreementId;
             DateTime signedDate = evidence.SignedAt.Date;
+
+            // R14: a multi-room quotation is not signed until stage 3 (refused before anything about the agreement changes).
+            var target = await GetAgreementByIdAsync(agreementId) ?? throw new InvalidOperationException("Agreement record not found.");
+            await _quotations.EnsureNotMultiRoomAsync(target.QuotationId);
 
             // 1. Same state as a portal upload until the booking exists
             await _db.SetAgreementStatusDbAsync(agreementId, "SignedUploaded", signedDate);

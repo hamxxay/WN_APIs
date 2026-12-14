@@ -240,6 +240,10 @@ namespace WorkNest.API.Controllers
             {
                 return Conflict(new { isSuccessful = false, code = ProviderSignatureRequiredException.Code, message = ex.Message });
             }
+            catch (WorkNest.Application.Helpers.MultiRoomNotAvailableException ex)
+            {
+                return BadRequest(new { isSuccessful = false, message = ex.Message });   // R14
+            }
             catch (Exception ex)
             {
                 return StatusCode(500, new { isSuccessful = false, message = ex.Message });
@@ -394,6 +398,12 @@ namespace WorkNest.API.Controllers
                     return BadRequest(new { isSuccessful = false, message = "Your signed agreement is already with our team. We will confirm your booking shortly." });
                 if (!IsSignableStatus(status))
                     return BadRequest(new { isSuccessful = false, message = "This agreement can no longer be signed online. Please contact us." });
+                // R14: refused before the signed copy is built or stored.
+                if (HttpContext.RequestServices?.GetService(typeof(IQuotationService)) is IQuotationService quotations)
+                {
+                    try { await quotations.EnsureNotMultiRoomAsync(agreement.QuotationId); }
+                    catch (WorkNest.Application.Helpers.MultiRoomNotAvailableException ex) { return BadRequest(new { isSuccessful = false, message = ex.Message }); }
+                }
                 if (await isSuperseded(agreement))
                     return BadRequest(new { isSuccessful = false, message = "A newer version of this agreement was sent to you. Please sign the latest one." });
 
@@ -726,6 +736,10 @@ namespace WorkNest.API.Controllers
             catch (ProviderSignatureRequiredException ex)
             {
                 return Conflict(new { isSuccessful = false, code = ProviderSignatureRequiredException.Code, message = ex.Message });
+            }
+            catch (WorkNest.Application.Helpers.MultiRoomNotAvailableException ex)
+            {
+                return BadRequest(new { isSuccessful = false, message = ex.Message });   // R14
             }
             catch (Exception ex)
             {

@@ -409,7 +409,8 @@ namespace WorkNest.Application.Services
         /// <summary>The rooms onto the response (see <see cref="ApplyRoomsAsync"/>); throws on a read problem.</summary>
         private async Task LoadRoomsAsync(QuotationResponse dto)
         {
-            if (_rooms == null) return;
+            // Before MRQ_01 (or after it is rolled back) every quotation is single-room: nothing of the rooms tables is read.
+            if (_rooms == null || !await RoomsSetUpAsync()) return;
             {
                 string? stored = await _rooms.GetDiscountModeAsync(dto.Id);
                 if (string.IsNullOrWhiteSpace(stored)) return;
@@ -1595,9 +1596,18 @@ namespace WorkNest.Application.Services
             await _email.SendQuotationEmailAsync(targetEmail, q.CustomerName ?? "Valued Customer", q.QuotationNumber ?? $"QTN-{quotationId}", pdf);
         }
 
+        public async Task EnsureNotMultiRoomAsync(int quotationId)
+        {
+            if (await IsStoredMultiRoomAsync(quotationId)) throw new MultiRoomNotAvailableException();
+        }
+
+        /// <summary>True when the quotation was saved with several rooms (DiscountMode set); false before MRQ_01 without reading the rooms tables.</summary>
+        private async Task<bool> IsStoredMultiRoomAsync(int quotationId) =>
+            _rooms != null && await RoomsSetUpAsync() && !string.IsNullOrWhiteSpace(await _rooms.GetDiscountModeAsync(quotationId));
+
         public async Task<IDictionary<string, object?>> ConvertQuotationToBookingAsync(int quotationId, int? createdById)
         {
-
+            await EnsureNotMultiRoomAsync(quotationId);   // R14: no booking from a multi-room quotation until stage 3
             var result = await _db.ConvertQuotationToBookingAsync(quotationId, createdById);
             if (result.TryGetValue("ErrorMessage", out var err) && err is not null && !string.IsNullOrWhiteSpace(err.ToString()))
                 throw new InvalidOperationException(err.ToString());
@@ -1671,6 +1681,9 @@ namespace WorkNest.Application.Services
                     next, Convert.ToInt32(source["SpaceId"]), srcPerSeat, srcOffer, from));
             }
 
+            // R15a: the copy below copies the combined table only (not the rooms or the discount mode), so a multi-room quotation is versioned from the form.
+            if (await IsStoredMultiRoomAsync(quotationId))
+                throw new InvalidOperationException("Make the new version from the form: this quotation has several rooms.");
             var resDict = await _db.CreateQuotationNewVersionAsync(quotationId, createdById);
             int newQuotationId = Convert.ToInt32(resDict["NewQuotationId"]);
             if (await ScheduleSetUpAsync())
