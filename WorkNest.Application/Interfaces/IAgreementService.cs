@@ -18,6 +18,11 @@ namespace WorkNest.Application.Interfaces
         Task<ProviderSignatureDto> GetProviderSignatureAsync(int agreementId, int? actorId);
         Task<ProviderSignatureDto> SignForProviderAsync(int agreementId, int? actorId, byte[] signaturePng, string? ipAddress);
         Task<AgreementResponseDto> MarkAgreementSignedAsync(int agreementId, int? userId, string? note, DateTime? signedDate = null);
+        /// <summary>
+        /// Asked before a signed copy is stored or a status changes: a multi-room quotation can be signed only once the booking scripts (MRQ_03 to MRQ_14)
+        /// have run, else <see cref="WorkNest.Application.Helpers.MultiRoomNotAvailableException"/> (400). See <see cref="IQuotationService.EnsureMultiRoomBookableAsync"/>.
+        /// </summary>
+        Task EnsureQuotationBookableAsync(int quotationId);
         /// <summary>Customer portal: the logged-in customer's agreements (empty when the user has no customer record).</summary>
         Task<IEnumerable<IDictionary<string, object?>>> GetMyAgreementsAsync(string email);
         /// <summary>Customer portal: true when the agreement belongs to the logged-in customer.</summary>

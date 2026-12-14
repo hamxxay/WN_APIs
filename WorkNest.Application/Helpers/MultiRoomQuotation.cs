@@ -105,8 +105,9 @@ namespace WorkNest.Application.Helpers
     }
 
     /// <summary>
-    /// Ruling R14: until stage 3 builds bookings for several rooms, an agreement of a multi-room quotation can be made, sent and viewed but not
-    /// signed (marked, e-signed, sign link, signed upload by the customer or staff) nor converted to a booking. An <see cref="InvalidOperationException"/>, so every path that already answers 400 for one keeps doing so.
+    /// A multi-room quotation's agreement is signed (marked, e-signed, sign link, signed upload by the customer or staff) and converted to a booking only once
+    /// the booking scripts (MRQ_03 to MRQ_14) have run; until then this is thrown with <see cref="MultiRoomBooking.NotSetUpMessage"/> (the R14 guard, lifted in stage 3).
+    /// An <see cref="InvalidOperationException"/>, so every path that already answers 400 for one keeps doing so.
     /// </summary>
     public sealed class MultiRoomNotAvailableException : InvalidOperationException
     {

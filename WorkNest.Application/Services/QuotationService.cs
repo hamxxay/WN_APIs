@@ -20,10 +20,13 @@ namespace WorkNest.Application.Services
         private readonly IQuotationApprovalRepository? _approvals;
         private readonly IRentScheduleRepository? _schedules;
         private readonly IQuotationRoomsRepository? _rooms;
+        private readonly IBookingRoomsRepository? _bookingRooms;
 
         public QuotationService(IDbRepository db, IEmailService email, IPdfService pdf, IBusinessClock clock, IOffersRepository? offers = null,
-            IQuotationApprovalRepository? approvals = null, IRentScheduleRepository? schedules = null, IQuotationRoomsRepository? rooms = null)
+            IQuotationApprovalRepository? approvals = null, IRentScheduleRepository? schedules = null, IQuotationRoomsRepository? rooms = null,
+            IBookingRoomsRepository? bookingRooms = null)
         {
+            _bookingRooms = bookingRooms;
             _rooms = rooms;
             _schedules = schedules;
             _approvals = approvals;
@@ -1596,9 +1599,17 @@ namespace WorkNest.Application.Services
             await _email.SendQuotationEmailAsync(targetEmail, q.CustomerName ?? "Valued Customer", q.QuotationNumber ?? $"QTN-{quotationId}", pdf);
         }
 
-        public async Task EnsureNotMultiRoomAsync(int quotationId)
+        public async Task EnsureMultiRoomBookableAsync(int quotationId)
         {
-            if (await IsStoredMultiRoomAsync(quotationId)) throw new MultiRoomNotAvailableException();
+            if (!await IsStoredMultiRoomAsync(quotationId)) return;   // single room: the booking-rooms repository is never read
+            if (!await BookingRoomsSetUpAsync()) throw new MultiRoomNotAvailableException(MultiRoomBooking.NotSetUpMessage);
+        }
+
+        /// <summary>True once MRQ_03 to MRQ_14 have run (never throws: a problem reading it means "not set up", so nothing is converted to a first-room-only booking).</summary>
+        private async Task<bool> BookingRoomsSetUpAsync()
+        {
+            if (_bookingRooms == null) return false;
+            try { return await _bookingRooms.IsSetUpAsync(); } catch (Exception) { return false; }
         }
 
         public async Task<string?> GetRoomsLabelAsync(int quotationId)
@@ -1614,7 +1625,7 @@ namespace WorkNest.Application.Services
 
         public async Task<IDictionary<string, object?>> ConvertQuotationToBookingAsync(int quotationId, int? createdById)
         {
-            await EnsureNotMultiRoomAsync(quotationId);   // R14: no booking from a multi-room quotation until stage 3
+            await EnsureMultiRoomBookableAsync(quotationId);   // a multi-room quotation converts only once MRQ_03 to MRQ_14 have run
             var result = await _db.ConvertQuotationToBookingAsync(quotationId, createdById);
             if (result.TryGetValue("ErrorMessage", out var err) && err is not null && !string.IsNullOrWhiteSpace(err.ToString()))
                 throw new InvalidOperationException(err.ToString());

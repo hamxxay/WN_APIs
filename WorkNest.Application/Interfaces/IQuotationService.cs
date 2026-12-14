@@ -16,10 +16,11 @@ namespace WorkNest.Application.Interfaces
         Task<(IEnumerable<QuotationResponse> Items, int Total)> GetQuotationsByCustomerPageAsync(int customerId, int? page, int? limit, bool sentToCustomerOnly = false);
         Task<IDictionary<string, object?>> ConvertQuotationToBookingAsync(int quotationId, int? createdById);
         /// <summary>
-        /// Ruling R14: throws <see cref="WorkNest.Application.Helpers.MultiRoomNotAvailableException"/> (400) for a multi-room quotation (DiscountMode set):
-        /// its agreement is not signed or converted to a booking until stage 3 (generating, sending and viewing it are open). A single-room quotation (or before MRQ_01) passes.
+        /// A multi-room quotation (DiscountMode set) is signed and converted to one booking only once the booking scripts (MRQ_03 to MRQ_14) have run:
+        /// until then throws <see cref="WorkNest.Application.Helpers.MultiRoomNotAvailableException"/> (400) with
+        /// <see cref="WorkNest.Application.Helpers.MultiRoomBooking.NotSetUpMessage"/>. A single-room quotation (or before MRQ_01) passes without reading the booking rooms.
         /// </summary>
-        Task EnsureNotMultiRoomAsync(int quotationId);
+        Task EnsureMultiRoomBookableAsync(int quotationId);
         /// <summary>The room names of a stored multi-room quotation in sort order ("Room 101, Room 204"); null for a single-room quotation or before MRQ_01.</summary>
         Task<string?> GetRoomsLabelAsync(int quotationId);
         Task SendQuotationEmailAsync(int quotationId, string? overrideEmail);
