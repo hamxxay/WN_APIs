@@ -415,9 +415,14 @@ namespace WorkNest.Application.Services
             result ??= new Dictionary<string, object?>();
 
             // A room of a multi-room booking: an already enrolled person also needs this room's door machines.
-            if (_rooms != null && await _rooms.IsMultiRoomDetailAsync(request.BookingDetailId))
+            // The assignment is already saved: nothing here may fail it, including the multi-room check itself.
+            if (_rooms != null)
             {
-                try { result["RoomAccess"] = await _hikEnrollment.ExtendToRoomAsync(request.BookingDetailId, request.PersonId); }
+                try
+                {
+                    if (await _rooms.IsMultiRoomDetailAsync(request.BookingDetailId))
+                        result["RoomAccess"] = await _hikEnrollment.ExtendToRoomAsync(request.BookingDetailId, request.PersonId);
+                }
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Door access for the new room failed for booking detail {BookingDetailId}, person {PersonId}", request.BookingDetailId, request.PersonId);

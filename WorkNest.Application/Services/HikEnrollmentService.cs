@@ -437,10 +437,6 @@ namespace WorkNest.Application.Services
                 return prep;
             }
 
-            prep.EmployeeNo = await AllocateMachineIdAsync(prep.Context, devices.Where(d => d.Online));
-            prep.Result.MachineId = prep.EmployeeNo;
-            (prep.ValidBegin, prep.ValidEnd) = ValidityWindow(prep.Context);
-
             // Entrance machines: one record across all of the person's active bookings —
             // earliest start, latest end, allowed if ANY booking allows them (WN-034).
             var roomIds = roomDevices.Select(d => d.Id).ToHashSet();
@@ -460,6 +456,11 @@ namespace WorkNest.Application.Services
                         if (known.Add(d.Id)) devices.Add(d);
                 }
             }
+            // Allocated only now, so a new number is checked on every machine the person will be put on, sibling rooms included.
+            prep.EmployeeNo = await AllocateMachineIdAsync(prep.Context, devices.Where(d => d.Online));
+            prep.Result.MachineId = prep.EmployeeNo;
+            (prep.ValidBegin, prep.ValidEnd) = ValidityWindow(prep.Context);
+
             var windows = allBookings.Select(ValidityWindow).ToList();
             prep.EntranceBegin = windows.Min(w => w.Begin)!;
             prep.EntranceEnd = windows.Max(w => w.End)!;
