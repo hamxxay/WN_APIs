@@ -21,6 +21,8 @@ namespace WorkNest.Application.Interfaces
         public ScheduleInvoiceFigures Figures { get; init; } = new();
         /// <summary>True when any month of the booking's table is invoiced already (the first invoice has been made).</summary>
         public bool AnyRowInvoiced { get; init; }
+        /// <summary>The room lines of a multi-room booking's invoice (stage 4); null for a single-room booking, whose invoice is built as before.</summary>
+        public MultiRoomInvoice? Rooms { get; init; }
     }
 
     /// <summary>
