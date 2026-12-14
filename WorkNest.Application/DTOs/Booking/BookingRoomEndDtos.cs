@@ -14,7 +14,7 @@ namespace WorkNest.Application.DTOs.Booking
         public List<BookingRoomDto> Rooms { get; set; } = new();
     }
 
-    public record RoomEndInvoice(int Id, string Number, DateTime PeriodStart, DateTime PeriodEnd, decimal GrandTotal, decimal PaidTotal, string? ApprovalStatus, int StatusId, decimal SecurityDepositAmount);
+    public record RoomEndInvoice(int Id, string Number, DateTime PeriodStart, DateTime PeriodEnd, decimal GrandTotal, decimal PaidTotal, string? ApprovalStatus, int StatusId, decimal SecurityDepositAmount, DateTime? CreatedOn = null);
 
     /// <summary>What happens to the booking's invoices when one room ends. Rebill = Delete + Cancel in period order.</summary>
     public record RoomEndInvoicePlan(IReadOnlyList<RoomEndInvoice> Delete, IReadOnlyList<RoomEndInvoice> Cancel, IReadOnlyList<RoomEndInvoice> Attention)

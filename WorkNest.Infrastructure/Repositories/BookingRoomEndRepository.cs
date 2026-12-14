@@ -102,7 +102,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             var list = new List<RoomEndInvoice>();
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd(@"SELECT i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd, i.GrandTotal, i.PaidTotal, i.ApprovalStatus, i.StatusId, i.SecurityDepositAmount
+            await using var cmd = Cmd(@"SELECT i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd, i.GrandTotal, i.PaidTotal, i.ApprovalStatus, i.StatusId, i.SecurityDepositAmount, i.CreatedOn
                 FROM dbo.WN_Invoices i WITH (NOLOCK)
                 WHERE i.BookingId = @b AND i.BillingPeriodStart IS NOT NULL AND i.BillingPeriodEnd IS NOT NULL
                   AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0
@@ -111,7 +111,8 @@ namespace WorkNest.Infrastructure.Repositories
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
                 list.Add(new RoomEndInvoice(Convert.ToInt32(r["Id"]), Str(r["InvoiceNumber"]) ?? "", ((DateTime)r["BillingPeriodStart"]).Date, ((DateTime)r["BillingPeriodEnd"]).Date,
-                    Dec(r["GrandTotal"]), Dec(r["PaidTotal"]), Str(r["ApprovalStatus"]), Convert.ToInt32(r["StatusId"]), Dec(r["SecurityDepositAmount"])));
+                    Dec(r["GrandTotal"]), Dec(r["PaidTotal"]), Str(r["ApprovalStatus"]), Convert.ToInt32(r["StatusId"]), Dec(r["SecurityDepositAmount"]),
+                    r["CreatedOn"] is DateTime created ? created : null));
             return list;
         }
 
@@ -287,6 +288,14 @@ namespace WorkNest.Infrastructure.Repositories
 
         // ---- stop ----------------------------------------------------------------------------------------------------------------
 
+        /// <summary>Held to the end of the stop transaction, so two ends of the same booking run one after the other.</summary>
+        public const string LockBookingSql = "SELECT 1 FROM dbo.WN_Bookings WITH (UPDLOCK, HOLDLOCK) WHERE Id = @b;";
+
+        /// <summary>1 when another room of the booking is not Ended (the last-room rule, as BookingRoomEndRules.Validate), else 0.</summary>
+        public const string OtherLiveRoomSql = @"IF EXISTS (SELECT 1 FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid
+                WHERE b.Id = @b AND d.Id <> @d AND d.SpaceId IS NOT NULL AND ISNULL(d.IsDeleted, 0) = 0 AND ISNULL(d.RoomStatus, N'Active') <> N'Ended')
+                SELECT 1 ELSE SELECT 0;";
+
         public async Task<(int EndId, int? DepositRequestId)> ApplyRoomStopAsync(RoomStopWrite w, CancellationToken ct = default)
         {
             string action = Normalise(w.Deposit.Action);
@@ -296,6 +305,13 @@ namespace WorkNest.Infrastructure.Repositories
             await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
             try
             {
+                // 0. Lock the booking: a concurrent end of another room waits here, then sees this room Ended (the last-room re-check below).
+                await using (var cmd = Cmd(LockBookingSql, c, tx))
+                {
+                    cmd.Parameters.AddWithValue("@b", w.BookingId);
+                    await cmd.ExecuteScalarAsync(ct);
+                }
+
                 // 1. The end row. A double submit hits UX_WN_BookingRoomEnds_Live (one live end per room).
                 int endId;
                 await using (var cmd = Cmd(@"DECLARE @ids TABLE (Id INT);
@@ -328,6 +344,14 @@ namespace WorkNest.Infrastructure.Repositories
                     cmd.Parameters.AddWithValue("@d", w.BookingDetailId);
                     cmd.Parameters.Add("@EndDate", SqlDbType.Date).Value = w.EndDate.Date;
                     if (Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) == 0) throw new BookingEndException(BookingRoomEndRules.AlreadyEnded);
+                }
+
+                // 2b. The last-room rule again, under the lock: another room must still be held.
+                await using (var cmd = Cmd(OtherLiveRoomSql, c, tx))
+                {
+                    cmd.Parameters.AddWithValue("@b", w.BookingId);
+                    cmd.Parameters.AddWithValue("@d", w.BookingDetailId);
+                    if (Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) == 0) throw new BookingEndException(BookingRoomEndRules.LastRoom);
                 }
 
                 // 3. The room's rows after the end date (un-invoiced only) and the row that holds the end date (cut), combined rows in step.
