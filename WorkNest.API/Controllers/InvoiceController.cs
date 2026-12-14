@@ -1041,6 +1041,7 @@ namespace WorkNest.API.Controllers
                     lineCmd.Parameters.AddWithValue("@DiscountAmount", line.DiscountAmount);
                     lineCmd.Parameters.AddWithValue("@TaxRate", line.TaxRate);
                     lineCmd.Parameters.AddWithValue("@SortOrder", sortOrder++);
+                    if (line.BookingDetailId != null) lineCmd.Parameters.AddWithValue("@BookingDetailId", line.BookingDetailId.Value);   // multi-room room line only
 
                     await lineCmd.ExecuteNonQueryAsync();
                 }
@@ -2838,6 +2839,8 @@ namespace WorkNest.API.Controllers
         public decimal DiscountAmount { get; set; } = 0;
         public decimal TaxRate { get; set; } = 0.16m;
         public byte ChargeTypeId { get; set; } = 1;
+        /// <summary>The room (WN_BookingDetails.Id) of a multi-room invoice's rent line (MRQ_41 / MRQ_42); null on every other line, and then not sent.</summary>
+        public int? BookingDetailId { get; set; }
     }
 
     public class GenerateRecurringInvoiceRequest

@@ -102,6 +102,7 @@ namespace WorkNest.API.Services
         {
             var f = src.Figures;
             var b = src.Booking;
+            if (src.Rooms != null) spaceName = src.Rooms.RoomsLabel;   // multi-room: the notes and the deposit line name every room
             var dto = new CreateCustomInvoiceDto
             {
                 BookingId = bookingId,
@@ -131,6 +132,12 @@ namespace WorkNest.API.Services
                 Lines = new List<CreateCustomInvoiceLineDto>(),
                 OfferSnapshotForInvoice = InvoiceOffer(src)
             };
+            if (src.Rooms != null)
+            {
+                dto.Lines.AddRange(RoomLines(src.Rooms));
+                if (f.Deposit > 0) dto.Lines.Add(DepositLine(spaceName, f.Deposit));
+                return dto;
+            }
             if (f.RentAfterDiscount > 0)
                 dto.Lines.Add(new CreateCustomInvoiceLineDto
                 {
@@ -150,6 +157,41 @@ namespace WorkNest.API.Services
                     Quantity = 1, UnitPrice = 0m, DiscountAmount = 0m, TaxRate = 0m, ChargeTypeId = 1
                 });
             return dto;
+        }
+
+        /// <summary>The rent lines of a multi-room invoice, one to one with <see cref="MultiRoomInvoice.AllLines"/>: each room's gross rent with its discount, then the "Discount on total" line.</summary>
+        public static List<CreateCustomInvoiceLineDto> RoomLines(MultiRoomInvoice rooms) =>
+            rooms.AllLines.Select(l => new CreateCustomInvoiceLineDto
+            {
+                Description = l.Description, Quantity = l.Quantity, UnitPrice = l.UnitPrice, DiscountAmount = l.DiscountAmount,
+                TaxRate = 0m, ChargeTypeId = l.ChargeTypeId, BookingDetailId = l.BookingDetailId
+            }).ToList();
+
+        private static CreateCustomInvoiceLineDto DepositLine(string spaceName, decimal deposit) => new()
+        {
+            Description = $"Security Deposit (Refundable - {spaceName})",
+            Quantity = 1, UnitPrice = deposit, DiscountAmount = 0m, TaxRate = 0m, ChargeTypeId = 2
+        };
+
+        /// <summary>
+        /// The lines the Billing Automation job writes for one schedule month. Single room: the net rent line (when RentAfterDiscount &gt; 0 or there is
+        /// no deposit) and the deposit line, as before. Multi-room: <see cref="RoomLines"/>, then one deposit line naming every room.
+        /// </summary>
+        public static List<CreateCustomInvoiceLineDto> JobLines(ScheduleInvoiceSource src, string? spaceName)
+        {
+            var f = src.Figures;
+            var lines = new List<CreateCustomInvoiceLineDto>();
+            if (src.Rooms != null)
+            {
+                lines.AddRange(RoomLines(src.Rooms));
+                if (f.Deposit > 0) lines.Add(DepositLine(src.Rooms.RoomsLabel, f.Deposit));
+                return lines;
+            }
+            if (f.RentAfterDiscount > 0 || f.Deposit <= 0)
+                lines.Add(new CreateCustomInvoiceLineDto { Description = RentDescription(f), Quantity = 1m, UnitPrice = f.RentAfterDiscount, DiscountAmount = 0m, TaxRate = 0m, ChargeTypeId = 1 });
+            if (f.Deposit > 0)
+                lines.Add(DepositLine(spaceName ?? "Workspace", f.Deposit));
+            return lines;
         }
 
         /// <summary>Overwrites the engine's figures with the rows' sums, so the preview, the lines and the invoice all follow the table.</summary>
@@ -232,11 +274,41 @@ namespace WorkNest.API.Services
         /// <paramref name="requireInvoicedMonth"/>: refuse to bill the first month of a table that has no invoiced month yet (the first invoice
         /// has its own path), answered as <see cref="RentScheduleJobOutcome.Skipped"/> with a message.
         /// </summary>
+        /// <summary>
+        /// A multi-room booking without rent schedule rows is never billed by dbo.WN_Invoice_CreateRecurring (it would bill one room): Skipped with
+        /// <see cref="MultiRoomInvoiceMath.NoScheduleMessage"/>. Null for any other booking (NotScheduled, as before).
+        /// </summary>
+        public static RentScheduleJobResult? MultiRoomGuard(bool isMultiRoom) =>
+            isMultiRoom ? new(RentScheduleJobOutcome.Skipped, MultiRoomInvoiceMath.NoScheduleMessage) : null;
+
+        private static async Task<RentScheduleJobResult> NotScheduledAsync(SqlConnection conn, int bookingId, Microsoft.Extensions.Logging.ILogger log, CancellationToken ct)
+        {
+            var guard = MultiRoomGuard(await MultiRoomInvoiceRepository.IsMultiRoomAsync(conn, null, bookingId, ct));
+            if (guard == null) return new(RentScheduleJobOutcome.NotScheduled);
+            log.LogWarning("Booking {BookingId} has several rooms but no rent schedule rows; not invoiced.", bookingId);
+            return guard;
+        }
+
         public static async Task<RentScheduleJobResult> TryBillNextRowDetailedAsync(SqlConnection conn, string connectionString, IBookingScheduleService schedule,
             int bookingId, DateTime today, Microsoft.Extensions.Logging.ILogger log, CancellationToken ct, bool requireInvoicedMonth = false)
         {
+            try
+            {
+                return await BillNextRowAsync(conn, connectionString, schedule, bookingId, today, log, ct, requireInvoicedMonth);
+            }
+            catch (BookingScheduleRuleException e)
+            {
+                // A multi-room booking before MRQ_41 / MRQ_42: refused with the message, never billed as one room (nor by the procedure).
+                log.LogWarning("Booking {BookingId}: {Message}", bookingId, e.Message);
+                return new(RentScheduleJobOutcome.Skipped, e.Message);
+            }
+        }
+
+        private static async Task<RentScheduleJobResult> BillNextRowAsync(SqlConnection conn, string connectionString, IBookingScheduleService schedule,
+            int bookingId, DateTime today, Microsoft.Extensions.Logging.ILogger log, CancellationToken ct, bool requireInvoicedMonth)
+        {
             // Cheap look first (no lock for the many bookings without a table).
-            if (!(await schedule.GetNextInvoiceSourceAsync(bookingId, ct)).HasSchedule) return new(RentScheduleJobOutcome.NotScheduled);
+            if (!(await schedule.GetNextInvoiceSourceAsync(bookingId, ct)).HasSchedule) return await NotScheduledAsync(conn, bookingId, log, ct);
 
             await using var guard = await RentScheduleLock.AcquireAsync(connectionString, bookingId, 15000, ct);
             if (guard == null)
@@ -246,7 +318,7 @@ namespace WorkNest.API.Services
             }
 
             var (has, next) = await schedule.GetNextInvoiceSourceAsync(bookingId, ct);
-            if (!has) return new(RentScheduleJobOutcome.NotScheduled);
+            if (!has) return await NotScheduledAsync(conn, bookingId, log, ct);
             if (next == null)
             {
                 log.LogInformation("Booking {BookingId}: every month of the rent schedule is invoiced.", bookingId);
@@ -270,6 +342,7 @@ namespace WorkNest.API.Services
                     if (existing != null)
                     {
                         await RentScheduleBookingRepository.MarkRowsInvoicedAsync(conn, null, bookingId, f.RowNos, existing.Value, ct);
+                        if (next.Rooms != null) await MultiRoomInvoiceRepository.MarkRoomRowsInvoicedAsync(conn, null, bookingId, f.RowNos, existing.Value, ct);
                         log.LogInformation("Invoice {InvoiceId} already exists for booking {BookingId} period {Start:yyyy-MM-dd} to {End:yyyy-MM-dd}; linked to the rent schedule row.", existing, bookingId, f.PeriodStart, f.PeriodEnd);
                     }
                     return new(RentScheduleJobOutcome.Skipped, existing != null ? "This period was already invoiced; the invoice is now linked to the rent schedule." : "An invoice already exists for this period.", existing);
@@ -280,7 +353,8 @@ namespace WorkNest.API.Services
             string number = baseNumber;
             for (int seq = 2; await InvoiceNumberExistsAsync(conn, number, ct); seq++) number = $"{baseNumber}-R{seq}";
             var due = new DateTime(today.Year, today.Month, DateTime.DaysInMonth(today.Year, today.Month));
-            string notes = $"Recurring Invoice for Period {f.PeriodStart:yyyy-MM-dd} to {f.PeriodEnd:yyyy-MM-dd}{RentScheduleInvoiceShape.CreditNote(f)}";
+            string notes = $"Recurring Invoice for Period {f.PeriodStart:yyyy-MM-dd} to {f.PeriodEnd:yyyy-MM-dd}{RentScheduleInvoiceShape.CreditNote(f)}"
+                + (next.Rooms != null ? $" - {next.Rooms.RoomsLabel}" : "");
 
             var invoiceOffer = RentScheduleInvoiceShape.InvoiceOffer(next);   // OFFER_02: read before the transaction opens (the snapshot is on the source)
             using var tx = conn.BeginTransaction();
@@ -353,10 +427,8 @@ namespace WorkNest.API.Services
                 }
 
                 short sort = 1;
-                if (f.RentAfterDiscount > 0 || f.Deposit <= 0)
-                    await InsertLineAsync(conn, tx, invoiceId, 1, RentScheduleInvoiceShape.RentDescription(f), 1m, f.RentAfterDiscount, sort++, ct);
-                if (f.Deposit > 0)
-                    await InsertLineAsync(conn, tx, invoiceId, 2, $"Security Deposit (Refundable - {b.SpaceName ?? "Workspace"})", 1m, f.Deposit, sort++, ct);
+                foreach (var line in RentScheduleInvoiceShape.JobLines(next, b.SpaceName))
+                    await InsertLineAsync(conn, tx, invoiceId, line.ChargeTypeId, line.Description, line.Quantity, line.UnitPrice, sort++, ct, line.DiscountAmount, line.BookingDetailId);
 
                 using (var upd = new SqlCommand("dbo.WN_UpdateInvoiceBreakdown", conn, tx) { CommandType = CommandType.StoredProcedure })
                 {
@@ -400,6 +472,8 @@ namespace WorkNest.API.Services
 
                 if (!await RentScheduleBookingRepository.MarkRowsInvoicedAsync(conn, tx, bookingId, f.RowNos, invoiceId, ct))
                     throw new InvalidOperationException($"The rent schedule rows of booking {bookingId} were invoiced meanwhile; nothing was billed.");
+                if (next.Rooms != null)
+                    await MultiRoomInvoiceRepository.MarkRoomRowsInvoicedAsync(conn, tx, bookingId, f.RowNos, invoiceId, ct);
 
                 await tx.CommitAsync(ct);
                 log.LogInformation("Generated rent schedule invoice {InvoiceNo} (ID: {InvoiceId}) for Booking {BookingId}, rows {Rows}. Total: PKR {Total}.", generatedNumber, invoiceId, bookingId, string.Join(",", f.RowNos), f.GrandTotal);
@@ -412,7 +486,8 @@ namespace WorkNest.API.Services
             }
         }
 
-        private static async Task InsertLineAsync(SqlConnection conn, SqlTransaction tx, int invoiceId, byte chargeTypeId, string description, decimal qty, decimal unitPrice, short sort, CancellationToken ct)
+        private static async Task InsertLineAsync(SqlConnection conn, SqlTransaction tx, int invoiceId, byte chargeTypeId, string description, decimal qty, decimal unitPrice, short sort, CancellationToken ct,
+            decimal discountAmount = 0m, int? bookingDetailId = null)
         {
             using var cmd = new SqlCommand("dbo.WN_InsertInvoiceLine", conn, tx) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("@InvoiceId", invoiceId);
@@ -420,9 +495,10 @@ namespace WorkNest.API.Services
             cmd.Parameters.AddWithValue("@Description", description);
             cmd.Parameters.AddWithValue("@Quantity", qty);
             cmd.Parameters.AddWithValue("@UnitPrice", unitPrice);
-            cmd.Parameters.AddWithValue("@DiscountAmount", 0m);
+            cmd.Parameters.AddWithValue("@DiscountAmount", discountAmount);
             cmd.Parameters.AddWithValue("@TaxRate", 0m);
             cmd.Parameters.AddWithValue("@SortOrder", sort);
+            if (bookingDetailId != null) cmd.Parameters.AddWithValue("@BookingDetailId", bookingDetailId.Value);   // multi-room room line only (MRQ_42)
             await cmd.ExecuteNonQueryAsync(ct);
         }
 
