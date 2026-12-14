@@ -545,12 +545,16 @@ namespace WorkNest.Infrastructure.Repositories
         /// The first row of the convert procedure's first result set; but MRQ_05 can answer a later error row (BookingId NULL, ErrorMessage set,
         /// the transaction rolled back) AFTER the success row WN_Bookings_Insert returned. Every later result set is read, and such an error row
         /// replaces the success row, so a rolled-back conversion never reports its booking id.
+        /// A first row that already carries an ErrorMessage is answered at once, with no further result set read: after WN_Bookings_Insert
+        /// rolls back, the next result set only raises the "transaction count" error (266), which would hide the clean message.
         /// </summary>
         public static async Task<Dictionary<string, object?>> ReadConvertResultAsync(System.Data.Common.DbDataReader r)
         {
             var result = new Dictionary<string, object?>();
             if (await r.ReadAsync())
                 result = new Dictionary<string, object?>(ToDict(r), StringComparer.OrdinalIgnoreCase);
+            if (result.TryGetValue("ErrorMessage", out var firstErr) && firstErr != null && firstErr is not DBNull && !string.IsNullOrWhiteSpace(firstErr.ToString()))
+                return result;
             while (await r.NextResultAsync())
             {
                 if (!await r.ReadAsync()) continue;
