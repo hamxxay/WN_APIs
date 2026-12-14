@@ -217,6 +217,9 @@ namespace WorkNest.Application.Services.BookingEnds
             if (end == null || end.BookingId != bookingId) throw new BookingEndException(NoSuchEnd, notFound: true);
             if (end.State != Scheduled || IsDue(end, _clock.Today.Date)) throw new BookingEndException(BookingEndService.AlreadyCarriedOut);
 
+            // The room may have been booked again for after the end date: refused before anything changes (checked again in UndoRoomStopAsync).
+            if (await _roomEnds.GetTakenRoomAsync(endId) is string taken) throw new BookingEndException(BookingEndService.SpaceTakenMessage(taken));
+
             // The deposit request: refused once approved; a pending one is rejected.
             string? depositStatus = end.DepositAdjustmentId is int adjId ? await _roomEnds.GetDepositRequestStatusAsync(adjId) : null;
             if (string.Equals(depositStatus, "Approved", StringComparison.OrdinalIgnoreCase)) throw new BookingEndException(DepositApproved);

@@ -6951,6 +6951,9 @@ END";
             try
             {
                 await using var c = await Open();
+                // Also here, not only in the procedure: before MRQ_80 it does not see a space held as an extra room of a several-room booking.
+                if (await SpaceHoldCheck.ForExtensionAsync(c, bookingId, newEndDate) is string taken)
+                    return (false, $"{taken} is already booked for another customer in the added period.");
                 await using var cmd = SP("dbo.WN_Bookings_Extend", c);
                 cmd.Parameters.AddWithValue("@BookingId", bookingId);
                 cmd.Parameters.Add("@NewEndDate", SqlDbType.Date).Value = newEndDate.Date;

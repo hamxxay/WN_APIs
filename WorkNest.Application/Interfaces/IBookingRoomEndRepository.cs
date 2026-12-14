@@ -52,9 +52,13 @@ namespace WorkNest.Application.Interfaces
         /// <summary>State Cancelled with the reason in DoorResultJson; only while Scheduled. False when it was no longer Scheduled.</summary>
         Task<bool> SupersedeAsync(int endId, string resultJson, CancellationToken ct = default);
 
+        /// <summary>The room's name when another booking holds it in the period cancelling this end would give back; null when it is free.</summary>
+        Task<string?> GetTakenRoomAsync(int endId, CancellationToken ct = default);
+
         /// <summary>
         /// One transaction: the detail back to Active (RoomEndDate NULL), the snapshot rows that are now missing or un-invoiced restored (combined rows
-        /// adjusted by the difference), then State Cancelled. Throws <see cref="BookingEndException"/> (AlreadyCarriedOut) when no longer Scheduled.
+        /// adjusted by the difference), then State Cancelled. Throws <see cref="BookingEndException"/> (AlreadyCarriedOut) when no longer Scheduled,
+        /// or when another booking took the room meanwhile.
         /// </summary>
         Task UndoRoomStopAsync(int endId, int? userId, CancellationToken ct = default);
 

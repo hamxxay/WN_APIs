@@ -18,6 +18,27 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
             QuestPDF.Settings.License = LicenseType.Community;
         }
 
+        /// <summary>Content sizes tried, largest first. Below 85% the 8 pt terms are too small to read.</summary>
+        private static readonly float[] OnePageScales = { 1f, 0.95f, 0.9f, 0.85f };
+
+        /// <summary>
+        /// The document at the largest size that fits one page, so the last terms do not spill onto an almost empty second page.
+        /// One that cannot fit (many rooms, long remarks) keeps its normal size, and its terms box moves to the next page whole.
+        /// </summary>
+        private static byte[] FitTermsOnOnePage(Func<float, byte[]> render)
+        {
+            byte[]? fullSize = null;
+            foreach (var scale in OnePageScales)
+            {
+                var pdf = render(scale);
+                fullSize ??= pdf;
+                using var ms = new MemoryStream(pdf);
+                using var doc = PdfSharpCore.Pdf.IO.PdfReader.Open(ms, PdfSharpCore.Pdf.IO.PdfDocumentOpenMode.InformationOnly);
+                if (doc.PageCount <= 1) return pdf;
+            }
+            return fullSize!;
+        }
+
         public byte[] GenerateQuotationPdf(QuotationResponse q)
         {
             if (q.Fields == null || q.Fields.Count == 0)
@@ -27,10 +48,9 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
 
             // Always the original layout; a rent schedule table is printed in the agreement (Annexure C), and its first billing period
             // gives this layout its figures.
-            var combinedSchedule = q.Schedule;
             q = QuotationOldStyle.FirstBillingView(q);
 
-            // A multi-room quotation lists its rooms; the first billing period figures then come from each room's own table.
+            // A multi-room quotation has a rent line per room; the first billing period figures then come from each room's own table.
             bool multiRoom = q.Rooms is { Count: >= 2 };
             var rooms = q.Rooms ?? new List<QuotationRoomDto>();
             if (multiRoom) MultiRoomDetails(q, rooms);
@@ -38,7 +58,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
             string spaceType = q.SpaceType;
             if (string.IsNullOrWhiteSpace(spaceType)) spaceType = "MeetingRoom";
 
-            return Document.Create(container =>
+            return FitTermsOnOnePage(scale => Document.Create(container =>
             {
                 container.Page(page =>
                 {
@@ -48,7 +68,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
 
                     page.Header().Element(ComposeHeader);
 
-                    page.Content().Column(col =>
+                    page.Content().Scale(scale).Column(col =>
                     {
                         col.Spacing(12);
 
@@ -266,8 +286,6 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                         //     }
                         // });
 
-                        if (multiRoom) col.Item().Element(c => ComposeRooms(c, q, rooms));
-
                         col.Item().Table(table =>
                         {
                             table.ColumnsDefinition(cols =>
@@ -470,12 +488,6 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             }
                         });
 
-                        if (multiRoom && combinedSchedule is { Rows.Count: > 0 })
-                        {
-                            col.Item().Text("Rent by year (monthly, after discount)").Bold().FontSize(9).FontColor("#000000");
-                            col.Item().Element(RentScheduleTable.MultiRoom(rooms, combinedSchedule));
-                        }
-
                         if (!string.IsNullOrWhiteSpace(q.Remarks))
                         {
                             col.Item().Background("#f5f5f5").Padding(10).Column(c =>
@@ -485,7 +497,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             });
                         }
 
-                        col.Item().PaddingTop(8).Border(1).BorderColor("#dee2e6").Background("#f8f9fa").Padding(10).Column(tc =>
+                        col.Item().ShowEntire().PaddingTop(8).Border(1).BorderColor("#dee2e6").Background("#f8f9fa").Padding(10).Column(tc =>
                         {
                             tc.Item().Text("Terms & Conditions").Bold().FontSize(9).FontColor("#495057");
                             tc.Spacing(2);
@@ -548,7 +560,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
 
                     page.Footer().Element(ComposeFooter);
                 });
-            }).GeneratePdf();
+            }).GeneratePdf());
         }
 
         /// <summary>One RoomRent line per room, worked out from the room's own first billing period (the shared view gives every line the combined figures).</summary>
@@ -578,75 +590,6 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
             q.Details = lines;
         }
 
-        /// <summary>The Rooms table (Room, Seats, Per seat, Monthly rent, and Discount in PerRoom mode) and the monthly total.</summary>
-        private static void ComposeRooms(IContainer container, QuotationResponse q, List<QuotationRoomDto> rooms)
-        {
-            bool perRoom = !string.Equals(q.DiscountMode, "Total", StringComparison.OrdinalIgnoreCase);
-            decimal monthlyTotal = rooms.Sum(r => r.MonthlyPrice);
-            // Total mode: the % is stored on every room (the header is Amount / 0%).
-            decimal totalPct = perRoom ? 0m : (rooms[0].DiscountValue ?? 0m);
-
-            container.Column(c =>
-            {
-                c.Spacing(4);
-                c.Item().Text("Rooms").FontSize(9).Bold().FontColor("#000000");
-                c.Item().Table(table =>
-                {
-                    table.ColumnsDefinition(cols =>
-                    {
-                        cols.RelativeColumn(4);
-                        cols.RelativeColumn(1);
-                        cols.RelativeColumn(2);
-                        cols.RelativeColumn(2);
-                        if (perRoom) cols.RelativeColumn(2);
-                    });
-                    var heads = perRoom ? new[] { "Room", "Seats", "Per seat", "Monthly rent", "Discount" } : new[] { "Room", "Seats", "Per seat", "Monthly rent" };
-                    table.Header(header =>
-                    {
-                        for (int i = 0; i < heads.Length; i++)
-                        {
-                            var cell = header.Cell().Border(1).BorderColor("#000000").Background(Colors.White).Padding(6);
-                            if (i == 0) cell.Text(heads[i]).FontColor("#000000").Bold().FontSize(9);
-                            else cell.AlignRight().Text(heads[i]).FontColor("#000000").Bold().FontSize(9);
-                        }
-                    });
-                    bool alt = false;
-                    foreach (var r in rooms.OrderBy(x => x.SortOrder))
-                    {
-                        var bg = alt ? "#f9f9f9" : "#ffffff";
-                        table.Cell().Background(bg).Padding(6).Text(r.SpaceName ?? r.SpaceCode ?? "-");
-                        table.Cell().Background(bg).Padding(6).AlignRight().Text(r.Seats.ToString());
-                        table.Cell().Background(bg).Padding(6).AlignRight().Text($"PKR {r.PerSeatPrice:N0}");
-                        table.Cell().Background(bg).Padding(6).AlignRight().Text($"PKR {r.MonthlyPrice:N0}");
-                        if (perRoom)
-                        {
-                            decimal v = r.DiscountValue ?? 0m;
-                            string disc = v <= 0m ? "-" : (string.Equals(r.DiscountType, "Percentage", StringComparison.OrdinalIgnoreCase) ? $"{v:0.##}%" : $"PKR {v:N0}");
-                            table.Cell().Background(bg).Padding(6).AlignRight().Text(disc);
-                        }
-                        alt = !alt;
-                    }
-                });
-                c.Item().AlignRight().Column(t =>
-                {
-                    t.Spacing(3);
-                    t.Item().Row(r =>
-                    {
-                        r.ConstantItem(220).AlignRight().Text("Monthly total:");
-                        r.ConstantItem(120).PaddingRight(6).AlignRight().Text($"PKR {monthlyTotal:N0}").Bold();
-                    });
-                    if (!perRoom && totalPct > 0m)
-                    {
-                        t.Item().Row(r =>
-                        {
-                            r.ConstantItem(220).AlignRight().Text($"Discount on total ({totalPct:0.##}%):").FontColor("#000000");
-                            r.ConstantItem(120).PaddingRight(6).AlignRight().Text($"- PKR {Math.Round(monthlyTotal * totalPct / 100m, 2):N0}").FontColor("#000000");
-                        });
-                    }
-                });
-            });
-        }
-
         public byte[] GenerateBookingConfirmationPdf(ChallanResponseDto c)
         {
             if (c.Fields == null || c.Fields.Count == 0)
@@ -657,7 +600,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
             string spaceType = c.SpaceType;
             if (string.IsNullOrWhiteSpace(spaceType)) spaceType = c.IsMeetingRoom ? "MeetingRoom" : "SharedSpace";
 
-            return Document.Create(container =>
+            return FitTermsOnOnePage(scale => Document.Create(container =>
             {
                 container.Page(page =>
                 {
@@ -667,7 +610,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
 
                     page.Header().Element(ComposeHeader);
 
-                    page.Content().Column(col =>
+                    page.Content().Scale(scale).Column(col =>
                     {
                         col.Spacing(12);
 
@@ -796,7 +739,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             {
                                 var bg = alt ? "#f9f9f9" : "#ffffff";
                                 var desc = string.IsNullOrWhiteSpace(line.Description) ? line.ChargeTypeLabel : line.Description;
-                                string officeNo = c.SpaceCode ?? c.SpaceNumber ?? c.SpaceName ?? "-";
+                                string officeNo = c.Rooms != null ? (line.SpaceCode ?? "-") : (c.SpaceCode ?? c.SpaceNumber ?? c.SpaceName ?? "-");   // several rooms: each line has its own
                                 table.Cell().Background(bg).Padding(6).Text(sno++.ToString());
                                 table.Cell().Background(bg).Padding(6).Text(desc);
                                 table.Cell().Background(bg).Padding(6).AlignRight().Text(officeNo);
@@ -840,8 +783,8 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             {
                                 inner.Item().Row(r =>
                                 {
-                                    r.ConstantItem(220).AlignRight().Text($"PST on Support Services ({(c.AppliedTaxPercentage >= 0 ? c.AppliedTaxPercentage : 16.00m):G29}%):" ).FontColor("#000000ff");
-                                    r.ConstantItem(120).PaddingRight(6).AlignRight().Text($"PKR {c.TaxAmount:N0}").FontColor("#000000ff");
+                                    r.ConstantItem(220).AlignRight().Text($"PST on Support Services ({(c.AppliedTaxPercentage >= 0 ? c.AppliedTaxPercentage : 16.00m):G29}%):" ).FontColor("#000000");
+                                    r.ConstantItem(120).PaddingRight(6).AlignRight().Text($"PKR {c.TaxAmount:N0}").FontColor("#000000");
                                 });
                             }
                             if (c.DiscountAmount > 0)
@@ -868,7 +811,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             });
                         }
 
-                        col.Item().PaddingTop(8).Border(1).BorderColor("#dee2e6").Background("#f8f9fa").Padding(10).Column(tc =>
+                        col.Item().ShowEntire().PaddingTop(8).Border(1).BorderColor("#dee2e6").Background("#f8f9fa").Padding(10).Column(tc =>
                         {
                             tc.Item().Text("Terms & Conditions").Bold().FontSize(9).FontColor("#495057");
                             tc.Spacing(2);
@@ -922,7 +865,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
 
                     page.Footer().Element(ComposeFooter);
                 });
-            }).GeneratePdf();
+            }).GeneratePdf());
         }
 
         public byte[] GenerateAdvanceInvoicePdf(WorkNest.Application.DTOs.Payment.AdvanceInvoicePdfDto inv)

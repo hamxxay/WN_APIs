@@ -145,7 +145,8 @@ namespace WorkNest.API.Controllers
             [FromQuery] int? locationId = null,
             [FromQuery] string? status = null,
             [FromQuery] DateTime? from = null,
-            [FromQuery] DateTime? to = null)
+            [FromQuery] DateTime? to = null,
+            [FromQuery] bool amounts = false)   // the bookings screen and its Excel export ask for the Amount column; the pickers (1000 rows) don't
         {
             var filter = new ListFilter { Status = status, From = from, To = to };
             if (filter.HasStatusOrDates)
@@ -155,12 +156,14 @@ namespace WorkNest.API.Controllers
                         (p, l, loc) => lists.GetBookingsAsync(p, l, search, loc, filter));
                     await ScheduledEndDates.PutAsync(BookingEnds, rows);
                     await BookingRoomsDisplay.PutAsync(_rooms, rows);   // several-room bookings (stage 6)
+                    if (amounts) await _bookings.PutInitialPayableAsync(rows);
                     return Ok(new PaginatedResponse<object> { Data = rows, Total = count });
                 });
 
             var (items, total) = await MultiLocationList.FetchAsync(User.ScopedLocations(locationId), page, limit,
                 (p, l, loc) => _bookings.GetBookingsAsync(p, l, search, loc));
             await ScheduledEndDates.PutAsync(BookingEnds, items);
+            if (amounts) await _bookings.PutInitialPayableAsync(items);
             return Ok(new PaginatedResponse<object> { Data = items, Total = total });
         }
 

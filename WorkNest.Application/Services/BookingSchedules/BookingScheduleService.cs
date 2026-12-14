@@ -298,6 +298,27 @@ namespace WorkNest.Application.Services.BookingSchedules
             return src;
         }
 
+        public Task<IReadOnlyDictionary<int, BookingBillingTerms>> GetBillingTermsAsync(IReadOnlyCollection<int> bookingIds, CancellationToken ct = default) =>
+            _repo.GetBillingTermsAsync(bookingIds, ct);
+
+        public async Task<ScheduleInvoiceSource?> GetFirstPeriodAsync(int bookingId, CancellationToken ct = default)
+        {
+            if (!await IsSetUpAsync(ct)) return null;
+            bool multiRoom = _rooms != null && await _rooms.IsMultiRoomAsync(bookingId, ct);
+            if (multiRoom && (_roomInvoices == null || !await _roomInvoices.IsSetUpAsync(ct))) return null;
+            var rows = multiRoom ? await StoredRowsAsync(bookingId, ct) : await _repo.GetRowsAsync(bookingId, ct);
+            if (rows.Count == 0) return null;
+            var info = await _repo.GetBillingInfoAsync(bookingId, ct);
+            if (rows.Count == 0 || info?.StartOn == null || info.IsMeetingRoom) return null;
+            var end = BookingScheduleMath.FirstInvoicePeriod(info.StartOn.Value, info.BillingPeriodMonths).End.Date;
+            var group = rows.OrderBy(r => r.RowNo).TakeWhile(r => r.PeriodEnd.Date <= end).ToList();
+            if (group.Count == 0) return null;
+            var figures = BookingScheduleMath.Figures(group);
+            if (!multiRoom && (figures.HasDifferenceRows || group.Any(r => r.TransferSettled))) return null;
+            var src = new ScheduleInvoiceSource { Booking = info, Rows = group, Figures = figures };
+            return multiRoom ? await WithRoomsAsync(bookingId, src, ct) : src;
+        }
+
         public async Task<(bool HasSchedule, ScheduleInvoiceSource? Next)> GetNextInvoiceSourceAsync(int bookingId, CancellationToken ct = default)
         {
             if (!await IsSetUpAsync(ct)) return (false, null);

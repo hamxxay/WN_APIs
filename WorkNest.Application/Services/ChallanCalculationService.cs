@@ -568,6 +568,41 @@ namespace WorkNest.Application.Services
             c.DiscountAmount = calc.DiscountAmount;
             c.TotalPayable = calc.TotalPayable;
             c.Fields = calc.Fields;
+            if (calc.SpaceType != "MeetingRoom") PutItemLines(c, AdvancePeriodLabel(calc), calc.FirstCycleRent, calc.DiscountAmount, calc.SecurityDeposit);
+        }
+
+        /// <summary>
+        /// The confirmation's item lines from the amounts above: the first period's rent after its discount, and the deposit. The lines stored
+        /// with the booking (WN_BookingLines) hold one seat's price and the whole contract's support services, so they never added up to the
+        /// total. As on a several-room confirmation, the sales tax is only in the totals. Nothing changes when no rent could be worked out.
+        /// </summary>
+        internal static void PutItemLines(ChallanResponseDto c, string period, decimal rentAmount, decimal discount, decimal depositAmount)
+        {
+            if (rentAmount <= 0m) return;
+            var stored = c.Details ?? new List<ChallanLineDto>();
+            var deposit = stored.FirstOrDefault(d => d.ChargeTypeCode.Contains("DEPOSIT", StringComparison.OrdinalIgnoreCase)
+                || (d.Description ?? d.ChargeTypeLabel).Contains("Deposit", StringComparison.OrdinalIgnoreCase));
+            var rent = stored.FirstOrDefault(d => d != deposit && (d.ChargeTypeCode.Contains("RENT", StringComparison.OrdinalIgnoreCase)
+                || d.ChargeTypeLabel.Contains("Rent", StringComparison.OrdinalIgnoreCase)));
+
+            var lines = new List<ChallanLineDto>
+            {
+                new()
+                {
+                    LineId = 1, ChargeTypeCode = rent?.ChargeTypeCode ?? "RENT", ChargeTypeLabel = rent?.ChargeTypeLabel ?? "Rent",
+                    Description = $"Room Rent ({period})", Quantity = 1m, UnitPrice = rentAmount,
+                    DiscountAmount = discount, LineTotal = rentAmount - discount,
+                    AccountId = rent?.AccountId, AccountName = rent?.AccountName, SpaceCode = c.Rooms != null ? c.SpaceCode : null
+                }
+            };
+            if (depositAmount > 0m)
+                lines.Add(new ChallanLineDto
+                {
+                    LineId = 2, ChargeTypeCode = deposit?.ChargeTypeCode ?? "DEPOSIT", ChargeTypeLabel = deposit?.ChargeTypeLabel ?? "Security Deposit",
+                    Description = "Security Deposit (Refundable)", Quantity = 1m, UnitPrice = depositAmount, LineTotal = depositAmount,
+                    AccountId = deposit?.AccountId, AccountName = deposit?.AccountName
+                });
+            c.Details = lines;
         }
 
         /// <summary>

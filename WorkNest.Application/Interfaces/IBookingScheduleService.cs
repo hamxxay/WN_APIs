@@ -50,6 +50,16 @@ namespace WorkNest.Application.Interfaces
         /// </summary>
         Task<ScheduleInvoiceSource?> GetFirstInvoiceSourceAsync(int bookingId, CancellationToken ct = default);
 
+        /// <summary>The support service tax rate and the discount these bookings' invoices use, read together; a booking that can't be read has no entry.</summary>
+        Task<IReadOnlyDictionary<int, BookingBillingTerms>> GetBillingTermsAsync(IReadOnlyCollection<int> bookingIds, CancellationToken ct = default);
+
+        /// <summary>
+        /// A booking's first billing period worked out as its first invoice is (its rent table, so with the discount and the part month), also
+        /// after that period was invoiced (the booking confirmation must not change then). Null without rows, for a meeting room, for a
+        /// single-room booking moved by a space transfer (its rows bill only a difference), or before the scripts ran.
+        /// </summary>
+        Task<ScheduleInvoiceSource?> GetFirstPeriodAsync(int bookingId, CancellationToken ct = default);
+
         /// <summary>The next un-invoiced row of a booking that has rows (null when none / no table). <paramref name="hasSchedule"/> tells "no more months" from "no table".</summary>
         Task<(bool HasSchedule, ScheduleInvoiceSource? Next)> GetNextInvoiceSourceAsync(int bookingId, CancellationToken ct = default);
 

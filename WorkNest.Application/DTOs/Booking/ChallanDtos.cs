@@ -46,6 +46,8 @@ namespace WorkNest.Application.DTOs.Booking
         public decimal LineTotal { get; set; }
         public int? AccountId { get; set; }
         public string? AccountName { get; set; }
+        /// <summary>The room of a several-room booking's rent line; omitted otherwise.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SpaceCode { get; set; }
     }
 
     public class ChallanResponseDto
@@ -112,6 +114,11 @@ namespace WorkNest.Application.DTOs.Booking
         public decimal WithholdingTaxRate { get; set; } = 15.00m;
 
         public List<ChallanLineDto> Details { get; set; } = new();
+
+        /// <summary>Several-room booking only (MultiRoomChallan); omitted for a single-room booking.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<BookingRoomDto>? Rooms { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DiscountMode { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public decimal? DiscountPercent { get; set; }
 
         public decimal TotalPayable { get; set; }
         [JsonIgnore]

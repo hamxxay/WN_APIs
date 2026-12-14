@@ -1,7 +1,7 @@
 MULTI-ROOM BOOKING: SQL RUN ORDER FOR LIVE (branch feature/multi-room-booking)
 ==========================================================================================
 Every path starts with: /Users/ahmad/Documents/WN/WN_APIs/Database/
-All of these are already installed on SAC400 (test), so nothing is needed there.
+All 60 steps are already installed on SAC400 (test), so nothing is needed there.
 
 BEFORE YOU START
 - Deploy the API from feature/multi-room-booking first, or at least before step 36.
@@ -84,6 +84,14 @@ BEFORE YOU START
 7. CHECKS (read-only; they use only temp tables)
 56. MultiRoom/MRQ_61_check.txt
 57. MultiRoom/MRQ_69_check.txt
+
+8. EXTEND BOOKING (double-booking fix; installed on SAC400 2026-12-14, not yet on live)
+58. MultiRoom/MRQ_79_booking_extension_log.txt
+59. MultiRoom/MRQ_80_bookings_extend.txt
+      NEVER re-run Booking/BK_13 after this.
+60. MultiRoom/MRQ_81_convert_finds_booking.txt
+      Without it a multi-room quotation books only its FIRST room on a Pakistan-time server.
+      NEVER re-run MRQ_05 after this.
 
 AFTER
 - Restart the API. It caches whether the scripts are installed until it restarts.

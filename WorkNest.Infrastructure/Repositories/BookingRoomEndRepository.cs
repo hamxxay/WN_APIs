@@ -430,6 +430,12 @@ namespace WorkNest.Infrastructure.Repositories
 
         // ---- undo ----------------------------------------------------------------------------------------------------------------
 
+        public async Task<string?> GetTakenRoomAsync(int endId, CancellationToken ct = default)
+        {
+            await using var c = await OpenAsync(ct);
+            return await SpaceHoldCheck.ForRoomEndAsync(c, null, endId, ct);
+        }
+
         public async Task UndoRoomStopAsync(int endId, int? userId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
@@ -448,6 +454,10 @@ namespace WorkNest.Infrastructure.Repositories
                     detailId = Convert.ToInt32(r["BookingDetailId"]);
                     snapshot = Str(r["ScheduleSnapshotJson"]);
                 }
+
+                // Still free for the rest of the booking? Under the same locks a new booking takes, before the room is held again.
+                if (await SpaceHoldCheck.ForRoomEndAsync(c, tx, endId, ct) is string taken)
+                    throw new BookingEndException(BookingEndService.SpaceTakenMessage(taken));
 
                 await using (var cmd = Cmd("UPDATE dbo.WN_BookingDetails SET RoomStatus = N'Active', RoomEndDate = NULL WHERE Id = @d", c, tx))
                 {

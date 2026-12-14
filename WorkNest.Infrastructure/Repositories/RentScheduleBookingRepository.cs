@@ -143,6 +143,28 @@ namespace WorkNest.Infrastructure.Repositories
             return info;
         }
 
+        public async Task<IReadOnlyDictionary<int, BookingBillingTerms>> GetBillingTermsAsync(IReadOnlyCollection<int> bookingIds, CancellationToken ct = default)
+        {
+            var result = new Dictionary<int, BookingBillingTerms>();
+            var ids = bookingIds.Where(id => id > 0).Distinct().ToList();
+            if (ids.Count == 0) return result;
+            await using var c = await OpenAsync(ct);
+            foreach (var chunk in ids.Chunk(100))
+            {
+                await using var cmd = new SqlCommand { Connection = c, CommandTimeout = CommandTimeoutSeconds };
+                cmd.CommandText = string.Concat(chunk.Select((_, i) => $"EXEC dbo.WN_GetBookingInvoiceDetails @BookingId = @b{i};\n"));
+                for (int i = 0; i < chunk.Length; i++) cmd.Parameters.AddWithValue("@b" + i, chunk[i]);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                do   // one result set per booking (empty when it does not exist)
+                {
+                    while (await r.ReadAsync(ct))
+                        result[Convert.ToInt32(r["BookingId"])] = new BookingBillingTerms(
+                            r["AppliedTaxPercentage"] is null or DBNull ? 16m : Dec(r["AppliedTaxPercentage"]), Dec(r["DiscountPercentage"]), Dec(r["DiscountAmount"]));
+                } while (await r.NextResultAsync(ct));
+            }
+            return result;
+        }
+
         public async Task<IReadOnlyList<InvoicedPeriod>> GetInvoicedPeriodsAsync(int bookingId, CancellationToken ct = default)
         {
             const string sql = @"

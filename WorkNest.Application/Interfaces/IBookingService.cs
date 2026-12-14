@@ -6,6 +6,11 @@ namespace WorkNest.Application.Interfaces
     public interface IBookingService
     {
         Task<(IEnumerable<object> Items, int Total)> GetBookingsAsync(int page, int limit, string? search, int? locationId = null);
+        /// <summary>
+        /// Puts InitialPayable on these staff list rows (the total of the booking's confirmation, which is its first invoice's) and
+        /// AppliedTaxPercentage, the rate it is worked out with. A row whose confirmation can't be read gets no InitialPayable.
+        /// </summary>
+        Task PutInitialPayableAsync(IEnumerable<object> rows);
         Task<ApiResponse> GetBookingByIdAsync(Guid publicId, string? userEmail);
         Task<IEnumerable<object>> GetMyBookingsAsync(string userEmail);
         /// <summary>
