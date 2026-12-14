@@ -44,6 +44,21 @@ namespace WorkNest.Application.Helpers
             return percent > cap ? $"The discount on the total is {percent:0.##}%, more than the lowest room limit of {cap:0.##}%." : null;
         }
 
+        /// <summary>
+        /// One room's rows from the combined table of a Total-mode quotation: each month's discount type and value as entered, and this room's own
+        /// deposit on the combined table's (first) deposit row. Null in = null out (the room's default table).
+        /// </summary>
+        public static List<ScheduleInputRow>? RoomRowsFromTotal(IReadOnlyList<ScheduleInputRow>? totalRows, decimal roomDeposit)
+        {
+            if (totalRows == null) return null;
+            int? depositRow = totalRows.Where(r => r.SecurityDeposit is > 0m).OrderBy(r => r.RowNo).Select(r => (int?)r.RowNo).FirstOrDefault();
+            return totalRows.Select(r => new ScheduleInputRow
+            {
+                RowNo = r.RowNo, DiscountType = r.DiscountType, DiscountValue = r.DiscountValue,
+                SecurityDeposit = r.RowNo == depositRow && roomDeposit > 0m ? roomDeposit : null
+            }).ToList();
+        }
+
         /// <summary>The row-by-row sum of the rooms' tables (by RowNo). Throws when the rooms' periods differ.</summary>
         public static RentScheduleDto Combine(IReadOnlyList<RentScheduleDto> rooms, string mode)
         {
