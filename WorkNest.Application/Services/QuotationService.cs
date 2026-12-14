@@ -1601,6 +1601,13 @@ namespace WorkNest.Application.Services
             if (await IsStoredMultiRoomAsync(quotationId)) throw new MultiRoomNotAvailableException();
         }
 
+        public async Task<string?> GetRoomsLabelAsync(int quotationId)
+        {
+            if (!await IsStoredMultiRoomAsync(quotationId)) return null;
+            var rooms = (await _rooms!.GetAsync(quotationId)).OrderBy(r => r.SortOrder).ToList();
+            return rooms.Count == 0 ? null : string.Join(", ", rooms.Select(r => r.SpaceName ?? r.SpaceCode ?? $"Space {r.SpaceId}"));
+        }
+
         /// <summary>True when the quotation was saved with several rooms (DiscountMode set); false before MRQ_01 without reading the rooms tables.</summary>
         private async Task<bool> IsStoredMultiRoomAsync(int quotationId) =>
             _rooms != null && await RoomsSetUpAsync() && !string.IsNullOrWhiteSpace(await _rooms.GetDiscountModeAsync(quotationId));

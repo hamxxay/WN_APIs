@@ -105,12 +105,12 @@ namespace WorkNest.Application.Helpers
     }
 
     /// <summary>
-    /// Ruling R14: until stage 3 builds bookings for several rooms, an agreement is not sent for, nor signed / converted to a booking from, a
-    /// multi-room quotation. An <see cref="InvalidOperationException"/>, so every path that already answers 400 for one keeps doing so.
+    /// Ruling R14: until stage 3 builds bookings for several rooms, an agreement of a multi-room quotation can be made, sent and viewed but not
+    /// signed (marked, e-signed, sign link, signed upload) nor converted to a booking. An <see cref="InvalidOperationException"/>, so every path that already answers 400 for one keeps doing so.
     /// </summary>
     public sealed class MultiRoomNotAvailableException : InvalidOperationException
     {
-        public const string DefaultMessage = "This quotation has several rooms. Agreements and bookings for several rooms are not available yet.";
+        public const string DefaultMessage = "This quotation has several rooms. Signing and bookings for several rooms are not available yet.";
         public MultiRoomNotAvailableException() : base(DefaultMessage) { }
         public MultiRoomNotAvailableException(string message) : base(message) { }
     }

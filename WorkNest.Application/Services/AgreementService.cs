@@ -98,8 +98,6 @@ namespace WorkNest.Application.Services
 
         public async Task<(byte[] PdfBytes, AgreementResponseDto Agreement)> GenerateLeaseAgreementAsync(GenerateLeaseAgreementRequest request, int? userId)
         {
-            // R14: no agreement for a multi-room quotation until stage 3 (before the form checks: no detail the staff member fills in can fix it).
-            if (request is { QuotationId: > 0 }) await _quotations.EnsureNotMultiRoomAsync(request.QuotationId);
             // The recurring fee is checked once the quotation is read: a quotation with a rent schedule has no fee box (the table is the fee).
             ValidateAgreementData(request, feeRequired: false);
 
