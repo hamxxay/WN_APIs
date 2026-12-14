@@ -886,8 +886,9 @@ namespace WorkNest.Application.Services
                 });
             }
             // Someone with CNIC/tag but in no snapshot yet keeps a minimal row, so the metadata is never lost.
+            // role is NOT NULL: an explicit null in the JSON skips the column default and fails the whole rebuild.
             foreach (var (key, m) in meta.Where(x => !people.ContainsKey(x.Key)))
-                rows.Add(new HikUserRow { EmployeeNo = m.EmployeeNo, Name = m.Name, Machines = "[]", MachineCount = 0, Cnic = m.Cnic, TagId = m.TagId });
+                rows.Add(new HikUserRow { EmployeeNo = m.EmployeeNo, Name = m.Name, Role = "user", Machines = "[]", MachineCount = 0, Cnic = m.Cnic, TagId = m.TagId });
 
             // The rebuild deletes and re-inserts the whole table: skip it when the rows are the same as the last rebuild
             // (the usual case every 5 minutes), so it does not fill the transaction log with identical data.
