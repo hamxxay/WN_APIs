@@ -255,6 +255,14 @@ namespace WorkNest.API.Controllers
         private string? CurrentUserEmail() =>
             User.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value ?? User.FindFirst("email")?.Value;
 
+        /// <summary>R14: the refusal message when the agreement's quotation has several rooms, else null. Asked before any signed copy is stored or a status changes.</summary>
+        private async Task<string?> MultiRoomRefusalAsync(int quotationId)
+        {
+            if (HttpContext.RequestServices?.GetService(typeof(IQuotationService)) is not IQuotationService quotations) return null;
+            try { await quotations.EnsureNotMultiRoomAsync(quotationId); return null; }
+            catch (WorkNest.Application.Helpers.MultiRoomNotAvailableException ex) { return ex.Message; }
+        }
+
         /// <summary>My Agreements: the logged-in customer's agreements.</summary>
         [HttpGet("my")]
         public async Task<IActionResult> GetMyAgreements()
@@ -326,6 +334,9 @@ namespace WorkNest.API.Controllers
                     return BadRequest(new { isSuccessful = false, message = "This agreement is already signed and your booking has been created." });
                 if (agreement.SentDate != default && date < agreement.SentDate.Date)
                     return BadRequest(new { isSuccessful = false, message = $"The signed date cannot be before the agreement was sent ({agreement.SentDate:d MMM yyyy})." });
+                // R14: refused before the copy is stored or the status changes.
+                if (await MultiRoomRefusalAsync(agreement.QuotationId) is string multiRoom)
+                    return BadRequest(new { isSuccessful = false, message = multiRoom });
 
                 var upload = await SaveSignedPdfAsync(id, file);
                 if (upload.Error != null)
@@ -711,6 +722,9 @@ namespace WorkNest.API.Controllers
                     return BadRequest(new { isSuccessful = false, message = $"This agreement is already signed (booking #{agreement.BookingId})." });
                 if (agreement.SentDate != default && date < agreement.SentDate.Date)
                     return BadRequest(new { isSuccessful = false, message = $"The signed date cannot be before the agreement was sent ({agreement.SentDate:d MMM yyyy})." });
+                // R14: refused before the scan is stored (MarkAgreementSignedAsync refuses too, but only after the store).
+                if (await MultiRoomRefusalAsync(agreement.QuotationId) is string multiRoom)
+                    return BadRequest(new { isSuccessful = false, message = multiRoom });
 
                 // AGR_02: WorkNest signs first; refuse before the scan is stored.
                 var providerSig = await _agreement.GetProviderSignatureAsync(id, null);
@@ -826,6 +840,9 @@ namespace WorkNest.API.Controllers
                 {
                     return NotFound(new { isSuccessful = false, message = $"Agreement #{id} not found." });
                 }
+                // R14: refused before the copy is stored.
+                if (await MultiRoomRefusalAsync(agreement.QuotationId) is string multiRoom)
+                    return BadRequest(new { isSuccessful = false, message = multiRoom });
 
                 // 5. Resolve storage path
                 var configPath = _storageSettings.SignedAgreementsPath;
