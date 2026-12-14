@@ -69,13 +69,23 @@ SELECT m.PersonId, p.Name, p.IdType, p.IdNumber, p.Phone, p.Email,
    AND (@All = 1 OR s.LocationId IN (SELECT Id FROM @Scope))
  ORDER BY req.AddedAt DESC, COALESCE(bd.StartDateTime, b.StartOn) DESC, m.BookingDetailId DESC, m.PersonId;";
 
+        // Stage 6 (multi-room bookings): with WN_BookingDetails.SpaceId (MRQ_03) the Room column and its location come from the detail's
+        // own room, so rooms 2..n of a multi-room booking show their own name; a single-room detail has no SpaceId and keeps b.SpaceId.
+        private const string BookingSpaceJoin = "LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId";
+        private const string DetailRoomJoin = "LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = COALESCE(bd.SpaceId, b.SpaceId)";
+        private static readonly string EmployeesRoomsSql = EmployeesSql.Replace(BookingSpaceJoin, DetailRoomJoin);
+
+        /// <summary>The Employees SQL: <paramref name="roomColumns"/> = WN_BookingDetails.SpaceId exists (MRQ_03); false gives today's text unchanged.</summary>
+        public static string EmployeesSelect(bool roomColumns) => roomColumns ? EmployeesRoomsSql : EmployeesSql;
+
         public async Task<List<AccessOfficerEmployeeRow>> EmployeesAsync(string? locationIds)
         {
             try
             {
                 await using var c = new SqlConnection(_connectionString);
                 await c.OpenAsync();
-                await using var cmd = new SqlCommand(EmployeesSql, c) { CommandTimeout = 60 };
+                var sql = EmployeesSelect(await BookingRoomsRepository.HasRoomColumnsAsync(c));
+                await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 60 };
                 cmd.Parameters.Add("@LocationIds", System.Data.SqlDbType.NVarChar, -1).Value = (object?)locationIds ?? DBNull.Value;
 
                 var list = new List<AccessOfficerEmployeeRow>();
