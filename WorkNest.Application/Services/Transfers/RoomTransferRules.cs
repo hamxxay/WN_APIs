@@ -1,5 +1,6 @@
 using WorkNest.Application.DTOs.RentSchedule;
 using WorkNest.Application.DTOs.Transfer;
+using WorkNest.Application.Services.BookingEnds;
 using WorkNest.Application.Services.BookingSchedules;
 
 namespace WorkNest.Application.Services.Transfers
@@ -11,10 +12,11 @@ namespace WorkNest.Application.Services.Transfers
 
         private static decimal R2(decimal v) => BookingScheduleMath.Round2(v);
 
-        public static List<string> Check(RoomTransferFacts f, TransferPlanRequest req)
+        /// <param name="effective">The effective date the plan uses (the service passes EffectiveDate ?? the business clock's today).</param>
+        public static List<string> Check(RoomTransferFacts f, TransferPlanRequest req, DateTime? effective = null)
         {
             var errors = new List<string>();
-            var eff = (req.EffectiveDate ?? DateTime.Today).Date;
+            var eff = (effective ?? req.EffectiveDate ?? DateTime.Today).Date;
             if (f.RoomStatus != "Active" || f.RoomEndDate != null) errors.Add("This room has already ended or been transferred.");
             if (f.ActiveRoomSpaceIds.Contains(req.NewSpaceId)) errors.Add($"{f.NewSpaceName} is already a room of this booking.");
             if (f.TargetTaken) errors.Add("The target space is not available for the remaining term.");
@@ -50,6 +52,23 @@ namespace WorkNest.Application.Services.Transfers
                 SecurityDepositMonths = f.SecurityDepositMonths, TaxPercent = taxPercent, SupportRate = supportRate,
                 DiscountCapPercent = f.TargetDiscountCap
             };
+        }
+
+        /// <summary>The old room's month that holds the day before <paramref name="effective"/>, cut to that day (the end-booking cut),
+        /// as the @OldRoomCutJson object of WN_BookingRoom_Transfer. Null when no un-invoiced month straddles the effective date.</summary>
+        public static string? OldRoomCutJson(IReadOnlyList<BookingScheduleRow> roomRows, DateTime effective)
+        {
+            var end = effective.Date.AddDays(-1);
+            var holder = roomRows.FirstOrDefault(r => !r.Locked && r.PeriodStart.Date <= end && end < r.PeriodEnd.Date);
+            if (holder == null) return null;
+            var c = BookingEndRules.CutRow(holder, end);
+            return System.Text.Json.JsonSerializer.Serialize(new
+            {
+                rowNo = c.RowNo, periodEnd = c.PeriodEnd.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                monthFraction = c.MonthFraction, monthlyRent = c.MonthlyRent, serviceCharge = c.ServiceCharge, roomRent = c.RoomRent,
+                discountValue = c.DiscountValue, discountAmount = c.DiscountAmount, offerDiscount = c.OfferDiscount,
+                rentAfterDiscount = c.RentAfterDiscount, tax = c.Tax, total = c.Total
+            });
         }
 
         public static RoomTransferExecuteArgs ToArgs(TransferPlanResult r, TransferPlanRequest req, RoomTransferFacts f, DateTime effective, int? actorId, string? email, int? requestId) => new()
