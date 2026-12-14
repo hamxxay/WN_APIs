@@ -386,8 +386,30 @@ namespace WorkNest.Application.Services
         /// </summary>
         private async Task ApplyRoomsAsync(QuotationResponse dto)
         {
+            try { await LoadRoomsAsync(dto); }
+            catch (Exception) { /* display data here: a read problem shows the quotation without its rooms */ }
+        }
+
+        /// <summary>
+        /// For an edit or the cap check: the rooms read again WITHOUT swallowing a read problem, so a multi-room quotation whose rooms could not be read
+        /// is never edited as a single room (that would rewrite the combined table from the first room's price).
+        /// </summary>
+        private async Task EnsureRoomsReadAsync(QuotationResponse q)
+        {
+            if (_rooms == null || IsMultiRoom(q)) return;
+            try { await LoadRoomsAsync(q); }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                throw new InvalidOperationException("The rooms of this quotation could not be read, so nothing was changed. Please try again.");
+            }
+            if (!string.IsNullOrWhiteSpace(q.DiscountMode) && !IsMultiRoom(q))
+                throw new InvalidOperationException("The rooms of this quotation could not be read, so nothing was changed. Please try again.");
+        }
+
+        /// <summary>The rooms onto the response (see <see cref="ApplyRoomsAsync"/>); throws on a read problem.</summary>
+        private async Task LoadRoomsAsync(QuotationResponse dto)
+        {
             if (_rooms == null) return;
-            try
             {
                 string? stored = await _rooms.GetDiscountModeAsync(dto.Id);
                 if (string.IsNullOrWhiteSpace(stored)) return;
@@ -410,13 +432,13 @@ namespace WorkNest.Application.Services
                 CapCombined(combined, mode == MultiRoomQuotation.Total, tables, rooms.Select(r => r.MaxDiscountPercent).ToList());
                 dto.Schedule = combined;
             }
-            catch (Exception) { /* display data here: a read problem shows the quotation without its rooms */ }
         }
 
         public async Task EnsureScheduleWithinCapAsync(int quotationId)
         {
             if (!await ScheduleSetUpAsync()) return;
             var q = await GetQuotationByIdAsync(quotationId);
+            if (q != null) await EnsureRoomsReadAsync(q);
             // a multi-room quotation: each room against its own cap
             if (q?.Rooms?.FirstOrDefault(r => r.Schedule is { OverDiscountCap: true }) is { } overRoom)
                 throw new QuotationApprovalRuleException($"{RoomName(overRoom)}: {DiscountCapMessage(overRoom.Schedule!)}");
@@ -430,6 +452,7 @@ namespace WorkNest.Application.Services
             var q = await GetQuotationByIdAsync(quotationId) ?? throw new QuotationApprovalNotFoundException();
             if (q.Schedule == null) throw new QuotationApprovalRuleException("This quotation has no rent schedule.");
             if (RentSchedule.IsLockedStatus(q.Status)) throw new QuotationApprovalRuleException(RentSchedule.LockedMessage);
+            await EnsureRoomsReadAsync(q);
             if (IsMultiRoom(q)) return await ApplyMultiRoomScheduleEditAsync(q, rows, roomSpaceId);
 
             var stored = await _schedules!.GetQuotationRowsAsync(quotationId);
@@ -521,13 +544,24 @@ namespace WorkNest.Application.Services
                     OfferDiscountAmount = t.OfferDiscount, ManualDiscountAmount = t.DiscountAmount, FinalMonthlyRent = null, FinalSecurityDeposit = t.SecurityDeposit
                 };
             await _rooms!.ReplaceRoomsAsync(q.Id, writes);
-            await _schedules!.ReplaceQuotationRowsAsync(q.Id, RentSchedule.ToStored(combined),
-                new QuotationScheduleHeader(t.MonthlyRent, t.DiscountAmount, t.SecurityDeposit, t.Total, refreshed));
+            try
+            {
+                await _schedules!.ReplaceQuotationRowsAsync(q.Id, RentSchedule.ToStored(combined),
+                    new QuotationScheduleHeader(t.MonthlyRent, t.DiscountAmount, t.SecurityDeposit, t.Total, refreshed));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // never leave new rooms under the old header and combined table: the edited rooms are written back as they were
+                var originals = q.Rooms!.Where(r => writes.Any(w => w.SpaceId == r.SpaceId)).Select(r => RoomWrite(r, r.Schedule!)).ToList();
+                try { await _rooms.ReplaceRoomsAsync(q.Id, originals); } catch (Exception) { /* the first error is the one reported */ }
+                throw;
+            }
         }
 
         /// <summary>
-        /// Total mode: <paramref name="rows"/> are the combined table's, each month a % (at most the lowest room cap) applied to every room; each room keeps
-        /// its own deposit. PerRoom mode: <paramref name="rows"/> are the room <paramref name="roomSpaceId"/>'s, validated like a single-room table.
+        /// Total mode: <paramref name="rows"/> are the combined table's, each month a % applied to every room; each room keeps its own deposit.
+        /// PerRoom mode: <paramref name="rows"/> are the room <paramref name="roomSpaceId"/>'s, validated like a single-room table. Either way each
+        /// room is held to its own whole-contract cap (as on create and for a single-room table); there is no cap per month.
         /// </summary>
         private async Task<(bool Changed, string Summary)> ApplyMultiRoomScheduleEditAsync(QuotationResponse q, IReadOnlyList<ScheduleInputRow> rows, int? roomSpaceId)
         {
@@ -539,10 +573,6 @@ namespace WorkNest.Application.Services
                 List<ScheduleInputRow> valid;
                 try { valid = RentSchedule.ValidateRows(periods, rows); }
                 catch (ArgumentException ex) { throw new QuotationApprovalRuleException(ex.Message); }
-                var caps = q.Rooms!.Select(r => r.MaxDiscountPercent).ToList();
-                foreach (var row in valid)
-                    if (MultiRoomQuotation.CheckTotalCap(row.DiscountValue, caps) is string capError)
-                        throw new QuotationApprovalRuleException($"Month {row.RowNo}: {char.ToLowerInvariant(capError[0])}{capError[1..]}");
                 // the deposits stay each room's own: only the months' discounts change (the summary says so)
                 var before = RentSchedule.InputsOf(q.Schedule!);
                 var asApplied = valid.Select(r => new ScheduleInputRow
@@ -1738,6 +1768,7 @@ namespace WorkNest.Application.Services
         {
             if (_approvals == null || !await ApprovalSetUpAsync()) throw new QuotationApprovalNotSetUpException();
             var q = await GetQuotationByIdAsync(quotationId) ?? throw new QuotationApprovalNotFoundException();
+            await EnsureRoomsReadAsync(q);
             if (IsMultiRoom(q)) return await ApplyMultiRoomDiscountEditAsync(q, discountType, discountValue, roomSpaceId);
             var header = await _db.GetQuotationByIdAsync(quotationId) ?? throw new QuotationApprovalNotFoundException();
             var (curType, curValue) = QuotationApprovalRules.ManualDiscountOf(header);
