@@ -328,6 +328,7 @@ try
     builder.Services.AddScoped<IBookingEndService, WorkNest.Application.Services.BookingEnds.BookingEndService>();   // End booking: preview / end / cancel / complete due
     builder.Services.AddScoped<IRecurringInvoicer, RecurringInvoicer>();   // bill-now path of "generate recurring invoice" (also End booking's re-bill)
     builder.Services.AddScoped<IRentScheduleGate, WorkNest.API.Services.RentScheduleGate>();
+    builder.Services.AddScoped<IMultiRoomInvoiceRepository, WorkNest.Infrastructure.Repositories.MultiRoomInvoiceRepository>();   // multi-room invoices (scripts MRQ_41, MRQ_42)
     builder.Services.AddScoped<IBookingScheduleService, WorkNest.Application.Services.BookingSchedules.BookingScheduleService>();
     builder.Services.AddScoped<IAgreementService, AgreementService>();
     // "View and sign your agreement" links (2 days, no login): signed with a key derived from the JWT secret.
