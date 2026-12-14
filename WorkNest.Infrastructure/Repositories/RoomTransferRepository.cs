@@ -42,7 +42,8 @@ namespace WorkNest.Infrastructure.Repositories
                 AND COL_LENGTH(N'dbo.WN_BookingTransfers', N'OldBookingDetailId') IS NOT NULL
                 AND COL_LENGTH(N'dbo.WN_BookingTransfers', N'NewBookingDetailId') IS NOT NULL
                 AND COL_LENGTH(N'dbo.WN_InvoiceLines', N'BookingDetailId') IS NOT NULL
-                AND OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_BookingRooms')) LIKE N'%d.StartDateTime%' THEN 1 ELSE 0 END";
+                AND OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_BookingRooms')) LIKE N'%d.StartDateTime%'
+                AND OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_BookingRooms')) LIKE N'%WN_BookingTransfers t WHERE t.NewBookingDetailId%' THEN 1 ELSE 0 END";
 
         public async Task<bool> IsSetUpAsync()
         {
@@ -127,8 +128,16 @@ namespace WorkNest.Infrastructure.Repositories
             TargetDiscountCap = Dec(r["TargetDiscountCap"]),
             TargetTaken = r["TargetTaken"] is bool t && t,
             BlockingInvoiceCount = Int(r["BlockingInvoiceCount"]) ?? 0,
-            ActiveRoomSpaceIds = ParseIds(r["ActiveRoomSpaceIds"] as string)
+            ActiveRoomSpaceIds = ParseIds(r["ActiveRoomSpaceIds"] as string),
+            RoomSpaceIdsEver = ParseIds((HasColumn(r, "RoomSpaceIdsEver") ? r["RoomSpaceIdsEver"] : r["ActiveRoomSpaceIds"]) as string)
         };
+
+        private static bool HasColumn(IDataRecord r, string name)
+        {
+            for (int i = 0; i < r.FieldCount; i++)
+                if (string.Equals(r.GetName(i), name, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
 
         /// <summary>"7,8" → [7, 8]; blanks and junk are skipped.</summary>
         public static IReadOnlyList<int> ParseIds(string? csv) =>
@@ -225,6 +234,7 @@ namespace WorkNest.Infrastructure.Repositories
                     SettlementInvoiceId = Int(r["SettlementInvoiceId"]),
                     SettlementInvoiceNumber = r["SettlementInvoiceNumber"] as string,
                     CreditAmount = Dec(r["CreditAmount"]),
+                    CreditBalance = Dec(HasColumn(r, "CreditBalance") ? r["CreditBalance"] : r["CreditAmount"]),
                     Outcome = r["Outcome"] as string
                 };
             }

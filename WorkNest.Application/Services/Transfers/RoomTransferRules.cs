@@ -19,6 +19,7 @@ namespace WorkNest.Application.Services.Transfers
             var eff = (effective ?? req.EffectiveDate ?? DateTime.Today).Date;
             if (f.RoomStatus != "Active" || f.RoomEndDate != null) errors.Add("This room has already ended or been transferred.");
             if (f.ActiveRoomSpaceIds.Contains(req.NewSpaceId)) errors.Add($"{f.NewSpaceName} is already a room of this booking.");
+            else if (f.RoomSpaceIdsEver.Contains(req.NewSpaceId)) errors.Add($"{f.NewSpaceName} was already a room of this booking.");
             if (f.TargetTaken) errors.Add("The target space is not available for the remaining term.");
             if (!f.NewIsActive) errors.Add("Target space not found or is inactive.");
             if (f.NewLocationId != f.LocationId) errors.Add($"The new space must be at the same location ({f.LocationName}).");

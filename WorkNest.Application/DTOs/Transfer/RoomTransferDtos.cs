@@ -46,6 +46,8 @@ namespace WorkNest.Application.DTOs.Transfer
         public bool TargetTaken { get; set; }
         public int BlockingInvoiceCount { get; set; }
         public IReadOnlyList<int> ActiveRoomSpaceIds { get; set; } = Array.Empty<int>();
+        /// <summary>Every space the booking has or had as a room (any status): a room may not move back into one (one row per booking and space).</summary>
+        public IReadOnlyList<int> RoomSpaceIdsEver { get; set; } = Array.Empty<int>();
         public List<BookingRoomOption> Rooms { get; set; } = new();
     }
 
@@ -84,6 +86,8 @@ namespace WorkNest.Application.DTOs.Transfer
         public int? SettlementInvoiceId { get; set; }
         public string? SettlementInvoiceNumber { get; set; }
         public decimal CreditAmount { get; set; }
+        /// <summary>The booking's transfer credit balance after the transfer (WN_Bookings.TransferCreditBalance), as the whole-booking result gives it.</summary>
+        public decimal CreditBalance { get; set; }
         public string? Outcome { get; set; }
     }
 }

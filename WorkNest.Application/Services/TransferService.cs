@@ -149,7 +149,8 @@ namespace WorkNest.Application.Services
             if (booking == null) return (null, $"Active booking #{req.BookingId} not found.");
             if (allowed != null && !allowed.Contains(booking.LocationId))
                 return (null, "You are not authorized to manage bookings for this location.");
-            if (await IsMultiRoomAsync(req.BookingId)) return (null, ChooseRoomMessage);
+            if (await IsMultiRoomAsync(req.BookingId))
+                return (null, _roomTransfers != null && await _roomTransfers.IsSetUpAsync() ? ChooseRoomMessage : RoomNotReadyMessage);
             if (await _transferRepo.IsMeetingRoomAsync(req.NewSpaceId)) return (null, MeetingRoomMessage);
 
             var eff = (req.EffectiveDate ?? _clock.Today).Date;
@@ -327,7 +328,7 @@ namespace WorkNest.Application.Services
                 OldBookingId = res.BookingId, NewBookingId = res.BookingId, TransferId = res.TransferId,
                 OldBookingDetailId = res.OldBookingDetailId, NewBookingDetailId = res.NewBookingDetailId,
                 SettlementInvoiceId = res.SettlementInvoiceId, SettlementInvoiceNumber = res.SettlementInvoiceNumber,
-                CreditBalance = res.CreditAmount, Credit = r.CreditAmount, Refund = r.RefundAmount
+                CreditBalance = res.CreditBalance, Credit = r.CreditAmount, Refund = r.RefundAmount
             };
             if (r.RefundAmount > 0)
                 dto.Message += $" A security deposit refund of {r.RefundAmount:N2} is due to the client (finance pays it).";

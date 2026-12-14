@@ -14,9 +14,15 @@ namespace WorkNest.Application.Services
         public static (IReadOnlyList<int> Block, IReadOnlyList<int> Add) RoomDoorPlan(IReadOnlyCollection<int> oldRoom, IReadOnlyCollection<int> newRoom, IReadOnlyCollection<int> keep) =>
             (oldRoom.Except(newRoom).Except(keep).Distinct().ToList(), newRoom.Except(oldRoom).Distinct().ToList());
 
+        internal const string OldRoomValidityBegin = "2020-01-01T00:00:00";
+
+        /// <summary>The last second the old room's machine admits a person whose room moves on <paramref name="effective"/>: the day before, 23:59:59.</summary>
+        public static string OldRoomValidityEnd(DateTime effective) => effective.Date.AddSeconds(-1).ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+
         /// <summary>
         /// Runs after WN_BookingRoom_Transfer moved the people to <paramref name="newBookingDetailId"/>, so their contexts carry the new room.
-        /// Per enrolled person: blocked on the old room's machine(s), registered on the new room's machine(s) with the new room's validity,
+        /// Per enrolled person: blocked on the old room's machine(s) (or, for a transfer effective after today, kept there with validity ending the
+        /// day before the effective date), registered on the new room's machine(s) with the new room's validity,
         /// credentials copied there. Offline / unreachable machines get a queued op, as everywhere else.
         /// </summary>
         public async Task<RoomDoorMoveResult> MoveRoomPeopleAsync(int newBookingDetailId, string? oldSpaceCode, string? oldSpaceName)
@@ -45,8 +51,22 @@ namespace WorkNest.Application.Services
                 if (missing.Count > 0)
                     foreach (var c in await _db.GetHikDeviceConnectionsDbAsync(missing)) connections[c.Id] = c;
 
-                // 1. Block on the old room's machine(s)
+                // 1. The old room's machine(s): a transfer effective later keeps the person there until the day before (the machine's own
+                //    validity end cuts them off, as the new room's validity start lets them in); effective today or earlier: blocked now.
                 var pending = await _db.GetHikPendingOpDeviceIdsForEmployeeDbAsync(emp);
+                var effective = ctx.StartDateTime?.Date;
+                if (effective is DateTime eff && eff > _clock.Today.Date)
+                {
+                    var oldEnd = OldRoomValidityEnd(eff);
+                    var olds = block.Where(connections.ContainsKey).Select(id => connections[id]).ToList();
+                    foreach (var line in await Task.WhenAll(olds.Select(d => RegisterAsync(d, emp, ctx.Name, OldRoomValidityBegin, oldEnd, ctx.AllowedOnMachines,
+                                 live: d.Online && !pending.Contains(d.Id)))))
+                    {
+                        if (line.Queued) { if (!result.Queued.Contains(line.Device)) result.Queued.Add(line.Device); }
+                        else if (!line.Ok) result.Errors.Add($"{ctx.Name} on {line.Device}: {line.Error}");
+                    }
+                    block = Array.Empty<int>();
+                }
                 foreach (var id in block)
                 {
                     if (!connections.TryGetValue(id, out var device)) continue;
