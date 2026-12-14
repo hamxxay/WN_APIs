@@ -92,13 +92,7 @@ namespace WorkNest.Infrastructure.Repositories
             await using var c = await OpenAsync(ct);
             // Ids are ints, so the IN list is built inline (no injection surface).
             string ids = string.Join(",", bookingIds.Distinct());
-            await using var cmd = new SqlCommand($@"SELECT b.Id, b.DiscountMode, b.DiscountPercent, d.Id, d.SpaceId, s.Name, s.Code, d.Seats, d.MonthlyRent,
-                    d.DiscountType, d.DiscountValue, d.RoomStatus, d.RoomEndDate
-                FROM dbo.WN_Bookings b WITH (NOLOCK)
-                JOIN dbo.WN_BookingDetails d WITH (NOLOCK) ON d.BookingGuid = b.IdGUID
-                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = d.SpaceId
-                WHERE b.Id IN ({ids}) AND b.DiscountMode IS NOT NULL AND d.SpaceId IS NOT NULL AND ISNULL(d.IsDeleted, 0) = 0
-                ORDER BY b.Id, d.Id", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = new SqlCommand(RoomsOfBookingsSql(ids), c) { CommandTimeout = CommandTimeoutSeconds };
             await using var r = await cmd.ExecuteReaderAsync(ct);
             var rooms = new Dictionary<int, List<BookingRoomDto>>();
             while (await r.ReadAsync(ct))
@@ -121,6 +115,15 @@ namespace WorkNest.Infrastructure.Repositories
             }
             return result;
         }
+
+        /// <summary>The rooms of the given bookings (ids: a comma list of ints). A room's name and code fall back to the detail row's own.</summary>
+        public static string RoomsOfBookingsSql(string ids) => $@"SELECT b.Id, b.DiscountMode, b.DiscountPercent, d.Id, d.SpaceId, COALESCE(s.Name, d.SpaceName), COALESCE(s.Code, d.SpaceCode), d.Seats, d.MonthlyRent,
+                    d.DiscountType, d.DiscountValue, d.RoomStatus, d.RoomEndDate
+                FROM dbo.WN_Bookings b WITH (NOLOCK)
+                JOIN dbo.WN_BookingDetails d WITH (NOLOCK) ON d.BookingGuid = b.IdGUID
+                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = d.SpaceId
+                WHERE b.Id IN ({ids}) AND b.DiscountMode IS NOT NULL AND d.SpaceId IS NOT NULL AND ISNULL(d.IsDeleted, 0) = 0
+                ORDER BY b.Id, d.Id";
 
         public async Task<bool> IsHeldAsExtraRoomAsync(int spaceId, DateTime from, DateTime to, int? exceptBookingId, CancellationToken ct = default)
         {
