@@ -159,7 +159,7 @@ namespace WorkNest.API.Services
             return dto;
         }
 
-        /// <summary>The rent lines of a multi-room invoice, one to one with <see cref="MultiRoomInvoice.AllLines"/>: each room's gross rent with its discount, then the "Discount on total" line.</summary>
+        /// <summary>The rent lines of a multi-room invoice, one to one with <see cref="MultiRoomInvoice.AllLines"/>: each room's gross rent with its discount, then the "Discount on total" line and the transfer-credit line.</summary>
         public static List<CreateCustomInvoiceLineDto> RoomLines(MultiRoomInvoice rooms) =>
             rooms.AllLines.Select(l => new CreateCustomInvoiceLineDto
             {

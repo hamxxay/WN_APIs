@@ -24,8 +24,19 @@ namespace WorkNest.Application.Services.BookingSchedules
         public MultiRoomInvoiceLine? TotalDiscountLine { get; set; }
         /// <summary>The names of the rooms that have a line, joined by ", ".</summary>
         public string RoomsLabel { get; set; } = "";
-        /// <summary>Room lines, then the discount line when there is one.</summary>
-        public IEnumerable<MultiRoomInvoiceLine> AllLines => TotalDiscountLine == null ? RoomLines : RoomLines.Append(TotalDiscountLine);
+        /// <summary>The transfer-credit line (TRF_02 balance taken by this invoice); null when no credit is taken.</summary>
+        public MultiRoomInvoiceLine? CreditLine { get; set; }
+        /// <summary>Room lines, then the discount line and the transfer-credit line when there are.</summary>
+        public IEnumerable<MultiRoomInvoiceLine> AllLines
+        {
+            get
+            {
+                IEnumerable<MultiRoomInvoiceLine> all = RoomLines;
+                if (TotalDiscountLine != null) all = all.Append(TotalDiscountLine);
+                if (CreditLine != null) all = all.Append(CreditLine);
+                return all;
+            }
+        }
     }
 
     /// <summary>The invoice of a multi-room booking (spec 2026-12-14, 3.3 / 3.4), pure and static: a rent line per active room, a prorated line for a room that ended, and the optional "Discount on total" line.</summary>
@@ -44,6 +55,14 @@ namespace WorkNest.Application.Services.BookingSchedules
 
         public static string TotalDiscountText(decimal? percent) =>
             percent.HasValue ? string.Create(CultureInfo.InvariantCulture, $"Discount on total ({percent.Value:0.##}%)") : "Discount on total";
+
+        public const string CreditLineText = "Transfer credit (room transfer)";
+
+        /// <summary>The line that carries the transfer credit an invoice takes, so the lines add up to the header discount.</summary>
+        public static MultiRoomInvoiceLine CreditLine(decimal credit) => new()
+        {
+            Description = CreditLineText, Quantity = 1m, UnitPrice = 0m, DiscountAmount = credit, ChargeTypeId = 1, BookingDetailId = null
+        };
 
         private static string RoomName(BookingRoomDto r) => r.SpaceName ?? r.SpaceCode ?? "Room";
 

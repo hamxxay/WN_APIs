@@ -294,7 +294,7 @@ namespace WorkNest.Application.Services.BookingSchedules
             if (group.Count == 0) return null;
             var figures = BookingScheduleMath.Figures(group);
             var src = await WithRoomsAsync(bookingId, new ScheduleInvoiceSource { Booking = info, Rows = group, Figures = figures }, ct);
-            if (src.Rooms == null) TransferCreditMath.Apply(figures, info.TransferCreditBalance);
+            ApplyTransferCredit(src, info.TransferCreditBalance);
             return src;
         }
 
@@ -310,12 +310,19 @@ namespace WorkNest.Application.Services.BookingSchedules
             var group = new List<BookingScheduleRow> { next };
             var figures = BookingScheduleMath.Figures(group);
             var src = await WithRoomsAsync(bookingId, new ScheduleInvoiceSource { Booking = info, Rows = group, Figures = figures, AnyRowInvoiced = rows.Any(r => r.Locked) }, ct);
-            if (src.Rooms == null) TransferCreditMath.Apply(figures, info.TransferCreditBalance);
+            ApplyTransferCredit(src, info.TransferCreditBalance);
             return (true, src);
         }
 
+        /// <summary>Takes the booking's transfer credit off the figures the source carries; a multi-room source also gets the credit line.</summary>
+        private static void ApplyTransferCredit(ScheduleInvoiceSource src, decimal balance)
+        {
+            var credit = TransferCreditMath.Apply(src.Figures, balance);
+            if (src.Rooms != null && credit > 0m) src.Rooms.CreditLine = MultiRoomInvoiceMath.CreditLine(credit);
+        }
+
         /// <summary>
-        /// A multi-room booking's source carries its room lines and the figures built from each room's own rows (no transfer credit);
+        /// A multi-room booking's source carries its room lines and the figures built from each room's own rows (the transfer credit is taken after);
         /// a single-room source is returned as it is. Multi-room before MRQ_41 / MRQ_42: refused, never billed as one room.
         /// </summary>
         private async Task<ScheduleInvoiceSource> WithRoomsAsync(int bookingId, ScheduleInvoiceSource src, CancellationToken ct)
