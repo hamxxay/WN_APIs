@@ -3418,6 +3418,20 @@ WHERE q.Id = @Id";
         /// just before it (occupancy and active bookings: that many days ago), the trend shows every month it touches
         /// (inside the range) and lease expiries look 3 months ahead, as for a month. Without it nothing changes.
         /// </summary>
+        /// <summary>dbo.WN_BookingRoomLines (MRQ_61) is on the server: a yes is kept, a no is re-checked every minute (per instance).</summary>
+        private bool _roomLines;
+        private long _roomLinesCheckedTicks;
+
+        private async Task<bool> HasRoomLinesAsync(SqlConnection c)
+        {
+            if (_roomLines) return true;
+            if (_roomLinesCheckedTicks != 0 && DateTime.UtcNow.Ticks - _roomLinesCheckedTicks < TimeSpan.TicksPerMinute) return false;
+            await using var cmd = new SqlCommand("SELECT CASE WHEN OBJECT_ID(N'dbo.WN_BookingRoomLines', N'IF') IS NOT NULL THEN 1 ELSE 0 END", c);
+            _roomLines = Convert.ToInt32(await cmd.ExecuteScalarAsync()) == 1;
+            _roomLinesCheckedTicks = DateTime.UtcNow.Ticks;
+            return _roomLines;
+        }
+
         /// <summary>WN_Invoices has its own LocationId (custom invoices); read once, it does not go away.</summary>
         private static bool? _invoicesHaveLocation;
 
@@ -3453,6 +3467,9 @@ WHERE q.Id = @Id";
             // Location filter: null = all locations; otherwise only spaces in those locations (ints, never user text).
             var spaceLocFilter = locationIds is null ? "1 = 1" : $"s.LocationId IN ({List(locationIds)})";
             await using var c = await Open();
+            // Every room of a multi-room booking counts for occupancy once MRQ_61 is on the server (DashboardRoomsSql); else today's text.
+            var roomLines = await HasRoomLinesAsync(c);
+            var bookingRows = DashboardRoomsSql.OverviewBookings(roomLines);
             // An invoice belongs to its own location (custom invoices), else its booking's room location; the customer's
             // profile location never counts. Same rule as the Invoices list (LST_02), so the cards and the list agree.
             var invLocFilter = locationIds is null ? "1 = 1"
@@ -3491,13 +3508,7 @@ WHERE q.Id = @Id";
                   FROM dbo.WN_Spaces s WITH (NOLOCK)
                  WHERE s.Status = 1 AND {spaceLocFilter};
 
-                DECLARE @Live TABLE (Id INT PRIMARY KEY, SpaceId INT, StartOn DATETIME2(0), EndOn DATETIME2(0), StatusId INT, StatusCode NVARCHAR(50) NULL, UserId INT NULL, CustomerCode NVARCHAR(50) NULL, TotalAmount DECIMAL(18,2) NULL);
-                INSERT INTO @Live
-                SELECT b.Id, b.SpaceId, b.StartOn, b.EndOn, b.BookingStatusId, bs.Code, b.UserId, b.CustomerCode, b.TotalAmount
-                  FROM dbo.WN_Bookings b WITH (NOLOCK)
-                  JOIN @Spaces sp ON sp.Id = b.SpaceId
-                  JOIN dbo.WN_BookingStatuses bs WITH (NOLOCK) ON bs.Id = b.BookingStatusId
-                 WHERE ISNULL(b.IsDeleted, 0) = 0 AND bs.Code IN (N'Pending', N'Confirmed');
+{DashboardRoomsSql.OverviewLive(roomLines)}
 
                 DECLARE @Inv TABLE (Id INT PRIMARY KEY, InvoiceNumber NVARCHAR(50), BookingId INT NULL, UserId INT NULL, IssuedOn DATETIME NULL, DueOn DATE NULL, GrandTotal DECIMAL(18,4), PaidTotal DECIMAL(18,4), StatusId INT, WhtAmount DECIMAL(18,4), Owed BIT, PeriodStart DATETIME NULL,
                                      Deposit DECIMAL(18,4) NOT NULL DEFAULT 0);   -- the refundable security deposit on the invoice (not revenue; capped at the total)
@@ -3518,28 +3529,7 @@ WHERE q.Id = @Id";
                     AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus = N'Approved')
                    AND {invLocFilter};
 
-                -- [0] headline numbers (Invoiced / Paid / Owed of the period: invoices whose rent period starts in it, not by issue date)
-                SELECT
-                    (SELECT COUNT(*) FROM @Spaces) AS TotalSpaces,
-                    (SELECT COUNT(DISTINCT SpaceId) FROM @Live WHERE StartOn <= @Now AND EndOn >= @Now) AS OccupiedSpaces,
-                    (SELECT COUNT(DISTINCT SpaceId) FROM @Live WHERE StartOn <= @MonthAgo AND EndOn >= @MonthAgo) AS OccupiedSpacesLastMonth,
-                    (SELECT COUNT(*) FROM @Live WHERE StartOn <= @Now AND EndOn >= @Now) AS ActiveBookings,
-                    (SELECT COUNT(*) FROM @Live WHERE StartOn <= @MonthAgo AND EndOn >= @MonthAgo) AS ActiveBookingsLastMonth,
-                    (SELECT COUNT(*) FROM @Live WHERE StatusCode = N'Pending' AND EndOn >= @Now) AS PendingConfirmations,
-                    (SELECT ISNULL(SUM(GrandTotal - WhtAmount - PaidTotal), 0) FROM @Inv WHERE Owed = 1) AS Outstanding, -- WHT is withheld by the customer, not owed
-                    (SELECT COUNT(*) FROM @Inv WHERE Owed = 1) AS OutstandingCount,
-                    (SELECT ISNULL(SUM(GrandTotal - WhtAmount - PaidTotal), 0) FROM @Inv WHERE Owed = 1 AND DueOn < @Today) AS OverdueAmount,
-                    (SELECT COUNT(*) FROM @Inv WHERE Owed = 1 AND DueOn < @Today) AS OverdueCount,
-                    -- Invoiced / Paid / still owed of the period: rent and charges only. Security deposits are refundable, not revenue, and
-                    -- have their own cards (Security deposits, Security collected), as on the CEO and Sales dashboards.
-                    (SELECT ISNULL(SUM(GrandTotal - Deposit), 0) FROM @Inv WHERE PeriodStart >= @PStart AND PeriodStart < @PBillEnd) AS InvoicedThisMonth,
-                    (SELECT ISNULL(SUM(GrandTotal - Deposit), 0) FROM @Inv WHERE PeriodStart >= @PrevMonthStart AND PeriodStart < @PStart) AS InvoicedLastMonth,
-                    (SELECT ISNULL(SUM(GrandTotal - Deposit), 0) FROM @Inv WHERE PeriodStart >= @PStart AND PeriodStart < @PBillEnd AND StatusId IN ({paid})) AS PaidThisPeriod,
-                    -- of the period's invoices, what is still owed (same rule as Outstanding: Owed, net of WHT and part payments), its rent share
-                    (SELECT ISNULL(SUM(CASE WHEN GrandTotal > 0 THEN (GrandTotal - WhtAmount - PaidTotal) * (GrandTotal - Deposit) / GrandTotal ELSE 0 END), 0)
-                       FROM @Inv WHERE Owed = 1 AND PeriodStart >= @PStart AND PeriodStart < @PBillEnd) AS OutstandingThisPeriod,
-                    (SELECT COUNT(*) FROM @Inv WHERE Owed = 1 AND PeriodStart >= @PStart AND PeriodStart < @PBillEnd) AS OutstandingThisPeriodCount,
-                    (SELECT COUNT(*) FROM @Live WHERE StatusCode = N'Confirmed' AND EndOn >= @Now AND EndOn <= @SoonEnd) AS LeasesEndingSoon;
+{DashboardRoomsSql.OverviewCounts(roomLines, paid)}
 
                 -- [1] last 12 months (occupancy measured at month end, or now for the current month); a custom range:
                 -- the months it touches, money and new bookings inside it
@@ -3585,7 +3575,7 @@ WHERE q.Id = @Id";
                 SELECT TOP 6 l.Id AS BookingId, CONCAT('#', l.Id) AS Reference, l.EndOn AS [Date], l.TotalAmount AS Amount,
                        sp.Name AS Space,
                        COALESCE(NULLIF(cust.Name, ''), NULLIF(u.Name, ''), NULLIF(u.UserName, ''), NULLIF(u.Email, ''), 'Customer') AS Customer
-                  FROM @Live l
+                  FROM {bookingRows} l
                   JOIN @Spaces sp ON sp.Id = l.SpaceId
                   LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = l.UserId
                  OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email) AS Name
@@ -3600,7 +3590,7 @@ WHERE q.Id = @Id";
                 SELECT TOP 6 l.Id AS BookingId, CONCAT('#', l.Id) AS Reference, l.StartOn AS [Date], l.TotalAmount AS Amount,
                        sp.Name AS Space,
                        COALESCE(NULLIF(cust.Name, ''), NULLIF(u.Name, ''), NULLIF(u.UserName, ''), NULLIF(u.Email, ''), 'Customer') AS Customer
-                  FROM @Live l
+                  FROM {bookingRows} l
                   JOIN @Spaces sp ON sp.Id = l.SpaceId
                   LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = l.UserId
                  OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email) AS Name
@@ -3661,8 +3651,8 @@ WHERE q.Id = @Id";
                     SELECT n, DATEADD(MONTH, n, @MonthStart) AS MStart FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11)) v(n) WHERE n < @Ahead
                 )
                 SELECT CONVERT(VARCHAR(7), f.MStart, 126) AS Month,
-                       (SELECT COUNT(*) FROM @Live l WHERE l.EndOn >= f.MStart AND l.EndOn < DATEADD(MONTH, 1, f.MStart) AND l.EndOn >= @Now) AS Leases,
-                       (SELECT ISNULL(SUM(l.TotalAmount), 0) FROM @Live l WHERE l.EndOn >= f.MStart AND l.EndOn < DATEADD(MONTH, 1, f.MStart) AND l.EndOn >= @Now) AS Value
+                       (SELECT COUNT(*) FROM {bookingRows} l WHERE l.EndOn >= f.MStart AND l.EndOn < DATEADD(MONTH, 1, f.MStart) AND l.EndOn >= @Now) AS Leases,
+                       (SELECT ISNULL(SUM(l.TotalAmount), 0) FROM {bookingRows} l WHERE l.EndOn >= f.MStart AND l.EndOn < DATEADD(MONTH, 1, f.MStart) AND l.EndOn >= @Now) AS Value
                   FROM f
                  ORDER BY f.MStart;";
             await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 60 };
@@ -3691,6 +3681,7 @@ WHERE q.Id = @Id";
             var ids = locationIds?.Distinct().ToList();
             var spaceLocFilter = ids is null ? "1 = 1" : $"s.LocationId IN ({(ids.Count == 0 ? "-1" : string.Join(",", ids))})";
             await using var c = await Open();
+            var roomLines = await HasRoomLinesAsync(c);   // every room of a multi-room booking (DashboardRoomsSql), as the overview
             var sql = $@"
                 DECLARE @Now DATETIME2(0) = @BizNow;   -- business (Pakistan) wall-clock time from the app clock, as the overview
 
@@ -3700,18 +3691,7 @@ WHERE q.Id = @Id";
                  WHERE s.Status = 1 AND {spaceLocFilter};
 
                 -- [1] the card's ""X"": active spaces with a live booking right now, one row each
-                ;WITH live AS (
-                    SELECT b.Id, b.SpaceId, b.StartOn, b.EndOn, b.BookingStatusId, b.UserId, b.CustomerCode, b.Capacity,
-                           ROW_NUMBER() OVER (PARTITION BY b.SpaceId
-                                              ORDER BY CASE WHEN lbs.Code = N'Confirmed' THEN 0 ELSE 1 END, b.StartOn, b.Id) AS rn,
-                           COUNT(*) OVER (PARTITION BY b.SpaceId) AS BookingCount
-                      FROM dbo.WN_Bookings b WITH (NOLOCK)
-                      JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                      LEFT JOIN dbo.WN_BookingStatuses lbs WITH (NOLOCK) ON lbs.Id = b.BookingStatusId
-                     WHERE s.Status = 1 AND {spaceLocFilter}
-                       AND ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN ({DashboardLiveBookingStatuses})
-                       AND b.StartOn <= @Now AND b.EndOn >= @Now
-                )
+{DashboardRoomsSql.OccupiedSpacesLive(roomLines, spaceLocFilter, DashboardLiveBookingStatuses)}
                 SELECT s.Id AS SpaceId, s.Code AS SpaceCode, COALESCE(NULLIF(s.Name, ''), s.Code) AS Room,
                        s.LocationId, loc.Name AS Location, COALESCE(NULLIF(st.Description, ''), 'Other') AS SpaceType,
                        s.Capacity AS Seats, NULLIF(l.Capacity, 0) AS BookedSeats,

@@ -62,6 +62,7 @@ namespace WorkNest.Application.Services
                 var snaps = await OfferSnapshotsOfAsync(list.Select(Id));
                 foreach (var r in list) PutOffer(r, snaps.TryGetValue(Id(r), out var sn) ? sn : null);
             }
+            await BookingRoomsDisplay.PutAsync(_rooms, list);   // several-room bookings: Rooms on their rows (stage 6)
             return (list.Cast<object>(), total);
         }
 
@@ -286,6 +287,7 @@ namespace WorkNest.Application.Services
             data["AccessSuspendedReason"] = s != null ? CustomerBills.SuspensionMessage(s.InvoiceNumber, s.InvoiceDueOn, RowText(data, "ChallanNumber")) : null;
             data["AccessSuspendedInvoiceId"] = s?.InvoiceId;
             data["AccessSuspendedInvoiceNumber"] = s?.InvoiceNumber;
+            await BookingRoomsDisplay.PutAsync(_rooms, data);   // several-room bookings: Rooms (stage 6)
             return ApiResponse.Ok(data);
         }
 
