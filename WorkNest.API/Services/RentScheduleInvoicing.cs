@@ -174,6 +174,22 @@ namespace WorkNest.API.Services
         };
 
         /// <summary>
+        /// The lines of a multi-room first invoice: <see cref="RoomLines"/>, then the deposit line (when there is a deposit) built exactly as the
+        /// single-room first invoice builds it (its description, quantity = deposit months, unit price per month).
+        /// </summary>
+        public static List<CreateCustomInvoiceLineDto> FirstInvoiceLines(MultiRoomInvoice rooms, decimal securityDeposit, string depositDescription,
+            decimal depositQty, decimal depositUnitPrice)
+        {
+            var lines = RoomLines(rooms);
+            if (securityDeposit > 0)
+                lines.Add(new CreateCustomInvoiceLineDto
+                {
+                    Description = depositDescription, Quantity = depositQty, UnitPrice = depositUnitPrice, DiscountAmount = 0, TaxRate = 0, ChargeTypeId = 2
+                });
+            return lines;
+        }
+
+        /// <summary>
         /// The lines the Billing Automation job writes for one schedule month. Single room: the net rent line (when RentAfterDiscount &gt; 0 or there is
         /// no deposit) and the deposit line, as before. Multi-room: <see cref="RoomLines"/>, then one deposit line naming every room.
         /// </summary>

@@ -149,6 +149,9 @@ namespace WorkNest.API.Services
                         }
                     }
 
+                    if (invoiceFound)   // multi-room invoice: every room
+                        spaceName = await WorkNest.Infrastructure.Repositories.MultiRoomInvoiceRepository.RoomsLabelForInvoiceAsync(conn, item.InvoiceId, stoppingToken) ?? spaceName;
+
                     if (!invoiceFound || string.IsNullOrWhiteSpace(targetEmail))
                     {
                         throw new InvalidOperationException($"Invoice {item.InvoiceId} data or target email missing.");
