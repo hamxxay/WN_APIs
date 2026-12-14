@@ -102,7 +102,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             var list = new List<RoomEndInvoice>();
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd(@"SELECT i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd, i.GrandTotal, i.PaidTotal, i.ApprovalStatus, i.StatusId, i.SecurityDepositAmount
+            await using var cmd = Cmd(@"SELECT i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd, i.GrandTotal, i.PaidTotal, i.ApprovalStatus, i.StatusId, i.SecurityDepositAmount, i.CreatedOn
                 FROM dbo.WN_Invoices i WITH (NOLOCK)
                 WHERE i.BookingId = @b AND i.BillingPeriodStart IS NOT NULL AND i.BillingPeriodEnd IS NOT NULL
                   AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0
@@ -111,7 +111,8 @@ namespace WorkNest.Infrastructure.Repositories
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
                 list.Add(new RoomEndInvoice(Convert.ToInt32(r["Id"]), Str(r["InvoiceNumber"]) ?? "", ((DateTime)r["BillingPeriodStart"]).Date, ((DateTime)r["BillingPeriodEnd"]).Date,
-                    Dec(r["GrandTotal"]), Dec(r["PaidTotal"]), Str(r["ApprovalStatus"]), Convert.ToInt32(r["StatusId"]), Dec(r["SecurityDepositAmount"])));
+                    Dec(r["GrandTotal"]), Dec(r["PaidTotal"]), Str(r["ApprovalStatus"]), Convert.ToInt32(r["StatusId"]), Dec(r["SecurityDepositAmount"]),
+                    r["CreatedOn"] is DateTime created ? created : null));
             return list;
         }
 

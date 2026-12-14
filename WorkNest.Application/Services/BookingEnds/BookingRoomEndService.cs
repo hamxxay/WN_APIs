@@ -221,14 +221,22 @@ namespace WorkNest.Application.Services.BookingEnds
             string? depositStatus = end.DepositAdjustmentId is int adjId ? await _roomEnds.GetDepositRequestStatusAsync(adjId) : null;
             if (string.Equals(depositStatus, "Approved", StringComparison.OrdinalIgnoreCase)) throw new BookingEndException(DepositApproved);
 
-            // The re-billed invoices: refused when one is paid or part-paid (checked for all before any is removed).
+            // The invoices billed with the room ended: the ones this end re-billed, and every later one (the billing job) whose period runs past
+            // the end date. All are removed so the job bills them again with the room active; refused, before anything changes, when one is paid.
             var rebilledIds = ReadRebilledIds(await _roomEnds.GetInvoiceResultAsync(endId));
-            var live = rebilledIds.Count == 0 ? new List<RoomEndInvoice>()
-                : (await _roomEnds.GetInvoicesAsync(bookingId)).Where(i => rebilledIds.Contains(i.Id) && i.StatusId is not (5 or 40 or 86)).ToList();
+            var live = (await _roomEnds.GetInvoicesAsync(bookingId))
+                .Where(i => i.StatusId is not (5 or 40 or 86)
+                    && (rebilledIds.Contains(i.Id) || (i.PeriodEnd.Date > end.EndDate.Date && i.CreatedOn is DateTime created && created >= end.RequestedOn)))
+                .OrderBy(i => i.PeriodStart).ThenBy(i => i.Id)
+                .ToList();
             if (live.Any(i => i.PaidTotal != 0m)) throw new BookingEndException(BookingEndService.RebillPaid);
 
+            // The first write: a refusal here (decided meanwhile) changes nothing.
             if (string.Equals(depositStatus, "Pending", StringComparison.OrdinalIgnoreCase))
-                await _sda.DecideAsync(end.DepositAdjustmentId!.Value, false, "Room end cancelled.", userId ?? 0, null);
+            {
+                try { await _sda.DecideAsync(end.DepositAdjustmentId!.Value, false, "Room end cancelled.", userId ?? 0, null); }
+                catch (SecurityDepositAdjustmentException ex) { throw new BookingEndException(ex.Message); }
+            }
 
             foreach (var inv in live)
             {
