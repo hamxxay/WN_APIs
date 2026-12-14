@@ -327,6 +327,7 @@ try
     builder.Services.AddScoped<IBookingEndRepository, WorkNest.Infrastructure.Repositories.BookingEndRepository>();   // End booking (script BE_01)
     builder.Services.AddScoped<IBookingRoomEndRepository, WorkNest.Infrastructure.Repositories.BookingRoomEndRepository>();   // End room of a multi-room booking (scripts MRQ_51 to MRQ_57)
     builder.Services.AddScoped<IBookingEndService, WorkNest.Application.Services.BookingEnds.BookingEndService>();   // End booking: preview / end / cancel / complete due
+    builder.Services.AddScoped<IBookingRoomEndService, WorkNest.Application.Services.BookingEnds.BookingRoomEndService>();   // End room of a multi-room booking: context / preview / end / cancel / complete due
     builder.Services.AddScoped<IRecurringInvoicer, RecurringInvoicer>();   // bill-now path of "generate recurring invoice" (also End booking's re-bill)
     builder.Services.AddScoped<IRentScheduleGate, WorkNest.API.Services.RentScheduleGate>();
     builder.Services.AddScoped<IBookingScheduleService, WorkNest.Application.Services.BookingSchedules.BookingScheduleService>();
