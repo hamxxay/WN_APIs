@@ -381,8 +381,9 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             ac.Item().Text("By signing below, the Customer expressly agrees to all general terms, house rules, AML/KYC policies, and statutory compliance clauses set forth in the attached Standard Terms & Conditions (Pages 2+) which form an integral and legally binding part of this Agreement.").FontSize(8f).FontColor("#1e3a8a");
                         });
 
-                        // Signatures Block on Page 1 (the only signature places in the agreement; the terms pages have none)
-                        col.Item().PaddingTop(6).Table(table =>
+                        // Signatures Block on Page 1 (the only signature places in the agreement; the terms pages have none).
+                        // Kept whole: when a long schedule of premises pushes it past the page, both boxes move to the next page together.
+                        col.Item().PaddingTop(6).ShowEntire().Table(table =>
                         {
                             table.ColumnsDefinition(columns =>
                             {
@@ -453,7 +454,12 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                         fc.Item().PaddingTop(4).Row(r =>
                         {
                             r.RelativeItem().Text($"WorkNest Coworking Agreement • Ref #{quotationNumber}").FontSize(7.5f).FontColor("#94a3b8");
-                            r.RelativeItem().AlignRight().Text("Page 1 of Agreement").FontSize(7.5f).FontColor("#94a3b8");
+                            // Page 1 can run onto a second page (many rooms): that page says it continues page 1.
+                            r.RelativeItem().AlignRight().Column(pc =>
+                            {
+                                pc.Item().ShowOnce().Text("Page 1 of Agreement").FontSize(7.5f).FontColor("#94a3b8");
+                                pc.Item().SkipOnce().Text("Page 1 of Agreement (continued)").FontSize(7.5f).FontColor("#94a3b8");
+                            });
                         });
                     });
                 });

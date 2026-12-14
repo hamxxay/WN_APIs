@@ -242,7 +242,7 @@ namespace WorkNest.API.Controllers
             }
             catch (WorkNest.Application.Helpers.MultiRoomNotAvailableException ex)
             {
-                return BadRequest(new { isSuccessful = false, message = ex.Message });   // R14
+                return BadRequest(new { isSuccessful = false, message = ex.Message });   // multi-room before MRQ_03 to MRQ_14
             }
             catch (Exception ex)
             {
@@ -254,6 +254,14 @@ namespace WorkNest.API.Controllers
 
         private string? CurrentUserEmail() =>
             User.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value ?? User.FindFirst("email")?.Value;
+
+        /// <summary>The refusal message when the agreement's quotation has several rooms and the booking scripts (MRQ_03 to MRQ_14) have not run, else null.
+        /// Asked before any signed copy is stored or a status changes.</summary>
+        private async Task<string?> MultiRoomRefusalAsync(int quotationId)
+        {
+            try { await _agreement.EnsureQuotationBookableAsync(quotationId); return null; }
+            catch (WorkNest.Application.Helpers.MultiRoomNotAvailableException ex) { return ex.Message; }
+        }
 
         /// <summary>My Agreements: the logged-in customer's agreements.</summary>
         [HttpGet("my")]
@@ -326,6 +334,9 @@ namespace WorkNest.API.Controllers
                     return BadRequest(new { isSuccessful = false, message = "This agreement is already signed and your booking has been created." });
                 if (agreement.SentDate != default && date < agreement.SentDate.Date)
                     return BadRequest(new { isSuccessful = false, message = $"The signed date cannot be before the agreement was sent ({agreement.SentDate:d MMM yyyy})." });
+                // Multi-room before MRQ_03 to MRQ_14: refused before the copy is stored or the status changes.
+                if (await MultiRoomRefusalAsync(agreement.QuotationId) is string multiRoom)
+                    return BadRequest(new { isSuccessful = false, message = multiRoom });
 
                 var upload = await SaveSignedPdfAsync(id, file);
                 if (upload.Error != null)
@@ -398,12 +409,9 @@ namespace WorkNest.API.Controllers
                     return BadRequest(new { isSuccessful = false, message = "Your signed agreement is already with our team. We will confirm your booking shortly." });
                 if (!IsSignableStatus(status))
                     return BadRequest(new { isSuccessful = false, message = "This agreement can no longer be signed online. Please contact us." });
-                // R14: refused before the signed copy is built or stored.
-                if (HttpContext.RequestServices?.GetService(typeof(IQuotationService)) is IQuotationService quotations)
-                {
-                    try { await quotations.EnsureNotMultiRoomAsync(agreement.QuotationId); }
-                    catch (WorkNest.Application.Helpers.MultiRoomNotAvailableException ex) { return BadRequest(new { isSuccessful = false, message = ex.Message }); }
-                }
+                // Multi-room before MRQ_03 to MRQ_14: refused before the signed copy is built or stored.
+                if (await MultiRoomRefusalAsync(agreement.QuotationId) is string multiRoom)
+                    return BadRequest(new { isSuccessful = false, message = multiRoom });
                 if (await isSuperseded(agreement))
                     return BadRequest(new { isSuccessful = false, message = "A newer version of this agreement was sent to you. Please sign the latest one." });
 
@@ -490,14 +498,14 @@ namespace WorkNest.API.Controllers
                 reason = "This agreement can no longer be signed online. Please contact us.";
             else if (await _agreement.HasNewerAgreementAsync(a))
                 reason = "A newer version of this agreement was sent to you. Please use the link in the newest email.";
-            // Multi-room: shown on the page, and not signable online until stage 3 (same wording as the e-sign refusal).
+            // Multi-room: shown on the page; not signable online until MRQ_03 to MRQ_14 have run (same wording as the e-sign refusal).
             string? rooms = null;
             if (HttpContext.RequestServices?.GetService(typeof(IQuotationService)) is IQuotationService quotations)
             {
                 try { rooms = await quotations.GetRoomsLabelAsync(a.QuotationId); }
                 catch (Exception ex) { _logger.LogWarning(ex, "Sign link: could not read the rooms of agreement {AgreementId}.", a.Id); }
             }
-            if (rooms != null && reason == null) reason = WorkNest.Application.Helpers.MultiRoomNotAvailableException.DefaultMessage;
+            if (rooms != null && reason == null) reason = await MultiRoomRefusalAsync(a.QuotationId);
             return Ok(new
             {
                 isSuccessful = true,
@@ -711,6 +719,9 @@ namespace WorkNest.API.Controllers
                     return BadRequest(new { isSuccessful = false, message = $"This agreement is already signed (booking #{agreement.BookingId})." });
                 if (agreement.SentDate != default && date < agreement.SentDate.Date)
                     return BadRequest(new { isSuccessful = false, message = $"The signed date cannot be before the agreement was sent ({agreement.SentDate:d MMM yyyy})." });
+                // Multi-room before MRQ_03 to MRQ_14: refused before the scan is stored (MarkAgreementSignedAsync refuses too, but only after the store).
+                if (await MultiRoomRefusalAsync(agreement.QuotationId) is string multiRoom)
+                    return BadRequest(new { isSuccessful = false, message = multiRoom });
 
                 // AGR_02: WorkNest signs first; refuse before the scan is stored.
                 var providerSig = await _agreement.GetProviderSignatureAsync(id, null);
@@ -748,7 +759,7 @@ namespace WorkNest.API.Controllers
             }
             catch (WorkNest.Application.Helpers.MultiRoomNotAvailableException ex)
             {
-                return BadRequest(new { isSuccessful = false, message = ex.Message });   // R14
+                return BadRequest(new { isSuccessful = false, message = ex.Message });   // multi-room before MRQ_03 to MRQ_14
             }
             catch (Exception ex)
             {
@@ -826,6 +837,9 @@ namespace WorkNest.API.Controllers
                 {
                     return NotFound(new { isSuccessful = false, message = $"Agreement #{id} not found." });
                 }
+                // Multi-room before MRQ_03 to MRQ_14: refused before the copy is stored.
+                if (await MultiRoomRefusalAsync(agreement.QuotationId) is string multiRoom)
+                    return BadRequest(new { isSuccessful = false, message = multiRoom });
 
                 // 5. Resolve storage path
                 var configPath = _storageSettings.SignedAgreementsPath;
