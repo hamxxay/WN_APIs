@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System.Text.Json;
 using WorkNest.Application.DTOs.RentSchedule;
 using WorkNest.Application.Interfaces;
@@ -22,7 +23,15 @@ namespace WorkNest.Application.Services.BookingSchedules
 
         private readonly IRentScheduleGate? _gate;
 
-        public BookingScheduleService(IRentScheduleBookingRepository repo, IRentScheduleGate? gate = null) { _repo = repo; _gate = gate; }
+        private readonly IBookingRoomsRepository? _rooms;   // several-room bookings (MRQ_03 to MRQ_14); null = every booking is single-room
+
+        public BookingScheduleService(IRentScheduleBookingRepository repo, IRentScheduleGate? gate = null, IBookingRoomsRepository? rooms = null) { _repo = repo; _gate = gate; _rooms = rooms; }
+
+        /// <summary>A several-room booking keeps its rent table (combined rows) until stage 4: refuse before anything is saved.</summary>
+        private async Task EnsureSingleRoomAsync(int bookingId, CancellationToken ct)
+        {
+            if (_rooms != null && await _rooms.IsMultiRoomAsync(bookingId, ct)) throw new BookingScheduleRuleException(MultiRoomBooking.ScheduleEditMessage);
+        }
 
         private async Task<IAsyncDisposable?> LockAsync(int bookingId, CancellationToken ct) =>
             _gate == null ? null : await _gate.AcquireAsync(bookingId, ct);
@@ -120,6 +129,7 @@ namespace WorkNest.Application.Services.BookingSchedules
             await EnsureSetUpAsync(ct);
             if (!caller.IsAdmin && !caller.IsSuperAdmin && !caller.IsSalesExecutive)
                 throw new BookingScheduleForbiddenException("You cannot change a booking's rent schedule.");
+            await EnsureSingleRoomAsync(bookingId, ct);
 
             if (caller.IsAdmin || caller.IsSuperAdmin)
             {
@@ -223,6 +233,7 @@ namespace WorkNest.Application.Services.BookingSchedules
             string cleanNote = CleanNote(note);
             if (cleanNote.Length > NoteMaxLength) throw new BookingScheduleRuleException($"The note is limited to {NoteMaxLength} characters.");
 
+            await EnsureSingleRoomAsync(change.BookingId, ct);
             IReadOnlyList<BookingScheduleInputRow> inputs = editedRows is { Count: > 0 } ? editedRows : ParseRows(change.RowsJson);
             string json = JsonSerializer.Serialize(inputs.OrderBy(r => r.RowNo).Select(r => new BookingScheduleInputRow
             {

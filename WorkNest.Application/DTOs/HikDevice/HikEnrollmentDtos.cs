@@ -116,6 +116,8 @@ namespace WorkNest.Application.DTOs.HikDevice
         /// <summary>Booked space code — matched against WN_HIK_Devices.Code to find the room's machine.</summary>
         public string? SpaceCode { get; set; }
         public string? SpaceName { get; set; }
+        /// <summary>The booking's IdGUID: details sharing it are rooms of one booking.</summary>
+        public Guid? BookingGuid { get; set; }
         /// <summary>WN_AccessStatus.IsEnabled — the Access Status tick in Step 3.</summary>
         public bool IsEnabled { get; set; } = true;
         /// <summary>Machine employee # from WN_HIK_PersonMap (null until first enrollment).</summary>
@@ -124,6 +126,18 @@ namespace WorkNest.Application.DTOs.HikDevice
         public bool IsSuspended { get; set; }
         /// <summary>What the machines should do for this person: Access Status tick AND not suspended.</summary>
         public bool AllowedOnMachines => IsEnabled && !IsSuspended;
+    }
+
+    /// <summary>Result of giving an enrolled person the door machines of one more room of the same booking.</summary>
+    public sealed class HikRoomAccessResultDto
+    {
+        public bool Ok { get; set; }
+        public string? MachineId { get; set; }
+        public List<HikEnrollDeviceResultDto> Devices { get; set; } = new();
+        public int CredentialsCopied { get; set; }
+        public string? Warning { get; set; }
+        /// <summary>The person is not enrolled on any machine yet: nothing to do.</summary>
+        public bool Skipped { get; set; }
     }
 
     /// <summary>

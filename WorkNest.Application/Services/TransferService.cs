@@ -21,6 +21,7 @@ namespace WorkNest.Application.Services
         private readonly IBusinessClock _clock;
         private readonly IBookingScheduleService _schedules;
         private readonly ILogger<TransferService> _logger;
+        private readonly IBookingRoomsRepository? _rooms;   // several-room bookings (MRQ_03 to MRQ_14); null = every booking is single-room
 
         public TransferService(
             ITransferRepository transferRepo,
@@ -28,7 +29,8 @@ namespace WorkNest.Application.Services
             ITransferAddendumPdfService pdfService,
             IBusinessClock clock,
             IBookingScheduleService schedules,
-            ILogger<TransferService> logger)
+            ILogger<TransferService> logger,
+            IBookingRoomsRepository? rooms = null)
         {
             _transferRepo = transferRepo;
             _emailService = emailService;
@@ -36,7 +38,13 @@ namespace WorkNest.Application.Services
             _clock = clock;
             _schedules = schedules;
             _logger = logger;
+            _rooms = rooms;
         }
+
+        private async Task<bool> IsMultiRoomAsync(int bookingId) => _rooms != null && await _rooms.IsMultiRoomAsync(bookingId);
+
+        private async Task<bool> IsHeldAsExtraRoomAsync(int spaceId, DateTime from, DateTime to, int? exceptBookingId) =>
+            _rooms != null && await _rooms.IsHeldAsExtraRoomAsync(spaceId, from, to, exceptBookingId);
 
         public const string MeetingRoomMessage = "A meeting room is booked by the hour: choose an office or a shared space.";
 
@@ -61,6 +69,7 @@ namespace WorkNest.Application.Services
             // Location-bound check
             if (allowedLocationIds != null && !allowedLocationIds.Contains(booking.LocationId))
                 return ApiResponse.Fail("You are not authorized to manage bookings for this location.");
+            if (await IsMultiRoomAsync(request.BookingId)) return ApiResponse.Fail(MultiRoomBooking.MoveRoomMessage);
 
             var effectiveDate = request.EffectiveDate ?? _clock.Today;
 
@@ -71,6 +80,8 @@ namespace WorkNest.Application.Services
 
             var preview = await _transferRepo.GetTransferPreviewAsync(
                 request.BookingId, request.NewSpaceId, effectiveDate, request.TransferFee, request.PerSeatPrice);
+            if (await IsHeldAsExtraRoomAsync(request.NewSpaceId, effectiveDate, booking.EndOn, request.BookingId))
+                return ApiResponse.Fail(MultiRoomBooking.TargetHeldMessage(preview.TargetSpace?.SpaceName));
 
             // Before TRF_02 the database prices the new space at one seat: show it but do not allow the transfer.
             if (!await _transferRepo.IsPerSeatPricingReadyAsync())
@@ -121,11 +132,14 @@ namespace WorkNest.Application.Services
             if (booking == null) return (null, $"Active booking #{req.BookingId} not found.");
             if (allowed != null && !allowed.Contains(booking.LocationId))
                 return (null, "You are not authorized to manage bookings for this location.");
+            if (await IsMultiRoomAsync(req.BookingId)) return (null, MultiRoomBooking.MoveRoomMessage);
             if (await _transferRepo.IsMeetingRoomAsync(req.NewSpaceId)) return (null, MeetingRoomMessage);
 
             var eff = (req.EffectiveDate ?? _clock.Today).Date;
             var preview = await _transferRepo.GetTransferPreviewAsync(req.BookingId, req.NewSpaceId, eff, req.TransferFee);
             var ts = preview.TargetSpace;
+            if (await IsHeldAsExtraRoomAsync(req.NewSpaceId, eff, booking.EndOn, req.BookingId))
+                return (null, MultiRoomBooking.TargetHeldMessage(ts?.SpaceName));
             if (ts == null)
                 return (null, preview.ValidationErrors.Count > 0 ? string.Join(" ", preview.ValidationErrors) : "The transfer could not be previewed.");
 
@@ -404,6 +418,7 @@ namespace WorkNest.Application.Services
 
             if (allowedLocationIds != null && !allowedLocationIds.Contains(booking.LocationId))
                 return ApiResponse.Fail("You are not authorized to initiate transfers for this booking's location.");
+            if (await IsMultiRoomAsync(request.BookingId)) return ApiResponse.Fail(MultiRoomBooking.MoveRoomMessage);
 
             try
             {
@@ -526,6 +541,13 @@ namespace WorkNest.Application.Services
         {
             try
             {
+                // The request names no booking (CreateBranchTransferRequestAsync refuses a several-room booking), so only the target space is checked, from the effective date on.
+                if (_rooms != null)
+                {
+                    var details = await _transferRepo.GetMatchResolutionAsync(requestId);
+                    if (details != null && await _rooms.IsHeldAsExtraRoomAsync(request.SpaceId, details.EffectiveDate, DateTime.MaxValue, null))
+                        return ApiResponse.Fail(MultiRoomBooking.TargetHeldMessage(null));
+                }
                 var result = await _transferRepo.AcceptWithSpaceAsync(
                     requestId, request.SpaceId, actorId ?? 0, userEmail ?? "system@worknest.com");
                 return ApiResponse.Ok(new
