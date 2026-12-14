@@ -1,6 +1,7 @@
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
 using QuestPDF.Infrastructure;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using WorkNest.Application.DTOs.Booking;
@@ -17,6 +18,27 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
             QuestPDF.Settings.License = LicenseType.Community;
         }
 
+        /// <summary>Content sizes tried, largest first. Below 85% the 8 pt terms are too small to read.</summary>
+        private static readonly float[] OnePageScales = { 1f, 0.95f, 0.9f, 0.85f };
+
+        /// <summary>
+        /// The document at the largest size that fits one page, so the last terms do not spill onto an almost empty second page.
+        /// One that cannot fit (many rooms, long remarks) keeps its normal size, and its terms box moves to the next page whole.
+        /// </summary>
+        private static byte[] FitTermsOnOnePage(Func<float, byte[]> render)
+        {
+            byte[]? fullSize = null;
+            foreach (var scale in OnePageScales)
+            {
+                var pdf = render(scale);
+                fullSize ??= pdf;
+                using var ms = new MemoryStream(pdf);
+                using var doc = PdfSharpCore.Pdf.IO.PdfReader.Open(ms, PdfSharpCore.Pdf.IO.PdfDocumentOpenMode.InformationOnly);
+                if (doc.PageCount <= 1) return pdf;
+            }
+            return fullSize!;
+        }
+
         public byte[] GenerateQuotationPdf(QuotationResponse q)
         {
             if (q.Fields == null || q.Fields.Count == 0)
@@ -28,10 +50,15 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
             // gives this layout its figures.
             q = QuotationOldStyle.FirstBillingView(q);
 
+            // A multi-room quotation has a rent line per room; the first billing period figures then come from each room's own table.
+            bool multiRoom = q.Rooms is { Count: >= 2 };
+            var rooms = q.Rooms ?? new List<QuotationRoomDto>();
+            if (multiRoom) MultiRoomDetails(q, rooms);
+
             string spaceType = q.SpaceType;
             if (string.IsNullOrWhiteSpace(spaceType)) spaceType = "MeetingRoom";
 
-            return Document.Create(container =>
+            return FitTermsOnOnePage(scale => Document.Create(container =>
             {
                 container.Page(page =>
                 {
@@ -41,7 +68,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
 
                     page.Header().Element(ComposeHeader);
 
-                    page.Content().Column(col =>
+                    page.Content().Scale(scale).Column(col =>
                     {
                         col.Spacing(12);
 
@@ -81,7 +108,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             row.RelativeItem(1.0f).Column(c =>
                             {
                                 c.Item().Text("Quotation For").FontSize(9).Bold().FontColor("#000000");
-                                c.Item().Text(q.SpaceName ?? q.SpaceCode ?? "-");
+                                c.Item().Text(multiRoom ? $"{rooms.Count} rooms" : (q.SpaceName ?? q.SpaceCode ?? "-"));
                                 c.Item().Text(q.SpaceTypeName ?? "-").FontColor("#555555");
 
                                 string cityName = !string.IsNullOrWhiteSpace(q.CityName) ? q.CityName : "Islamabad";
@@ -118,7 +145,11 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                         int billingMonths = q.BillingPeriodMonths > 0 ? q.BillingPeriodMonths : 3;
                         decimal totalContract = q.TotalContractAmount > 0 ? q.TotalContractAmount : q.TotalAmount;
                         var rentDetail = q.Details?.FirstOrDefault(d => string.Equals(d.FeeType, "RoomRent", StringComparison.OrdinalIgnoreCase) || (!string.Equals(d.FeeType, "SecurityDeposit", StringComparison.OrdinalIgnoreCase) && d.Description != null && !d.Description.Contains("Security Deposit", StringComparison.OrdinalIgnoreCase)));
-                        decimal monthlyRent = rentDetail != null && rentDetail.UnitPrice > 0 
+                        // Several rooms: the room rent is the sum of the RoomRent lines, not the first one.
+                        decimal roomLinesRent = multiRoom ? (q.Details ?? new()).Where(d => string.Equals(d.FeeType, "RoomRent", StringComparison.OrdinalIgnoreCase)).Sum(d => d.UnitPrice) : 0m;
+                        decimal monthlyRent = roomLinesRent > 0
+                            ? roomLinesRent
+                            : rentDetail != null && rentDetail.UnitPrice > 0 
                             ? rentDetail.UnitPrice 
                             : (q.MonthlyRent > 0 ? q.MonthlyRent : (contractMonths > 0 ? totalContract / contractMonths : totalContract));
                         decimal firstCycleRent = monthlyRent * billingMonths;
@@ -166,7 +197,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
 
                         decimal supportCharge = q.SupportChargeAmount > 0 
                             ? q.SupportChargeAmount 
-                            : (spaceType == "MeetingRoom" ? Math.Round(firstCycleRent * 0.10m, 2) : 2000.00m * (q.Capacity.HasValue && q.Capacity.Value > 0 ? q.Capacity.Value : 1) * billingMonths);
+                            : (spaceType == "MeetingRoom" ? Math.Round(firstCycleRent * 0.10m, 2) : 2000.00m * (multiRoom ? Math.Max(1, rooms.Sum(r => r.Seats)) : (q.Capacity.HasValue && q.Capacity.Value > 0 ? q.Capacity.Value : 1)) * billingMonths);
                         decimal taxPct = q.AppliedTaxPercentage >= 0 ? q.AppliedTaxPercentage : 16.00m;
                         decimal taxOnAdvanceRent = q.AppliedTaxPercentage == 0 ? 0m : (q.TaxAmountOnAdvanceRent > 0 
                             ? q.TaxAmountOnAdvanceRent 
@@ -297,7 +328,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                                     table.Cell().Background(bg).Padding(6).Text(sno++.ToString());
 
                                     string desc = d.Description ?? "";
-                                    if (!isSecurityDeposit)
+                                    if (!isSecurityDeposit && !multiRoom)
                                     {
                                         if (!desc.Contains("(including support service charges)", StringComparison.OrdinalIgnoreCase))
                                         {
@@ -466,7 +497,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             });
                         }
 
-                        col.Item().PaddingTop(8).Border(1).BorderColor("#dee2e6").Background("#f8f9fa").Padding(10).Column(tc =>
+                        col.Item().ShowEntire().PaddingTop(8).Border(1).BorderColor("#dee2e6").Background("#f8f9fa").Padding(10).Column(tc =>
                         {
                             tc.Item().Text("Terms & Conditions").Bold().FontSize(9).FontColor("#495057");
                             tc.Spacing(2);
@@ -529,7 +560,34 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
 
                     page.Footer().Element(ComposeFooter);
                 });
-            }).GeneratePdf();
+            }).GeneratePdf());
+        }
+
+        /// <summary>One RoomRent line per room, worked out from the room's own first billing period (the shared view gives every line the combined figures).</summary>
+        private static void MultiRoomDetails(QuotationResponse q, List<QuotationRoomDto> rooms)
+        {
+            int months = q.BillingPeriodMonths > 0 ? q.BillingPeriodMonths : 3;
+            var lines = new List<QuotationDetailDto>();
+            foreach (var room in rooms.OrderBy(r => r.SortOrder))
+            {
+                var first = (room.Schedule?.Rows ?? new List<ScheduleRowDto>()).OrderBy(r => r.RowNo).Take(months).ToList();
+                decimal unit = room.MonthlyPrice;
+                int qty = months;
+                if (first.Count > 0)
+                {
+                    qty = first.Count;
+                    unit = first.All(r => !r.IsShort) ? first[0].MonthlyRent : Math.Round(first.Sum(r => r.MonthlyRent) / first.Count, 2);
+                }
+                lines.Add(new QuotationDetailDto
+                {
+                    FeeType = "RoomRent", Description = $"Room rent - {room.SpaceName ?? room.SpaceCode ?? "Room"}",
+                    Quantity = qty, UnitPrice = unit, Amount = Math.Round(unit * qty, 2)
+                });
+            }
+            lines.AddRange((q.Details ?? new List<QuotationDetailDto>()).Where(d =>
+                string.Equals(d.FeeType, "SecurityDeposit", StringComparison.OrdinalIgnoreCase)
+                || (d.Description?.Contains("Security Deposit", StringComparison.OrdinalIgnoreCase) ?? false)));
+            q.Details = lines;
         }
 
         public byte[] GenerateBookingConfirmationPdf(ChallanResponseDto c)
@@ -542,7 +600,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
             string spaceType = c.SpaceType;
             if (string.IsNullOrWhiteSpace(spaceType)) spaceType = c.IsMeetingRoom ? "MeetingRoom" : "SharedSpace";
 
-            return Document.Create(container =>
+            return FitTermsOnOnePage(scale => Document.Create(container =>
             {
                 container.Page(page =>
                 {
@@ -552,7 +610,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
 
                     page.Header().Element(ComposeHeader);
 
-                    page.Content().Column(col =>
+                    page.Content().Scale(scale).Column(col =>
                     {
                         col.Spacing(12);
 
@@ -681,7 +739,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             {
                                 var bg = alt ? "#f9f9f9" : "#ffffff";
                                 var desc = string.IsNullOrWhiteSpace(line.Description) ? line.ChargeTypeLabel : line.Description;
-                                string officeNo = c.SpaceCode ?? c.SpaceNumber ?? c.SpaceName ?? "-";
+                                string officeNo = c.Rooms != null ? (line.SpaceCode ?? "-") : (c.SpaceCode ?? c.SpaceNumber ?? c.SpaceName ?? "-");   // several rooms: each line has its own
                                 table.Cell().Background(bg).Padding(6).Text(sno++.ToString());
                                 table.Cell().Background(bg).Padding(6).Text(desc);
                                 table.Cell().Background(bg).Padding(6).AlignRight().Text(officeNo);
@@ -725,8 +783,8 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             {
                                 inner.Item().Row(r =>
                                 {
-                                    r.ConstantItem(220).AlignRight().Text($"PST on Support Services ({(c.AppliedTaxPercentage >= 0 ? c.AppliedTaxPercentage : 16.00m):G29}%):" ).FontColor("#000000ff");
-                                    r.ConstantItem(120).PaddingRight(6).AlignRight().Text($"PKR {c.TaxAmount:N0}").FontColor("#000000ff");
+                                    r.ConstantItem(220).AlignRight().Text($"PST on Support Services ({(c.AppliedTaxPercentage >= 0 ? c.AppliedTaxPercentage : 16.00m):G29}%):" ).FontColor("#000000");
+                                    r.ConstantItem(120).PaddingRight(6).AlignRight().Text($"PKR {c.TaxAmount:N0}").FontColor("#000000");
                                 });
                             }
                             if (c.DiscountAmount > 0)
@@ -753,7 +811,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                             });
                         }
 
-                        col.Item().PaddingTop(8).Border(1).BorderColor("#dee2e6").Background("#f8f9fa").Padding(10).Column(tc =>
+                        col.Item().ShowEntire().PaddingTop(8).Border(1).BorderColor("#dee2e6").Background("#f8f9fa").Padding(10).Column(tc =>
                         {
                             tc.Item().Text("Terms & Conditions").Bold().FontSize(9).FontColor("#495057");
                             tc.Spacing(2);
@@ -807,7 +865,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
 
                     page.Footer().Element(ComposeFooter);
                 });
-            }).GeneratePdf();
+            }).GeneratePdf());
         }
 
         public byte[] GenerateAdvanceInvoicePdf(WorkNest.Application.DTOs.Payment.AdvanceInvoicePdfDto inv)

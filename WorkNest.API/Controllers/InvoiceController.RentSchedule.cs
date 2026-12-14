@@ -135,14 +135,36 @@ namespace WorkNest.API.Controllers
         /// </summary>
         private async Task<IActionResult?> TryGenerateNextFromScheduleAsync(int bookingId, int userId, string spaceName, int secMonths)
         {
+            try
+            {
+                return await GenerateNextFromScheduleAsync(bookingId, userId, spaceName, secMonths);
+            }
+            catch (BookingScheduleRuleException e)
+            {
+                return BadRequest(new { isSuccessful = false, message = e.Message });   // multi-room before MRQ_41 / MRQ_42
+            }
+        }
+
+        /// <summary>A multi-room booking without rows never takes the old single-line code: a 400 with <see cref="MultiRoomInvoiceMath.NoScheduleMessage"/>. Null otherwise.</summary>
+        private async Task<IActionResult?> MultiRoomWithoutRowsAsync(int bookingId)
+        {
+            await using var c = new Microsoft.Data.SqlClient.SqlConnection(GetConnectionString());
+            await c.OpenAsync();
+            return await MultiRoomInvoiceRepository.IsMultiRoomAsync(c, null, bookingId)
+                ? BadRequest(new { isSuccessful = false, message = MultiRoomInvoiceMath.NoScheduleMessage })
+                : null;
+        }
+
+        private async Task<IActionResult?> GenerateNextFromScheduleAsync(int bookingId, int userId, string spaceName, int secMonths)
+        {
             var svc = ScheduleService;
             if (svc == null) return null;
-            if (!(await svc.GetNextInvoiceSourceAsync(bookingId)).HasSchedule) return null;   // no lock for the many bookings without a table
+            if (!(await svc.GetNextInvoiceSourceAsync(bookingId)).HasSchedule) return await MultiRoomWithoutRowsAsync(bookingId);   // no lock for the many bookings without a table
             await using var guard = await RentScheduleLock.AcquireAsync(GetConnectionString(), bookingId);
             if (guard == null)
                 return Conflict(new { isSuccessful = false, message = "The next invoice for this booking is already being created - try again in a moment." });
             var (has, next) = await svc.GetNextInvoiceSourceAsync(bookingId);
-            if (!has) return null;
+            if (!has) return await MultiRoomWithoutRowsAsync(bookingId);
             if (next == null)
                 return BadRequest(new { isSuccessful = false, message = "Every month of this booking's rent schedule is already invoiced; there is no further period to invoice." });
             if (!next.AnyRowInvoiced)

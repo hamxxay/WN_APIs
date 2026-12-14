@@ -105,6 +105,7 @@ namespace WorkNest.Application.Services
                 ?? throw new InvalidOperationException($"Quotation #{request.QuotationId} not found.");
 
             request.Schedule = q.Schedule;
+            request.Premises = AgreementPremises.Of(q);
             SetSupportCharge(request, q);
             if (q.Schedule != null)
                 request.FeeAmount = RentSchedule.MonthlyFeeOf(q.Schedule);   // a normal month's rent after discount + tax (not the whole term)
@@ -169,7 +170,7 @@ namespace WorkNest.Application.Services
             // 3. Pages 2+ from the active template via PuppeteerSharp: its typed signature places removed (signed on page 1),
             //    each annexure on a new page, and {{RENT_SCHEDULE}} filled with the rent schedule table
             byte[] staticPagesPdf = await _htmlToPdfService.ConvertHtmlToPdfAsync(
-                AgreementTemplate.Compose(activeTemplate.ContentHtml, AgreementTemplate.RentScheduleFor(q, request.SecurityDeposit)));
+                AgreementTemplate.Compose(activeTemplate.ContentHtml, AgreementTemplate.RentScheduleFor(q, request.SecurityDeposit), q.Rooms));
 
             // 4. Merge Page 1 and the terms into one combined PDF
             byte[] mergedPdf = _pdfMergeService.MergePdfs(new[] { page1Pdf, staticPagesPdf });
@@ -411,6 +412,7 @@ namespace WorkNest.Application.Services
                 if (sq != null)
                 {
                     SetSupportCharge(req, sq);
+                    req.Premises = AgreementPremises.Of(sq);
                     req.Schedule = sq.Schedule;   // page 1 says "see Annexure C" for a table quotation, as in the emailed copy
                 }
             }
@@ -432,7 +434,7 @@ namespace WorkNest.Application.Services
 
             if (string.IsNullOrWhiteSpace(templateHtml)) return page1Pdf;
             byte[] terms = await _htmlToPdfService.ConvertHtmlToPdfAsync(
-                AgreementTemplate.Compose(templateHtml, sq == null ? null : AgreementTemplate.RentScheduleFor(sq, req.SecurityDeposit)));
+                AgreementTemplate.Compose(templateHtml, sq == null ? null : AgreementTemplate.RentScheduleFor(sq, req.SecurityDeposit), sq?.Rooms));
             return _pdfMergeService.MergePdfs(new[] { page1Pdf, terms });
         }
 
@@ -649,6 +651,20 @@ namespace WorkNest.Application.Services
                 if (r.TryGetValue("Status", out var st) && (string.Equals(st?.ToString(), "EmailHeld", StringComparison.OrdinalIgnoreCase)
                                                             || string.Equals(st?.ToString(), "EmailDiscarded", StringComparison.OrdinalIgnoreCase)))
                     r["Status"] = "AgreementSent";
+            // A multi-room agreement names every room, not just the first.
+            foreach (var r in rows)
+            {
+                try
+                {
+                    if (r.TryGetValue("QuotationId", out var qid) && qid != null
+                        && await _quotations.GetRoomsLabelAsync(Convert.ToInt32(qid)) is string label)
+                        r["SpaceName"] = label;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Could not read the rooms of an agreement's quotation; My Agreements shows the first room.");
+                }
+            }
             return rows;
         }
 
@@ -677,6 +693,8 @@ namespace WorkNest.Application.Services
         // used to create two bookings (each with its own deposit and invoices).
         private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, System.Threading.SemaphoreSlim> ConvertLocks = new();
 
+        public Task EnsureQuotationBookableAsync(int quotationId) => _quotations.EnsureMultiRoomBookableAsync(quotationId);
+
         public async Task<AgreementResponseDto> MarkAgreementSignedAsync(int agreementId, int? userId, string? note, DateTime? signedDate = null)
         {
             var row = await _db.GetAgreementByIdDbAsync(agreementId);
@@ -701,6 +719,7 @@ namespace WorkNest.Application.Services
             var current = await GetAgreementByIdAsync(agreementId)
                           ?? throw new InvalidOperationException("Agreement record not found.");
             if (current.BookingId is > 0) return current; // already converted (e.g. the first of two clicks)
+            await _quotations.EnsureMultiRoomBookableAsync(quotationId);   // a multi-room quotation: nothing is marked signed until MRQ_03 to MRQ_14 have run
             await EnsureProviderSignedAsync(agreementId);   // AGR_02: WorkNest signs before the booking exists
             var quotation = await _db.GetQuotationByIdAsync(quotationId);
             if (quotation != null && quotation.TryGetValue("Status", out var qs) && string.Equals(qs?.ToString(), "Converted", StringComparison.OrdinalIgnoreCase))
@@ -786,6 +805,10 @@ namespace WorkNest.Application.Services
         {
             int agreementId = evidence.AgreementId;
             DateTime signedDate = evidence.SignedAt.Date;
+
+            // A multi-room quotation is not signed until MRQ_03 to MRQ_14 have run (refused before anything about the agreement changes).
+            var target = await GetAgreementByIdAsync(agreementId) ?? throw new InvalidOperationException("Agreement record not found.");
+            await _quotations.EnsureMultiRoomBookableAsync(target.QuotationId);
 
             // 1. Same state as a portal upload until the booking exists
             await _db.SetAgreementStatusDbAsync(agreementId, "SignedUploaded", signedDate);

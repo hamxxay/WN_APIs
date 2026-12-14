@@ -113,14 +113,29 @@ namespace WorkNest.API.Controllers
         [HttpGet("available-spaces")]
         public async Task<IActionResult> AvailableSpaces(
             [FromQuery] int bookingId,
-            [FromQuery] DateTime? effectiveDate)
+            [FromQuery] DateTime? effectiveDate,
+            [FromQuery] int? bookingDetailId = null)
         {
             if (bookingId <= 0)
                 return BadRequest(ApiResponse.Fail("Booking ID is required."));
 
             var effDate = effectiveDate ?? DateTime.Today;
             var allowedLocations = User.IsLocationBoundRole() ? User.GetLocationIds() : null;
-            var result = await _transferService.GetAvailableTargetSpacesAsync(bookingId, effDate, allowedLocations);
+            var result = await _transferService.GetAvailableTargetSpacesAsync(bookingId, effDate, allowedLocations, bookingDetailId);
+            return result.IsSuccessful ? Ok(result) : BadRequest(result);
+        }
+
+        /// <summary>Multi-room booking: the rooms still active on the effective date (the "Room to transfer" picker). Empty for a single room.</summary>
+        [HttpGet("rooms")]
+        public async Task<IActionResult> Rooms(
+            [FromQuery] int bookingId,
+            [FromQuery] DateTime? effectiveDate)
+        {
+            if (bookingId <= 0)
+                return BadRequest(ApiResponse.Fail("Booking ID is required."));
+
+            var allowedLocations = User.IsLocationBoundRole() ? User.GetLocationIds() : null;
+            var result = await _transferService.GetRoomsAsync(bookingId, effectiveDate, allowedLocations);
             return result.IsSuccessful ? Ok(result) : BadRequest(result);
         }
 

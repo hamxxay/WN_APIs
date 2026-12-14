@@ -23,8 +23,13 @@ namespace WorkNest.Application.Services
         /// <summary>Copies a person's fingerprints / cards / face to newly given machines (null in tests).</summary>
         private readonly IHikSyncService? _sync;
 
-        public HikEnrollmentService(IDbRepository db, IHikIsapiClient isapi, ILogger<HikEnrollmentService> logger, IOrderStatusService orderStatus, IBusinessClock clock, IRecordScopeRepository scope, IHikSyncService? sync = null)
+        /// <summary>Rooms of a multi-room booking (null in tests that never use one): a person on two rooms is put on both rooms' machines.</summary>
+        private readonly IBookingRoomsRepository? _rooms;
+
+        public HikEnrollmentService(IDbRepository db, IHikIsapiClient isapi, ILogger<HikEnrollmentService> logger, IOrderStatusService orderStatus, IBusinessClock clock, IRecordScopeRepository scope, IHikSyncService? sync = null,
+            IBookingRoomsRepository? rooms = null)
         {
+            _rooms = rooms;
             _sync = sync;
             _clock = clock;
             _scope = scope;
@@ -346,6 +351,13 @@ namespace WorkNest.Application.Services
             return max;
         }
 
+        /// <summary>Whether this detail is a room of a several-room booking; false (single-room) when the check fails, so it never fails an enrolment.</summary>
+        private async Task<bool> IsMultiRoomDetailSafeAsync(int bookingDetailId)
+        {
+            try { return await _rooms!.IsMultiRoomDetailAsync(bookingDetailId); }
+            catch (Exception ex) { _logger.LogWarning(ex, "Multi-room check failed for booking detail {Detail}; enrolling on this room only", bookingDetailId); return false; }
+        }
+
         /// <summary>
         /// The booking's machines: the booked room's machine(s) (matched by Code) + every Entrance machine.
         /// </summary>
@@ -432,16 +444,33 @@ namespace WorkNest.Application.Services
                 return prep;
             }
 
-            prep.EmployeeNo = await AllocateMachineIdAsync(prep.Context, devices.Where(d => d.Online));
-            prep.Result.MachineId = prep.EmployeeNo;
-            (prep.ValidBegin, prep.ValidEnd) = ValidityWindow(prep.Context);
-
             // Entrance machines: one record across all of the person's active bookings —
             // earliest start, latest end, allowed if ANY booking allows them (WN-034).
             var roomIds = roomDevices.Select(d => d.Id).ToHashSet();
             foreach (var d in devices.Where(d => !roomIds.Contains(d.Id))) prep.EntranceIds.Add(d.Id);
             var allBookings = (await _db.GetHikAttendantContextsDbAsync(null, personId)).ToList();
             if (allBookings.Count == 0) allBookings.Add(prep.Context);
+
+            // Multi-room booking: the person's other rooms of the same booking add their room machines. Capture stays on
+            // this room's machine; the sibling machines are registered after capture and get the credential copied.
+            // Gated in memory first (a single-room booking has no other detail, so it never reads the rooms); a failed check counts as single-room.
+            if (_rooms != null && prep.Context.BookingGuid != null
+                && allBookings.Any(b => b.BookingGuid == prep.Context.BookingGuid && b.BookingDetailId != bookingDetailId)
+                && await IsMultiRoomDetailSafeAsync(bookingDetailId))
+            {
+                var known = devices.Select(d => d.Id).ToHashSet();
+                foreach (var sibling in allBookings.Where(b => b.BookingGuid == prep.Context.BookingGuid && b.BookingDetailId != bookingDetailId))
+                {
+                    var (_, siblingRoom) = await ResolveBookingMachinesAsync(sibling);
+                    foreach (var d in siblingRoom)
+                        if (known.Add(d.Id)) devices.Add(d);
+                }
+            }
+            // Allocated only now, so a new number is checked on every machine the person will be put on, sibling rooms included.
+            prep.EmployeeNo = await AllocateMachineIdAsync(prep.Context, devices.Where(d => d.Online));
+            prep.Result.MachineId = prep.EmployeeNo;
+            (prep.ValidBegin, prep.ValidEnd) = ValidityWindow(prep.Context);
+
             var windows = allBookings.Select(ValidityWindow).ToList();
             prep.EntranceBegin = windows.Min(w => w.Begin)!;
             prep.EntranceEnd = windows.Max(w => w.End)!;
@@ -457,6 +486,50 @@ namespace WorkNest.Application.Services
             // Nothing is written to the machines yet: the person is registered only after a successful capture.
             prep.RegisterAfterCapture = () => RegisterOnMachinesAsync(prep, online);
             return prep;
+        }
+
+        /// <summary>
+        /// Multi-room booking: an enrolled person assigned to one more room is put on that room's machines (entrance machines are
+        /// not touched) and their credentials are copied there. Not enrolled yet: skipped, the first enrolment covers every room.
+        /// </summary>
+        public async Task<HikRoomAccessResultDto> ExtendToRoomAsync(int bookingDetailId, int personId)
+        {
+            var ctx = await _db.GetHikAttendantContextDbAsync(bookingDetailId, personId);
+            if (ctx == null || string.IsNullOrWhiteSpace(ctx.EmployeeNo)) return new HikRoomAccessResultDto { Skipped = true };
+
+            var emp = ctx.EmployeeNo!;
+            var result = new HikRoomAccessResultDto { MachineId = emp };
+            var (_, room) = await ResolveBookingMachinesAsync(ctx);
+            if (room.Count == 0)
+            {
+                result.Warning = $"No machine is linked to {ctx.SpaceName ?? "the booked room"}. Set the room machine's Code to the room number.";
+                return result;
+            }
+
+            var (begin, end) = ValidityWindow(ctx);
+            result.Devices.AddRange(await Task.WhenAll(room.Select(d => RegisterAsync(d, emp, ctx.Name, begin, end, ctx.AllowedOnMachines, live: d.Online))));
+            result.Ok = result.Devices.All(d => d.Ok || d.Queued);
+
+            var onlineRoomIds = room.Where(d => d.Online).Select(d => d.Id).ToList();
+            if (_sync != null && onlineRoomIds.Count > 0)
+            {
+                try
+                {
+                    var copy = await _sync.CopyPersonCredentialsAsync(emp, ctx.Name ?? string.Empty, onlineRoomIds);
+                    result.CredentialsCopied = copy.Copied;
+                    if (copy.Conflicts.Count > 0)
+                        result.Warning = DuplicateFingerprintMessage(ctx.Name, copy.Conflicts);
+                    else if (copy.FingerprintNeedsRecapture)
+                        result.Warning = $"{ctx.Name}'s fingerprint was registered directly on a machine, and the machines cannot share it. " +
+                                         "Capture the fingerprint once here (Fingerprint button): it is then saved and copied to all of their machines.";
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Copying credentials of {EmployeeNo} to the new room's machines failed; the periodic sync retries.", emp);
+                    result.Warning = "Access was updated, but fingerprints could not be copied right now; they are copied automatically within a few minutes.";
+                }
+            }
+            return result;
         }
 
         /// <summary>

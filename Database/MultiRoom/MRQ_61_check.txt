@@ -1,0 +1,71 @@
+-- =====================================================================================================================
+-- MRQ_61_check: read-only checks of dbo.WN_BookingRoomLines. One row per check: Check, Failing, Pass (Failing = 0), Skipped.
+-- Run it BEFORE MRQ_61 (expected: fails with "Invalid object name 'dbo.WN_BookingRoomLines'"), then AFTER MRQ_61 (every row Pass = 1;
+-- 'ended' may say Skipped when no room has ended). Needs MRQ_03 and MRQ_04. Changes nothing.
+-- Run the whole file as ONE batch in DBeaver (select all, Ctrl+Enter), so @Today is kept.
+--   identity: single-room bookings (DiscountMode IS NULL, with a SpaceId) give exactly one line equal to the booking, with NULL money (Rule I).
+--   rooms:    a multi-room booking (DiscountMode IS NOT NULL) has one line per non-deleted detail with a SpaceId.
+--   money:    sum of room net = the booking's expected net, and the room shares add up to 1.
+--   ended:    an ended room stops the day after RoomEndDate (or at the booking end) and is no longer active today.
+-- =====================================================================================================================
+DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+WITH ident AS (
+    SELECT b.Id
+    FROM dbo.WN_Bookings b
+    WHERE b.DiscountMode IS NULL AND b.SpaceId IS NOT NULL
+      AND ( (SELECT COUNT(*) FROM dbo.WN_BookingRoomLines(@Today) l WHERE l.BookingId = b.Id) <> 1
+         OR EXISTS (SELECT 1 FROM dbo.WN_BookingRoomLines(@Today) l
+                    WHERE l.BookingId = b.Id
+                      AND (l.SpaceId <> b.SpaceId
+                        OR (l.RoomStartOn <> b.StartOn OR (l.RoomStartOn IS NULL AND b.StartOn IS NOT NULL) OR (l.RoomStartOn IS NOT NULL AND b.StartOn IS NULL))
+                        OR (l.RoomEndOn <> b.EndOn OR (l.RoomEndOn IS NULL AND b.EndOn IS NOT NULL) OR (l.RoomEndOn IS NOT NULL AND b.EndOn IS NULL))
+                        OR l.IsDetailRoom = 1
+                        OR l.RoomSeats IS NOT NULL OR l.RoomMonthlyRent IS NOT NULL OR l.RoomNetMonthly IS NOT NULL)))
+),
+multi AS (
+    SELECT b.Id, b.DiscountMode, b.DiscountPercent
+    FROM dbo.WN_Bookings b
+    WHERE b.DiscountMode IS NOT NULL
+),
+rooms_bad AS (
+    SELECT m.Id
+    FROM multi m
+    WHERE (SELECT COUNT(*) FROM dbo.WN_BookingRoomLines(@Today) l WHERE l.BookingId = m.Id)
+       <> (SELECT COUNT(*) FROM dbo.WN_Bookings b2 JOIN dbo.WN_BookingDetails d ON d.BookingGuid = b2.IdGUID AND d.IsDeleted = 0 AND d.SpaceId IS NOT NULL WHERE b2.Id = m.Id)
+),
+money_bad AS (
+    SELECT m.Id
+    FROM multi m
+    CROSS APPLY (SELECT SUM(l.RoomNetMonthly) AS SumNet, SUM(l.RoomShare) AS SumShare
+                 FROM dbo.WN_BookingRoomLines(@Today) l WHERE l.BookingId = m.Id) s
+    CROSS APPLY (SELECT SUM(CASE WHEN b3.DiscountMode = 'Total' THEN ROUND(d.MonthlyRent * (1 - ISNULL(b3.DiscountPercent, 0) / 100), 2)
+                                 WHEN d.DiscountType = 'Percentage' THEN ROUND(d.MonthlyRent * (1 - ISNULL(d.DiscountValue, 0) / 100), 2)
+                                 WHEN d.DiscountType = 'Amount' THEN d.MonthlyRent - CASE WHEN ISNULL(d.DiscountValue, 0) < d.MonthlyRent THEN ISNULL(d.DiscountValue, 0) ELSE d.MonthlyRent END
+                                 ELSE d.MonthlyRent END) AS Expected
+                 FROM dbo.WN_Bookings b3 JOIN dbo.WN_BookingDetails d ON d.BookingGuid = b3.IdGUID AND d.IsDeleted = 0 AND d.SpaceId IS NOT NULL
+                 WHERE b3.Id = m.Id) e
+    WHERE ABS(ISNULL(s.SumNet, 0) - ISNULL(e.Expected, 0)) > 0.01
+       OR (ABS(ISNULL(s.SumShare, 0) - 1) > 0.0001 AND ISNULL((SELECT SUM(d.MonthlyRent) FROM dbo.WN_Bookings b4 JOIN dbo.WN_BookingDetails d ON d.BookingGuid = b4.IdGUID AND d.IsDeleted = 0 AND d.SpaceId IS NOT NULL WHERE b4.Id = m.Id), 0) <> 0)
+),
+ended AS (
+    SELECT d.Id AS DetailId, b.EndOn, d.RoomEndDate, l.RoomEndOn, l.IsActive
+    FROM dbo.WN_BookingDetails d
+    JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid
+    JOIN dbo.WN_BookingRoomLines(@Today) l ON l.BookingId = b.Id AND l.BookingDetailId = d.Id
+    WHERE d.IsDeleted = 0 AND d.SpaceId IS NOT NULL AND d.RoomStatus = 'Ended'
+),
+ended_bad AS (
+    SELECT e.DetailId
+    FROM ended e
+    WHERE e.RoomEndDate IS NOT NULL
+      AND ( e.RoomEndOn IS NULL
+         OR e.RoomEndOn <> CASE WHEN e.EndOn IS NULL OR DATEADD(DAY, 1, CAST(e.RoomEndDate AS DATETIME2)) < e.EndOn THEN DATEADD(DAY, 1, CAST(e.RoomEndDate AS DATETIME2)) ELSE e.EndOn END
+         OR e.IsActive <> CASE WHEN e.RoomEndDate >= @Today THEN 1 ELSE 0 END )
+)
+SELECT N'identity' AS [Check], (SELECT COUNT(*) FROM ident) AS Failing, CAST(CASE WHEN (SELECT COUNT(*) FROM ident) = 0 THEN 1 ELSE 0 END AS BIT) AS Pass, CAST(0 AS BIT) AS Skipped
+UNION ALL
+SELECT N'rooms', (SELECT COUNT(*) FROM rooms_bad), CAST(CASE WHEN (SELECT COUNT(*) FROM rooms_bad) = 0 THEN 1 ELSE 0 END AS BIT), CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM multi) THEN 1 ELSE 0 END AS BIT)
+UNION ALL
+SELECT N'money', (SELECT COUNT(*) FROM money_bad), CAST(CASE WHEN (SELECT COUNT(*) FROM money_bad) = 0 THEN 1 ELSE 0 END AS BIT), CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM multi) THEN 1 ELSE 0 END AS BIT)
+UNION ALL
+SELECT N'ended', (SELECT COUNT(*) FROM ended_bad), CAST(CASE WHEN (SELECT COUNT(*) FROM ended_bad) = 0 THEN 1 ELSE 0 END AS BIT), CAST(CASE WHEN NOT EXISTS (SELECT 1 FROM ended) THEN 1 ELSE 0 END AS BIT);

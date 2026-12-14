@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System.Text.Json;
 using WorkNest.Application.DTOs.RentSchedule;
 using WorkNest.Application.Interfaces;
@@ -22,7 +23,18 @@ namespace WorkNest.Application.Services.BookingSchedules
 
         private readonly IRentScheduleGate? _gate;
 
-        public BookingScheduleService(IRentScheduleBookingRepository repo, IRentScheduleGate? gate = null) { _repo = repo; _gate = gate; }
+        private readonly IBookingRoomsRepository? _rooms;   // several-room bookings (MRQ_03 to MRQ_14); null = every booking is single-room
+
+        private readonly IMultiRoomInvoiceRepository? _roomInvoices;   // room rows and room invoice lines (MRQ_41, MRQ_42)
+
+        public BookingScheduleService(IRentScheduleBookingRepository repo, IRentScheduleGate? gate = null, IBookingRoomsRepository? rooms = null, IMultiRoomInvoiceRepository? roomInvoices = null)
+        { _repo = repo; _gate = gate; _rooms = rooms; _roomInvoices = roomInvoices; }
+
+        /// <summary>A several-room booking keeps its rent table (combined rows) until stage 4: refuse before anything is saved.</summary>
+        private async Task EnsureSingleRoomAsync(int bookingId, CancellationToken ct)
+        {
+            if (_rooms != null && await _rooms.IsMultiRoomAsync(bookingId, ct)) throw new BookingScheduleRuleException(MultiRoomBooking.ScheduleEditMessage);
+        }
 
         private async Task<IAsyncDisposable?> LockAsync(int bookingId, CancellationToken ct) =>
             _gate == null ? null : await _gate.AcquireAsync(bookingId, ct);
@@ -120,6 +132,7 @@ namespace WorkNest.Application.Services.BookingSchedules
             await EnsureSetUpAsync(ct);
             if (!caller.IsAdmin && !caller.IsSuperAdmin && !caller.IsSalesExecutive)
                 throw new BookingScheduleForbiddenException("You cannot change a booking's rent schedule.");
+            await EnsureSingleRoomAsync(bookingId, ct);
 
             if (caller.IsAdmin || caller.IsSuperAdmin)
             {
@@ -223,6 +236,7 @@ namespace WorkNest.Application.Services.BookingSchedules
             string cleanNote = CleanNote(note);
             if (cleanNote.Length > NoteMaxLength) throw new BookingScheduleRuleException($"The note is limited to {NoteMaxLength} characters.");
 
+            await EnsureSingleRoomAsync(change.BookingId, ct);
             IReadOnlyList<BookingScheduleInputRow> inputs = editedRows is { Count: > 0 } ? editedRows : ParseRows(change.RowsJson);
             string json = JsonSerializer.Serialize(inputs.OrderBy(r => r.RowNo).Select(r => new BookingScheduleInputRow
             {
@@ -279,8 +293,30 @@ namespace WorkNest.Application.Services.BookingSchedules
             var group = BookingScheduleMath.FirstInvoiceGroup(rows.ToList(), info.StartOn.Value, info.BillingPeriodMonths);
             if (group.Count == 0) return null;
             var figures = BookingScheduleMath.Figures(group);
-            TransferCreditMath.Apply(figures, info.TransferCreditBalance);
-            return new ScheduleInvoiceSource { Booking = info, Rows = group, Figures = figures };
+            var src = await WithRoomsAsync(bookingId, new ScheduleInvoiceSource { Booking = info, Rows = group, Figures = figures }, ct);
+            ApplyTransferCredit(src, info.TransferCreditBalance);
+            return src;
+        }
+
+        public Task<IReadOnlyDictionary<int, BookingBillingTerms>> GetBillingTermsAsync(IReadOnlyCollection<int> bookingIds, CancellationToken ct = default) =>
+            _repo.GetBillingTermsAsync(bookingIds, ct);
+
+        public async Task<ScheduleInvoiceSource?> GetFirstPeriodAsync(int bookingId, CancellationToken ct = default)
+        {
+            if (!await IsSetUpAsync(ct)) return null;
+            bool multiRoom = _rooms != null && await _rooms.IsMultiRoomAsync(bookingId, ct);
+            if (multiRoom && (_roomInvoices == null || !await _roomInvoices.IsSetUpAsync(ct))) return null;
+            var rows = multiRoom ? await StoredRowsAsync(bookingId, ct) : await _repo.GetRowsAsync(bookingId, ct);
+            if (rows.Count == 0) return null;
+            var info = await _repo.GetBillingInfoAsync(bookingId, ct);
+            if (rows.Count == 0 || info?.StartOn == null || info.IsMeetingRoom) return null;
+            var end = BookingScheduleMath.FirstInvoicePeriod(info.StartOn.Value, info.BillingPeriodMonths).End.Date;
+            var group = rows.OrderBy(r => r.RowNo).TakeWhile(r => r.PeriodEnd.Date <= end).ToList();
+            if (group.Count == 0) return null;
+            var figures = BookingScheduleMath.Figures(group);
+            if (!multiRoom && (figures.HasDifferenceRows || group.Any(r => r.TransferSettled))) return null;
+            var src = new ScheduleInvoiceSource { Booking = info, Rows = group, Figures = figures };
+            return multiRoom ? await WithRoomsAsync(bookingId, src, ct) : src;
         }
 
         public async Task<(bool HasSchedule, ScheduleInvoiceSource? Next)> GetNextInvoiceSourceAsync(int bookingId, CancellationToken ct = default)
@@ -294,14 +330,42 @@ namespace WorkNest.Application.Services.BookingSchedules
             if (next == null) return (true, null);
             var group = new List<BookingScheduleRow> { next };
             var figures = BookingScheduleMath.Figures(group);
-            TransferCreditMath.Apply(figures, info.TransferCreditBalance);
-            return (true, new ScheduleInvoiceSource { Booking = info, Rows = group, Figures = figures, AnyRowInvoiced = rows.Any(r => r.Locked) });
+            var src = await WithRoomsAsync(bookingId, new ScheduleInvoiceSource { Booking = info, Rows = group, Figures = figures, AnyRowInvoiced = rows.Any(r => r.Locked) }, ct);
+            ApplyTransferCredit(src, info.TransferCreditBalance);
+            return (true, src);
+        }
+
+        /// <summary>Takes the booking's transfer credit off the figures the source carries; a multi-room source also gets the credit line.</summary>
+        private static void ApplyTransferCredit(ScheduleInvoiceSource src, decimal balance)
+        {
+            var credit = TransferCreditMath.Apply(src.Figures, balance);
+            if (src.Rooms != null && credit > 0m) src.Rooms.CreditLine = MultiRoomInvoiceMath.CreditLine(credit);
+        }
+
+        /// <summary>
+        /// A multi-room booking's source carries its room lines and the figures built from each room's own rows (the transfer credit is taken after);
+        /// a single-room source is returned as it is. Multi-room before MRQ_41 / MRQ_42: refused, never billed as one room.
+        /// </summary>
+        private async Task<ScheduleInvoiceSource> WithRoomsAsync(int bookingId, ScheduleInvoiceSource src, CancellationToken ct)
+        {
+            if (_rooms == null) return src;
+            var info = await _rooms.GetRoomsAsync(bookingId, ct);
+            if (info == null) return src;
+            if (_roomInvoices == null || !await _roomInvoices.IsSetUpAsync(ct)) throw new BookingScheduleRuleException(MultiRoomInvoiceMath.NotSetUpMessage);
+            var roomRows = await _roomInvoices.GetRoomRowsAsync(bookingId, ct);
+            var (rooms, figures) = MultiRoomInvoiceMath.Build(src.Rows, info, roomRows, src.Booking.TaxPercent);
+            return new ScheduleInvoiceSource { Booking = src.Booking, Rows = src.Rows, Figures = figures, AnyRowInvoiced = src.AnyRowInvoiced, Rooms = rooms };
         }
 
         public Task<int?> FindLiveInvoiceForPeriodAsync(int bookingId, DateTime start, DateTime end, CancellationToken ct = default) =>
             _repo.FindLiveInvoiceForPeriodAsync(bookingId, start, end, ct);
 
-        public Task<bool> MarkInvoicedAsync(int bookingId, IReadOnlyCollection<int> rowNos, int invoiceId, CancellationToken ct = default) =>
-            _repo.MarkRowsInvoicedAsync(bookingId, rowNos, invoiceId, ct);
+        public async Task<bool> MarkInvoicedAsync(int bookingId, IReadOnlyCollection<int> rowNos, int invoiceId, CancellationToken ct = default)
+        {
+            if (!await _repo.MarkRowsInvoicedAsync(bookingId, rowNos, invoiceId, ct)) return false;
+            if (_rooms != null && _roomInvoices != null && await _rooms.IsMultiRoomAsync(bookingId, ct))
+                await _roomInvoices.MarkRoomRowsInvoicedAsync(bookingId, rowNos, invoiceId, ct);
+            return true;
+        }
     }
 }

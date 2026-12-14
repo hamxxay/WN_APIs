@@ -1,0 +1,46 @@
+-- =====================================================================================================================
+-- MRQ_62_05: dbo.WN_SpaceConfig_GetSpaceStatus (Procedure) - HasBookings checks every room of a live booking (space config screen).
+-- Multi-room booking stage 6, Task 3 (occupancy and space status). Reads dbo.WN_BookingRoomLines(<today>) (MRQ_61), one row per room
+-- of a booking, so rooms 2..n of a multi-room booking count too. Status and deleted filters stay on WN_Bookings.
+-- Single-room bookings: the line has SpaceId = b.SpaceId, RoomStartOn = b.StartOn, RoomEndOn = b.EndOn, so the EXISTS is the same test.
+-- Base: the current definition on SAC400 (sys.sql_modules, read 2026-12-14), blank lines removed (DBeaver). Every changed line carries -- MRQ_6.
+-- Run order: MRQ_03, MRQ_04, then MRQ_61 (creates dbo.WN_BookingRoomLines; this file needs it), then the MRQ_62 files in any order.
+-- BEFORE YOU RUN: save the current text as the undo copy:
+--   SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_SpaceConfig_GetSpaceStatus'))
+-- Test database (SAC400) first, then live. Run the whole file as ONE batch. Live may differ from test: this file replaces the whole
+-- procedure, so compare live's text with this base first.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_SpaceConfig_GetSpaceStatus]
+    @ConfigId INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @LocationId    INT;
+    DECLARE @SpaceTypeId   INT;
+    SELECT
+        @LocationId  = LocationId,
+        @SpaceTypeId = SpaceTypeId
+    FROM dbo.WN_SpaceConfig WHERE Id = @ConfigId;
+    SELECT
+        s.Id,
+        COALESCE(CAST(s.IdGUID AS NVARCHAR(50)), CAST(s.Id AS NVARCHAR(50))) AS IdGuid,
+        COALESCE(CAST(s.IdGUID AS NVARCHAR(50)), CAST(s.Id AS NVARCHAR(50))) AS PublicId,
+        s.Code,
+        s.Name,
+        ISNULL(s.Status, 1) AS Status,
+        ISNULL(s.IsActive, 1) AS IsActive,
+        CASE WHEN EXISTS (
+            SELECT 1 FROM dbo.WN_Bookings b
+            JOIN dbo.WN_BookingRoomLines(CAST(SYSDATETIME() AS DATE)) rl ON rl.BookingId = b.Id  -- MRQ_6: every room of the booking (WN_BookingRoomLines; a single-room booking gives its own SpaceId / StartOn / EndOn)
+            WHERE rl.SpaceId = s.Id  -- MRQ_6: the room's space (was b.SpaceId)
+              AND (b.IsDeleted = 0 OR b.IsDeleted IS NULL)
+              AND b.BookingStatusId IN (1, 2, 5, 33)
+              AND rl.RoomStartOn <= SYSDATETIME()  -- MRQ_6: the room's start (was b.StartOn)
+              AND rl.RoomEndOn >= SYSDATETIME()  -- MRQ_6: the room's end (was b.EndOn)
+        ) THEN 1 ELSE 0 END AS HasBookings
+    FROM dbo.WN_Spaces s
+    WHERE (s.IsActive IS NULL OR s.IsActive = 1)
+      AND s.LocationId = @LocationId
+      AND s.SpaceTypeId = @SpaceTypeId
+    ORDER BY s.Id ASC;
+END

@@ -97,6 +97,23 @@ namespace WorkNest.API.Controllers
             return own > 0 && own == customerId;
         }
 
+        private const string OutsideLocationsMessage = "You can only create quotations for the locations you're assigned to.";
+        internal const string FirstRoomMismatchMessage = "The first room must be the quotation's space.";
+
+        /// <summary>
+        /// True when the caller is location-bound and any of these spaces is at a location they are not assigned to (the rule of a single-room
+        /// quotation, applied to every room of a multi-room one). Ids of 0 or less are skipped.
+        /// </summary>
+        private async Task<bool> AnyRoomOutsideCallerLocationsAsync(IEnumerable<int> spaceIds)
+        {
+            if (!User.IsLocationBoundRole()) return false;
+            var allowed = User.GetLocationIds();
+            foreach (var spaceId in spaceIds.Where(id => id > 0).Distinct())
+                if (await _db.GetSpaceLocationIdAsync(spaceId) is int spaceLocationId && !allowed.Contains(spaceLocationId))
+                    return true;
+            return false;
+        }
+
         [HttpPost("api/quotation")]
         [Authorize(Roles = StaffRoles)]
         public async Task<IActionResult> Create([FromBody] QuotationRequest request)
@@ -106,7 +123,13 @@ namespace WorkNest.API.Controllers
             // Location-bound staff (Admin / Sales Executive) may only quote spaces in the location they are working in.
             if (request != null && User.IsLocationBoundRole()
                 && await _db.GetSpaceLocationIdAsync(request.SpaceId) is int spaceLocationId && !User.GetLocationIds().Contains(spaceLocationId))
-                return BadRequest(ApiResponse.Fail("You can only create quotations for the locations you're assigned to."));
+                return BadRequest(ApiResponse.Fail(OutsideLocationsMessage));
+            // Several rooms: the first room is the header's space, and every room is checked (the service prices the rooms, not SpaceId).
+            if (request?.Rooms is { Count: >= 2 })
+            {
+                if (request.Rooms[0].SpaceId != request.SpaceId) return BadRequest(ApiResponse.Fail(FirstRoomMismatchMessage));
+                if (await AnyRoomOutsideCallerLocationsAsync(request.Rooms.Select(r => r.SpaceId))) return BadRequest(ApiResponse.Fail(OutsideLocationsMessage));
+            }
 
             try
             {
@@ -143,6 +166,33 @@ namespace WorkNest.API.Controllers
             try
             {
                 return Ok(ApiResponse.Ok(await _quotations.PreviewScheduleAsync(request)));
+            }
+            catch (RentScheduleNotSetUpException ex)
+            {
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, ApiResponse.Fail(ex.Message));
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(ApiResponse.Fail(ex.Message));
+            }
+        }
+
+        /// <summary>
+        /// The rent schedule of a multi-room form (2 or more rooms): the same body as schedule-preview plus rooms / discountMode. Returns the combined
+        /// table (row-by-row sum) and each room with its own table, priced exactly as saving would; nothing is saved. 400 with the reason, 503 before CQ_01.
+        /// </summary>
+        [HttpPost("api/quotation/schedule-preview-rooms")]
+        [Authorize(Roles = StaffRoles + ",sales_manager,SalesManager")]
+        [SalesManagerAllowed]
+        public async Task<IActionResult> SchedulePreviewRooms([FromBody] SchedulePreviewRequest request)
+        {
+            if (request == null) return BadRequest(ApiResponse.Fail("The request is empty."));
+            // Location-bound staff: only spaces of the locations they are assigned to (every room; same rule as creating a quotation).
+            if (await AnyRoomOutsideCallerLocationsAsync((request.Rooms ?? new List<QuotationRoomInput>()).Select(r => r.SpaceId).Append(request.SpaceId)))
+                return BadRequest(ApiResponse.Fail(OutsideLocationsMessage));
+            try
+            {
+                return Ok(ApiResponse.Ok(await _quotations.PreviewMultiRoomAsync(request)));
             }
             catch (RentScheduleNotSetUpException ex)
             {
@@ -420,12 +470,19 @@ namespace WorkNest.API.Controllers
             [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] QuotationRequest? request = null)
         {
             int? actorId = await ResolveActorIdAsync();
+            // Several rooms (R15b: a request with 2+ rooms is from the form even without SpaceId): every room at the caller's locations, and a
+            // SpaceId, when given, is the first room's.
+            if (request?.Rooms is { Count: >= 2 })
+            {
+                if (request.SpaceId > 0 && request.Rooms[0].SpaceId != request.SpaceId) return BadRequest(ApiResponse.Fail(FirstRoomMismatchMessage));
+                if (await AnyRoomOutsideCallerLocationsAsync(request.Rooms.Select(r => r.SpaceId))) return BadRequest(ApiResponse.Fail(OutsideLocationsMessage));
+            }
 
             try
             {
                 // With the staff form (CMS "new version" / "edit the discount and send again") the version is built from the form;
                 // without a body it is a copy of the source version as before.
-                bool fromForm = request != null && request.SpaceId > 0;
+                bool fromForm = request != null && (request.SpaceId > 0 || request.Rooms is { Count: >= 2 });
                 var res = await _quotations.CreateNewVersionAsync(id, actorId, fromForm ? request : null);
                 if (!fromForm) await approvals.RecordNewVersionAsync(id, res.Id, actorId);   // keeps the discount reason; history "edited"
                 await approvals.MarkNotSubmittedIfDiscountedAsync(res.Id, CallerIsSalesExecutive());   // the new version's discount needs approval again

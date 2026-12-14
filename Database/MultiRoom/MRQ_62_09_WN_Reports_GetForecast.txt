@@ -1,0 +1,84 @@
+-- =====================================================================================================================
+-- MRQ_62_09: dbo.WN_Reports_GetForecast (Procedure) - @Live holds one row per room: occupancy counts every room, rent is split by room, booking counts stay per booking.
+-- Multi-room booking stage 6, Task 3 (occupancy and space status). Reads dbo.WN_BookingRoomLines(<today>) (MRQ_61), one row per room
+-- of a booking, so rooms 2..n of a multi-room booking count too. Status and deleted filters stay on WN_Bookings.
+-- Single-room bookings: one line with b.SpaceId / StartOn / EndOn and IsDetailRoom = 0, RoomNetMonthly NULL, so Rent = the old net and
+--   @Live gets the same rows (Id unique as before); COUNT(DISTINCT x.Id) = COUNT(*) when Id is unique.
+-- Rent of a room = WN_BookingRoomLines.RoomNetMonthly (Rule $); the booking-level net (incl. the fixed PKR discount and the
+-- WN_vw_BookingSummary rent fallback) is used only when the booking has no detail room. Occupied counts stay COUNT(DISTINCT x.SpaceId).
+-- Base: the current definition on SAC400 (sys.sql_modules, read 2026-12-14), blank lines removed (DBeaver). Every changed line carries -- MRQ_6.
+-- Run order: MRQ_03, MRQ_04, then MRQ_61 (creates dbo.WN_BookingRoomLines; this file needs it), then the MRQ_62 files in any order.
+-- BEFORE YOU RUN: save the current text as the undo copy:
+--   SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Reports_GetForecast'))
+-- Test database (SAC400) first, then live. Run the whole file as ONE batch. Live may differ from test: this file replaces the whole
+-- procedure, so compare live's text with this base first.
+-- =====================================================================================================================
+-- =========================================================================================
+-- SECTION 2: Reports (dbo.WN_Reports_*)
+-- =========================================================================================
+-- 6. dbo.WN_Reports_GetForecast
+CREATE OR ALTER PROCEDURE dbo.WN_Reports_GetForecast
+    @LocationIds NVARCHAR(MAX) = NULL,
+    @FirstMonth DATE,
+    @Months INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @First DATE = @FirstMonth;
+    DECLARE @Last DATE = DATEADD(MONTH, @Months, @First);
+    DECLARE @Spaces TABLE (Id INT PRIMARY KEY, LocationId INT NOT NULL);
+    INSERT INTO @Spaces (Id, LocationId)
+    SELECT s.Id, ISNULL(s.LocationId, 0)
+      FROM dbo.WN_Spaces s WITH (NOLOCK)
+     WHERE s.Status = 1
+       AND (@LocationIds IS NULL OR s.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@LocationIds, ',')));
+    DECLARE @Live TABLE (Id INT, SpaceId INT, LocationId INT, StartOn DATE, EndOn DATE, StatusId INT, Rent DECIMAL(18,2), PRIMARY KEY (Id, SpaceId));  -- MRQ_6: one row per room, keyed (Id, SpaceId)
+    INSERT INTO @Live
+    SELECT b.Id, rl.SpaceId, sp.LocationId, CAST(rl.RoomStartOn AS DATE), CAST(rl.RoomEndOn AS DATE), b.BookingStatusId,  -- MRQ_6: the room's space and dates
+           COALESCE(rl.RoomNetMonthly, CASE WHEN rl.IsDetailRoom = 1 THEN 0 ELSE mr.MonthlyRent * (100 - d.Pct) / 100 - fx.FixedMonthly END)  -- MRQ_6: the room's net rent; booking-level net only for a single-room booking
+      FROM dbo.WN_Bookings b WITH (NOLOCK)
+      JOIN dbo.WN_BookingRoomLines(CAST(SYSDATETIME() AS DATE)) rl ON rl.BookingId = b.Id  -- MRQ_6: every room of the booking (WN_BookingRoomLines; a single-room booking gives its own SpaceId / StartOn / EndOn)
+      JOIN @Spaces sp ON sp.Id = rl.SpaceId  -- MRQ_6: the room's space (was b.SpaceId)
+     OUTER APPLY (SELECT TOP 1 v.MonthlyRent FROM dbo.WN_vw_BookingSummary v WITH (NOLOCK)
+                   WHERE ISNULL(b.MonthlyRent, 0) = 0 AND v.BookingId = b.Id) vr
+     CROSS APPLY (SELECT CAST(ISNULL(COALESCE(NULLIF(b.MonthlyRent, 0), vr.MonthlyRent), 0) AS DECIMAL(18,2)) AS MonthlyRent) mr
+     CROSS APPLY (SELECT CASE WHEN ISNULL(b.DiscountPercentage, 0) BETWEEN 0.01 AND 100 THEN b.DiscountPercentage
+                              ELSE 0 END AS Pct) d
+     CROSS APPLY (SELECT CAST(CASE WHEN ISNULL(b.DiscountPercentage, 0) = 0
+                                    AND LOWER(LTRIM(RTRIM(ISNULL(b.DiscountType, '')))) IN ('amount', 'fixed')
+                                    AND mr.MonthlyRent > 0
+                               THEN CASE WHEN COALESCE(NULLIF(b.DiscountValue, 0), b.DiscountAmount, 0) > mr.MonthlyRent THEN mr.MonthlyRent
+                                         ELSE COALESCE(NULLIF(b.DiscountValue, 0), b.DiscountAmount, 0) END
+                               ELSE 0 END AS DECIMAL(18,2)) AS FixedMonthly) fx
+     WHERE ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN (1, 2, 5, 33)
+       AND rl.RoomStartOn < @Last AND rl.RoomEndOn >= @First;  -- MRQ_6: the room's dates (were b.StartOn / b.EndOn)
+    ;WITH m AS (
+        SELECT n, DATEADD(MONTH, n, @First) AS MStart, EOMONTH(DATEADD(MONTH, n, @First)) AS MEnd
+          FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11)) v(n)
+         WHERE n < @Months
+    ), loc AS (
+        SELECT LocationId, COUNT(*) AS TotalSpaces FROM @Spaces GROUP BY LocationId
+    )
+    SELECT m.n, CONVERT(VARCHAR(7), m.MStart, 126) AS Month, loc.LocationId, l.Name AS LocationName, loc.TotalSpaces,
+           (SELECT COUNT(DISTINCT x.SpaceId) FROM @Live x
+             WHERE x.LocationId = loc.LocationId AND x.StartOn <= m.MEnd AND x.EndOn >= m.MEnd) AS OccupiedSpaces,
+           ISNULL(r.ExpectedRent, 0) AS ExpectedRent, ISNULL(r.ConfirmedRent, 0) AS ConfirmedRent,
+           (SELECT COUNT(DISTINCT x.Id) FROM @Live x  -- MRQ_6: a booking counts once (was COUNT(*))
+             WHERE x.LocationId = loc.LocationId AND x.StatusId IN (2, 33) AND x.EndOn BETWEEN m.MStart AND m.MEnd) AS LeasesEnding,
+           (SELECT COUNT(DISTINCT x.Id) FROM @Live x  -- MRQ_6: a booking counts once (was COUNT(*))
+             WHERE x.LocationId = loc.LocationId AND x.StartOn BETWEEN m.MStart AND m.MEnd) AS LeasesStarting,
+           (SELECT COUNT(DISTINCT x.Id) FROM @Live x  -- MRQ_6: a booking counts once (was COUNT(*))
+             WHERE x.LocationId = loc.LocationId AND x.StatusId IN (1, 5) AND x.StartOn BETWEEN m.MStart AND m.MEnd) AS PendingStarting
+      FROM m
+     CROSS JOIN loc
+      LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = loc.LocationId
+     OUTER APPLY (
+           SELECT SUM(x.Rent * dd.Days / 30) AS ExpectedRent,
+                  SUM(CASE WHEN x.StatusId IN (2, 33) THEN x.Rent * dd.Days / 30 ELSE 0 END) AS ConfirmedRent
+             FROM @Live x
+            CROSS APPLY (SELECT CASE WHEN x.StartOn <= m.MStart THEN 1 WHEN DAY(x.StartOn) > 30 THEN 30 ELSE DAY(x.StartOn) END AS FromDay,
+                                CASE WHEN x.EndOn >= m.MEnd THEN 30 WHEN DAY(x.EndOn) > 30 THEN 30 ELSE DAY(x.EndOn) END AS ToDay) fd
+            CROSS APPLY (SELECT CASE WHEN fd.ToDay >= fd.FromDay THEN fd.ToDay - fd.FromDay + 1 ELSE 0 END AS Days) dd
+            WHERE x.LocationId = loc.LocationId AND x.StartOn <= m.MEnd AND x.EndOn >= m.MStart) r
+     ORDER BY m.n, l.Name;
+END;

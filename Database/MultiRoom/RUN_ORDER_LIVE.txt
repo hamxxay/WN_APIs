@@ -1,0 +1,100 @@
+MULTI-ROOM BOOKING: SQL RUN ORDER FOR LIVE (branch feature/multi-room-booking)
+==========================================================================================
+Every path starts with: /Users/ahmad/Documents/WN/WN_APIs/Database/
+All 60 steps are already installed on SAC400 (test), so nothing is needed there.
+
+BEFORE YOU START
+- Deploy the API from feature/multi-room-booking first, or at least before step 36.
+- Diff each script against live's current text. The scripts are based on SAC400, which is newer than the repo.
+- Save each object's current text (OBJECT_DEFINITION) before running, so you can undo.
+- Run each file as one batch: select all, then Execute.
+
+0. PREREQUISITE (skip if live already has dbo.WN_QuotationSchedule)
+ 1. Quotation/CQ_01_rent_schedule.txt
+
+1. QUOTATION (stage 1)
+ 2. MultiRoom/MRQ_01_quotation_rooms.txt
+
+2. BOOKING (stage 3)
+ 3. Booking/BCC_01_booking_customer_change.txt
+ 4. MultiRoom/MRQ_03_booking_rooms_tables.txt
+ 5. MultiRoom/MRQ_04_booking_rooms_function.txt
+ 6. MultiRoom/MRQ_06_bookings_insert.txt
+ 7. MultiRoom/MRQ_07_bookings_insert_smart.txt
+ 8. MultiRoom/MRQ_08_bookings_get_smart_available.txt
+ 9. MultiRoom/MRQ_09_bookings_get_available_spaces.txt
+10. MultiRoom/MRQ_10_bookings_get_available_spaces_reassignment.txt
+11. MultiRoom/MRQ_11_spaces_get_available.txt
+12. MultiRoom/MRQ_12_bookings_update.txt
+13. MultiRoom/MRQ_13_bookings_reassign.txt
+14. MultiRoom/MRQ_14_booking_customer_change.txt
+15. MultiRoom/MRQ_05_convert_to_booking.txt
+
+3. END ROOM AND DEPOSITS (stage 5)
+16. SecurityDeposit/SDA_01_adjust_deposit_against_invoice.txt
+      In DBeaver, set "blank line is statement delimiter" to Never (or use SSMS).
+      NEVER re-run SDA_01 after steps 17-23.
+17. MultiRoom/MRQ_51_booking_room_ends.txt
+18. MultiRoom/MRQ_52_deposit_kinds.txt
+19. MultiRoom/MRQ_53_sda_available.txt
+20. MultiRoom/MRQ_54_sda_requests_list.txt
+21. MultiRoom/MRQ_55_sda_request_create.txt
+22. MultiRoom/MRQ_56_sda_request_decide.txt
+23. MultiRoom/MRQ_57_sda_notice_deposit.txt
+
+4. REPORTS AND DASHBOARDS (stage 6)
+24. MultiRoom/MRQ_61_booking_room_lines.txt
+25. MultiRoom/MRQ_62_01_WN_Dash_LiveBookings.txt
+26. MultiRoom/MRQ_62_02_WN_Dash_OverviewSpaces.txt
+27. MultiRoom/MRQ_62_03_WN_Spaces_GetList.txt
+28. MultiRoom/MRQ_62_04_WN_Spaces_GetAvailabilityCounts.txt
+29. MultiRoom/MRQ_62_05_WN_SpaceConfig_GetSpaceStatus.txt
+30. MultiRoom/MRQ_62_06_WN_SpaceConfig_DeleteSpaces.txt
+31. MultiRoom/MRQ_62_07_WN_Bookings_GetCalendar.txt
+32. MultiRoom/MRQ_62_08_WN_RoleDashboard_GetLocationComparison.txt
+33. MultiRoom/MRQ_62_09_WN_Reports_GetForecast.txt
+34. MultiRoom/MRQ_63_01_WN_Ceo_RoomReport.txt
+35. MultiRoom/MRQ_63_02_WN_Ceo_Seats.txt
+36. MultiRoom/MRQ_63_03_WN_Ceo_Discounts.txt
+      ONLY with or after the API deploy (needs API commit 34924e3).
+37. MultiRoom/MRQ_63_04_WN_Ceo_Records_Spaces.txt
+38. MultiRoom/MRQ_64_01_WN_Ceo_Dashboard.txt
+39. MultiRoom/MRQ_64_02_WN_Ceo_Breakdown.txt
+40. MultiRoom/MRQ_64_03_WN_SalesMgr_Dashboard.txt
+41. MultiRoom/MRQ_65_01_WN_Announcements_Create.txt
+42. MultiRoom/MRQ_65_02_WN_Attendance_GetRooms.txt
+43. MultiRoom/MRQ_65_03_WN_Customers_GetOverview.txt
+44. MultiRoom/MRQ_65_04_WN_BookingEmployees_Get.txt
+45. MultiRoom/MRQ_65_05_WN_DayPass_GetSpaceUsage.txt
+
+5. INVOICES (stage 4)
+46. MultiRoom/MRQ_41_invoice_line_room.txt
+47. MultiRoom/MRQ_42_insert_invoice_line_room.txt
+
+6. ROOM TRANSFER (stage 7; keep this exact order)
+48. MultiRoom/MRQ_71_room_transfer_columns.txt
+49. MultiRoom/MRQ_74_booking_rooms_room_start.txt
+50. MultiRoom/MRQ_72_room_transfer_preview.txt
+51. MultiRoom/MRQ_73_room_transfer_execute.txt
+52. MultiRoom/MRQ_75_transfer_target_spaces.txt
+53. MultiRoom/MRQ_76_transfer_incoming_spaces.txt
+54. MultiRoom/MRQ_77_transfer_accept_with_space.txt
+55. MultiRoom/MRQ_78_transfer_finalize_internal.txt
+
+7. CHECKS (read-only; they use only temp tables)
+56. MultiRoom/MRQ_61_check.txt
+57. MultiRoom/MRQ_69_check.txt
+
+8. EXTEND BOOKING (double-booking fix; installed on SAC400 2026-12-14, not yet on live)
+58. MultiRoom/MRQ_79_booking_extension_log.txt
+59. MultiRoom/MRQ_80_bookings_extend.txt
+      NEVER re-run Booking/BK_13 after this.
+60. MultiRoom/MRQ_81_convert_finds_booking.txt
+      Without it a multi-room quotation books only its FIRST room on a Pakistan-time server.
+      NEVER re-run MRQ_05 after this.
+
+AFTER
+- Restart the API. It caches whether the scripts are installed until it restarts.
+- Check that QUOTED_IDENTIFIER and ANSI_NULLS are ON for the changed modules:
+    SELECT OBJECT_NAME(object_id), uses_quoted_identifier, uses_ansi_nulls
+    FROM sys.sql_modules WHERE uses_quoted_identifier = 0 OR uses_ansi_nulls = 0;

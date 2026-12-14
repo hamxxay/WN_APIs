@@ -320,12 +320,17 @@ try
     builder.Services.AddScoped<IQuotationApprovalRepository, WorkNest.Infrastructure.Repositories.QuotationApprovalRepository>();
     builder.Services.AddScoped<IQuotationApprovalService, QuotationApprovalService>();
     builder.Services.AddScoped<IRentScheduleRepository, WorkNest.Infrastructure.Repositories.RentScheduleRepository>();   // rent schedule (script CQ_01)
+    builder.Services.AddScoped<IQuotationRoomsRepository, WorkNest.Infrastructure.Repositories.QuotationRoomsRepository>();   // multi-room quotations (script MRQ_01)
+    builder.Services.AddScoped<IBookingRoomsRepository, WorkNest.Infrastructure.Repositories.BookingRoomsRepository>();   // rooms of a multi-room booking (scripts MRQ_03 to MRQ_14)
     // Rent schedule of bookings (script CQ_01_rent_schedule): old behaviour / 503 before it.
     builder.Services.AddScoped<IRentScheduleBookingRepository, WorkNest.Infrastructure.Repositories.RentScheduleBookingRepository>();
     builder.Services.AddScoped<IBookingEndRepository, WorkNest.Infrastructure.Repositories.BookingEndRepository>();   // End booking (script BE_01)
+    builder.Services.AddScoped<IBookingRoomEndRepository, WorkNest.Infrastructure.Repositories.BookingRoomEndRepository>();   // End room of a multi-room booking (scripts MRQ_51 to MRQ_57)
     builder.Services.AddScoped<IBookingEndService, WorkNest.Application.Services.BookingEnds.BookingEndService>();   // End booking: preview / end / cancel / complete due
+    builder.Services.AddScoped<IBookingRoomEndService, WorkNest.Application.Services.BookingEnds.BookingRoomEndService>();   // End room of a multi-room booking: context / preview / end / cancel / complete due
     builder.Services.AddScoped<IRecurringInvoicer, RecurringInvoicer>();   // bill-now path of "generate recurring invoice" (also End booking's re-bill)
     builder.Services.AddScoped<IRentScheduleGate, WorkNest.API.Services.RentScheduleGate>();
+    builder.Services.AddScoped<IMultiRoomInvoiceRepository, WorkNest.Infrastructure.Repositories.MultiRoomInvoiceRepository>();   // multi-room invoices (scripts MRQ_41, MRQ_42)
     builder.Services.AddScoped<IBookingScheduleService, WorkNest.Application.Services.BookingSchedules.BookingScheduleService>();
     builder.Services.AddScoped<IAgreementService, AgreementService>();
     // "View and sign your agreement" links (2 days, no login): signed with a key derived from the JWT secret.
@@ -373,6 +378,7 @@ try
     builder.Services.AddScoped<ICustomInvoiceAccessService, CustomInvoiceAccessService>();
     builder.Services.AddScoped<ICustomInvoiceService, CustomInvoiceService>();
     builder.Services.AddScoped<ITransferRepository, TransferRepository>();
+    builder.Services.AddScoped<IRoomTransferRepository, RoomTransferRepository>();   // one room of a multi-room booking (scripts MRQ_71 to MRQ_74)
     builder.Services.AddScoped<ITransferService, TransferService>();
     builder.Services.AddScoped<IBookingCustomerChangeRepository, WorkNest.Infrastructure.Repositories.BookingCustomerChangeRepository>();
     builder.Services.AddScoped<WorkNest.Application.Services.BookingCustomerChanges.IBookingCustomerChangeService, WorkNest.Application.Services.BookingCustomerChanges.BookingCustomerChangeService>();

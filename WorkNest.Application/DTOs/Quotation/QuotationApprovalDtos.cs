@@ -83,6 +83,8 @@ namespace WorkNest.Application.DTOs.Quotation
         public string? Note { get; set; }
         /// <summary>The manager's edit of the rent schedule before approving (only while PendingManager); null = approve the table as it is.</summary>
         public List<ScheduleInputRow>? Schedule { get; set; }
+        /// <summary>A multi-room quotation with a discount per room: the room (its SpaceId) whose months / discount the manager changes. Ignored otherwise.</summary>
+        public int? RoomSpaceId { get; set; }
     }
 
     public sealed class SendBackQuotationRequest

@@ -1,0 +1,36 @@
+-- =====================================================================================================================
+-- MRQ_71 Room transfer (multi-room booking stage 7): the columns a transfer of ONE room needs. Safe to run again: every step checks first.
+--   1. dbo.WN_BookingTransfers.OldBookingDetailId INT NULL and NewBookingDetailId INT NULL: the room (detail row) that was moved and
+--      the room row created for the new space. NULL = a whole-booking transfer, as today.
+--   2. dbo.WN_InvoiceLines.BookingDetailId INT NULL: the room a rent line is for. This is the same column stage 4 adds in MRQ_41;
+--      whichever script runs first adds it, the other skips it. The room-transfer settlement line carries the new room's detail id.
+-- Needs the stage 3 scripts (MRQ_03: room columns on WN_BookingDetails). The last grid shows Has_RoomColumns = 1 when they are there.
+-- No stored procedure is changed, nothing existing is dropped or rewritten.
+-- Run order: MRQ_71, MRQ_72, MRQ_73 (room transfer), MRQ_74 (WN_BookingRooms start date), then MRQ_75 to MRQ_78 in any order.
+-- The API works WITHOUT this script: a room transfer is refused ("Transferring one room needs the MRQ_71–74 database update").
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch (no GO).
+-- The first grid shows what exists now (save it as your record); the last grid shows the result (all 1).
+-- To undo (after MRQ_73 is dropped): ALTER TABLE dbo.WN_BookingTransfers DROP COLUMN OldBookingDetailId, NewBookingDetailId;
+--          ALTER TABLE dbo.WN_InvoiceLines DROP COLUMN BookingDetailId;   (only if neither this script nor MRQ_41 is wanted)
+-- =====================================================================================================================
+-- Before (save this grid): 1 = already there
+SELECT CASE WHEN COL_LENGTH(N'dbo.WN_BookingTransfers', N'OldBookingDetailId') IS NOT NULL THEN 1 ELSE 0 END AS Has_Transfer_OldBookingDetailId,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingTransfers', N'NewBookingDetailId') IS NOT NULL THEN 1 ELSE 0 END AS Has_Transfer_NewBookingDetailId,
+       CASE WHEN COL_LENGTH(N'dbo.WN_InvoiceLines', N'BookingDetailId') IS NOT NULL THEN 1 ELSE 0 END         AS Has_InvoiceLine_BookingDetailId,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'RoomStatus') IS NOT NULL THEN 1 ELSE 0 END           AS Has_RoomColumns;
+
+IF COL_LENGTH(N'dbo.WN_BookingTransfers', N'OldBookingDetailId') IS NULL
+    ALTER TABLE dbo.WN_BookingTransfers ADD OldBookingDetailId INT NULL;
+
+IF COL_LENGTH(N'dbo.WN_BookingTransfers', N'NewBookingDetailId') IS NULL
+    ALTER TABLE dbo.WN_BookingTransfers ADD NewBookingDetailId INT NULL;
+
+IF COL_LENGTH(N'dbo.WN_InvoiceLines', N'BookingDetailId') IS NULL
+    ALTER TABLE dbo.WN_InvoiceLines ADD BookingDetailId INT NULL;
+
+-- After: all 1 (Has_RoomColumns = 0 means the stage 3 script MRQ_03 has not run: run it before MRQ_72)
+SELECT CASE WHEN COL_LENGTH(N'dbo.WN_BookingTransfers', N'OldBookingDetailId') IS NOT NULL THEN 1 ELSE 0 END AS Has_Transfer_OldBookingDetailId,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingTransfers', N'NewBookingDetailId') IS NOT NULL THEN 1 ELSE 0 END AS Has_Transfer_NewBookingDetailId,
+       CASE WHEN COL_LENGTH(N'dbo.WN_InvoiceLines', N'BookingDetailId') IS NOT NULL THEN 1 ELSE 0 END         AS Has_InvoiceLine_BookingDetailId,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'RoomStatus') IS NOT NULL THEN 1 ELSE 0 END           AS Has_RoomColumns;

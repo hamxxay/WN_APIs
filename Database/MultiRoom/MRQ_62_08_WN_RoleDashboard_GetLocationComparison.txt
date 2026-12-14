@@ -1,0 +1,56 @@
+-- =====================================================================================================================
+-- MRQ_62_08: dbo.WN_RoleDashboard_GetLocationComparison (Procedure) - only the OccupiedSpaces subquery counts every room of a live booking.
+-- Multi-room booking stage 6, Task 3 (occupancy and space status). Reads dbo.WN_BookingRoomLines(<today>) (MRQ_61), one row per room
+-- of a booking, so rooms 2..n of a multi-room booking count too. Status and deleted filters stay on WN_Bookings.
+-- Single-room bookings: the line has SpaceId = b.SpaceId, RoomStartOn = b.StartOn, RoomEndOn = b.EndOn, so COUNT(DISTINCT) counts the same spaces.
+-- ActiveBookings (a booking count) and the invoice money keep b.SpaceId: location only (Rule L), each booking counted once.
+-- Base: the current definition on SAC400 (sys.sql_modules, read 2026-12-14), blank lines removed (DBeaver). Every changed line carries -- MRQ_6.
+-- Run order: MRQ_03, MRQ_04, then MRQ_61 (creates dbo.WN_BookingRoomLines; this file needs it), then the MRQ_62 files in any order.
+-- BEFORE YOU RUN: save the current text as the undo copy:
+--   SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_RoleDashboard_GetLocationComparison'))
+-- Test database (SAC400) first, then live. Run the whole file as ONE batch. Live may differ from test: this file replaces the whole
+-- procedure, so compare live's text with this base first.
+-- =====================================================================================================================
+-- 3. dbo.WN_RoleDashboard_GetLocationComparison
+CREATE OR ALTER PROCEDURE dbo.WN_RoleDashboard_GetLocationComparison
+    @PStart DATETIME2,
+    @PEnd DATETIME2 = NULL,
+    @Today DATE,
+    @BizNow DATETIME2,
+    @OpenInvoiceStatusIds NVARCHAR(MAX) = N'1,2,3',
+    @VoidStatusIds NVARCHAR(MAX) = N'5,40'
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Now DATETIME2(0) = @BizNow;
+    DECLARE @OpenStatuses TABLE (Id INT PRIMARY KEY);
+    INSERT INTO @OpenStatuses SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@OpenInvoiceStatusIds, ',');
+    DECLARE @VoidStatuses TABLE (Id INT PRIMARY KEY);
+    INSERT INTO @VoidStatuses SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@VoidStatusIds, ',');
+    SELECT l.Id, l.Name,
+           (SELECT COUNT(*) FROM dbo.WN_Spaces s WITH (NOLOCK) WHERE s.Status = 1 AND s.LocationId = l.Id) AS TotalSpaces,
+           (SELECT COUNT(DISTINCT rl.SpaceId) FROM dbo.WN_Bookings b WITH (NOLOCK)  -- MRQ_6: occupied spaces count every room
+             JOIN dbo.WN_BookingRoomLines(CAST(@Now AS DATE)) rl ON rl.BookingId = b.Id  -- MRQ_6: every room of the booking (WN_BookingRoomLines; a single-room booking gives its own SpaceId / StartOn / EndOn)
+             JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = rl.SpaceId  -- MRQ_6: the room's space (was b.SpaceId)
+             WHERE s.LocationId = l.Id AND s.Status = 1 AND ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN (1, 2, 5, 33)
+               AND rl.RoomStartOn <= @Now AND rl.RoomEndOn >= @Now) AS OccupiedSpaces,  -- MRQ_6: the room's dates (were b.StartOn / b.EndOn)
+           (SELECT COUNT(*) FROM dbo.WN_Bookings b WITH (NOLOCK) JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+             WHERE s.LocationId = l.Id AND ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN (1, 2, 5, 33)
+               AND b.StartOn <= @Now AND b.EndOn >= @Now) AS ActiveBookings,
+           inv.Invoiced, inv.Collected, inv.Outstanding, inv.Overdue
+      FROM dbo.WN_Locations l WITH (NOLOCK)
+     OUTER APPLY (
+           SELECT ISNULL(SUM(CASE WHEN i.IssuedOn >= @PStart AND (@PEnd IS NULL OR i.IssuedOn < @PEnd) THEN i.GrandTotal ELSE 0 END), 0) AS Invoiced,
+                  ISNULL(SUM(CASE WHEN i.IssuedOn >= @PStart AND (@PEnd IS NULL OR i.IssuedOn < @PEnd) THEN i.PaidTotal ELSE 0 END), 0) AS Collected,
+                  ISNULL(SUM(CASE WHEN op.Id IS NOT NULL THEN ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0) ELSE 0 END), 0) AS Outstanding,
+                  ISNULL(SUM(CASE WHEN op.Id IS NOT NULL AND i.DueOn < @Today THEN ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0) ELSE 0 END), 0) AS Overdue
+             FROM dbo.WN_Invoices i WITH (NOLOCK)
+             JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
+             JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+             LEFT JOIN @OpenStatuses op ON op.Id = i.StatusId
+             LEFT JOIN @VoidStatuses vd ON vd.Id = i.StatusId
+            WHERE s.LocationId = l.Id
+              AND vd.Id IS NULL
+              AND ISNULL(i.StatusId, 0) <> 40) inv
+     ORDER BY l.Name;
+END;

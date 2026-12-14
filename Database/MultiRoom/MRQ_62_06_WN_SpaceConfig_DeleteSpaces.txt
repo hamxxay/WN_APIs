@@ -1,0 +1,82 @@
+-- =====================================================================================================================
+-- MRQ_62_06: dbo.WN_SpaceConfig_DeleteSpaces (Procedure) - the #Blocked guard refuses to delete any room of a live booking (rooms 2..n too).
+-- Multi-room booking stage 6, Task 3 (occupancy and space status). Reads dbo.WN_BookingRoomLines(<today>) (MRQ_61), one row per room
+-- of a booking, so rooms 2..n of a multi-room booking count too. Status and deleted filters stay on WN_Bookings.
+-- Single-room bookings: the line has SpaceId = b.SpaceId and RoomEndOn = b.EndOn, so the same spaces are blocked.
+-- An ended room is blocked up to the end of its last day (RoomEndOn = the day after), then it can be deleted.
+-- Base: the current definition on SAC400 (sys.sql_modules, read 2026-12-14), blank lines removed (DBeaver). Every changed line carries -- MRQ_6.
+-- Run order: MRQ_03, MRQ_04, then MRQ_61 (creates dbo.WN_BookingRoomLines; this file needs it), then the MRQ_62 files in any order.
+-- BEFORE YOU RUN: save the current text as the undo copy:
+--   SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_SpaceConfig_DeleteSpaces'))
+-- Test database (SAC400) first, then live. Run the whole file as ONE batch. Live may differ from test: this file replaces the whole
+-- procedure, so compare live's text with this base first.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_SpaceConfig_DeleteSpaces]
+    @ConfigId INT,
+    @SpaceGuids NVARCHAR(MAX) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @LocationId INT = 0, @SpaceTypeId INT = 0;
+    SELECT
+        @LocationId = ISNULL(LocationId, 0),
+        @SpaceTypeId = ISNULL(SpaceTypeId, 0)
+    FROM dbo.WN_SpaceConfig
+    WHERE Id = @ConfigId;
+    IF @LocationId = 0 AND @SpaceTypeId = 0
+    BEGIN
+        SELECT CAST(NULL AS NVARCHAR(50)) AS DeletedCode WHERE 1 = 0;
+        SELECT CAST(NULL AS NVARCHAR(50)) AS BlockedCode WHERE 1 = 0;
+        RETURN;
+    END
+    CREATE TABLE #TargetGuids (GuidStr NVARCHAR(50) PRIMARY KEY);
+    IF @SpaceGuids IS NOT NULL AND LTRIM(RTRIM(@SpaceGuids)) <> ''
+    BEGIN
+        INSERT INTO #TargetGuids (GuidStr)
+        SELECT DISTINCT LTRIM(RTRIM(value))
+        FROM STRING_SPLIT(@SpaceGuids, ',')
+        WHERE LTRIM(RTRIM(value)) <> '';
+    END
+    SELECT
+        s.Id,
+        s.Code,
+        CAST(ISNULL(s.IdGUID, s.Id) AS NVARCHAR(50)) AS IdGuidStr
+    INTO #TargetSpaces
+    FROM dbo.WN_Spaces s
+    WHERE s.LocationId = @LocationId
+      AND s.SpaceTypeId = @SpaceTypeId
+      AND (s.IsActive IS NULL OR s.IsActive = 1)
+      AND (
+          NOT EXISTS (SELECT 1 FROM #TargetGuids)
+          OR CAST(ISNULL(s.IdGUID, s.Id) AS NVARCHAR(50)) IN (SELECT GuidStr FROM #TargetGuids)
+          OR CAST(s.Id AS NVARCHAR(50)) IN (SELECT GuidStr FROM #TargetGuids)
+      );
+    CREATE TABLE #Deleted (Code NVARCHAR(50));
+    CREATE TABLE #Blocked (Code NVARCHAR(50));
+    INSERT INTO #Blocked (Code)
+    SELECT ts.Code
+    FROM #TargetSpaces ts
+    WHERE EXISTS (
+        SELECT 1 FROM dbo.WN_Bookings b
+        JOIN dbo.WN_BookingRoomLines(CAST(SYSDATETIME() AS DATE)) rl ON rl.BookingId = b.Id  -- MRQ_6: every room of the booking (WN_BookingRoomLines; a single-room booking gives its own SpaceId / StartOn / EndOn)
+        WHERE rl.SpaceId = ts.Id  -- MRQ_6: the room's space (was b.SpaceId)
+          AND b.IsDeleted = 0
+          AND b.BookingStatusId IN (1, 2, 5, 33)
+          AND rl.RoomEndOn > SYSDATETIME()  -- MRQ_6: the room's end (was b.EndOn)
+    );
+    INSERT INTO #Deleted (Code)
+    SELECT ts.Code
+    FROM #TargetSpaces ts
+    WHERE ts.Code NOT IN (SELECT Code FROM #Blocked);
+    UPDATE s
+    SET s.IsActive = 0, s.Status = 0
+    FROM dbo.WN_Spaces s
+    JOIN #TargetSpaces ts ON ts.Id = s.Id
+    WHERE ts.Code IN (SELECT Code FROM #Deleted);
+    SELECT Code AS DeletedCode FROM #Deleted;
+    SELECT Code AS BlockedCode FROM #Blocked;
+    DROP TABLE #TargetGuids;
+    DROP TABLE #TargetSpaces;
+    DROP TABLE #Deleted;
+    DROP TABLE #Blocked;
+END;

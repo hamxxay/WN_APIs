@@ -43,6 +43,10 @@ namespace WorkNest.Application.DTOs.Quotation
         public string? DiscountReason { get; set; }
         /// <summary>The rent schedule the user filled / edited (script CQ_01). Null = the server's default table built from the fields above.</summary>
         public List<ScheduleInputRow>? Schedule { get; set; }
+        /// <summary>Two or more rooms = a multi-room quotation (script MRQ_01); null or one room = a single-room quotation (SpaceId above).</summary>
+        public List<QuotationRoomInput>? Rooms { get; set; }
+        /// <summary>Multi-room only: "PerRoom" (each room's own discount) or "Total" (one discount on the total, stored as a %).</summary>
+        public string? DiscountMode { get; set; }
     }
 
     public class QuotationResponse
@@ -142,6 +146,10 @@ namespace WorkNest.Application.DTOs.Quotation
 
         /// <summary>The month-by-month rent schedule (script CQ_01); null = an old quotation (or the script has not run).</summary>
         public RentScheduleDto? Schedule { get; set; }
+        /// <summary>Multi-room quotation (script MRQ_01): "PerRoom" or "Total"; null = a single-room quotation.</summary>
+        public string? DiscountMode { get; set; }
+        /// <summary>Multi-room quotation: its rooms in order; null = a single-room quotation.</summary>
+        public List<QuotationRoomDto>? Rooms { get; set; }
 
         public bool CanRespond { get; set; }
         /// <summary>Waiting for the customer's answer (Sent / Active) but its last valid day (ValidUntil, Pakistan date) has passed.</summary>

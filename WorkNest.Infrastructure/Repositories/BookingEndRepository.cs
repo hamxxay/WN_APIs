@@ -242,6 +242,12 @@ namespace WorkNest.Infrastructure.Repositories
             if (ofr) cmd.Parameters.Add("@OfferDiscount", SqlDbType.Decimal).Value = Db(row.OfferDiscount);
         }
 
+        public async Task<string?> GetTakenSpaceAsync(int endId, CancellationToken ct = default)
+        {
+            await using var c = await OpenAsync(ct);
+            return await SpaceHoldCheck.ForBookingEndAsync(c, null, endId, ct);
+        }
+
         public async Task UndoStopAsync(int endId, int? userId, bool restoreEndOn, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
@@ -267,6 +273,8 @@ namespace WorkNest.Infrastructure.Repositories
                 // EndOn goes back only while it is still the end date: an EndOn changed after scheduling (an extension, say) is kept,
                 // and so is the schedule that change made.
                 int restored = 0;
+                if (restoreEndOn && await SpaceHoldCheck.ForBookingEndAsync(c, tx, endId, ct) is string taken)
+                    throw new BookingEndException(BookingEndService.SpaceTakenMessage(taken));
                 if (restoreEndOn)
                     await using (var cmd = Cmd(@"UPDATE dbo.WN_Bookings SET EndOn = @e, UpdatedOn = SYSDATETIME(), UpdatedById = @u
                             WHERE Id = @b AND EndOn IS NOT NULL AND CAST(EndOn AS DATE) = @EndDate; SELECT @@ROWCOUNT;", c, tx))

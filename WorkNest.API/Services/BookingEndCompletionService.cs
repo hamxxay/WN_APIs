@@ -8,7 +8,7 @@ namespace WorkNest.API.Services
 {
     /// <summary>
     /// Background service that runs every 15 minutes: completes the booking ends whose end date has passed (door removal and status 88 Ended),
-    /// through IBookingEndService.CompleteDueAsync in a new DI scope per run. Safe to run often or twice: an end that is no longer
+    /// through IBookingEndService.CompleteDueAsync, then the due room ends of multi-room bookings (IBookingRoomEndService.CompleteDueAsync), in a new DI scope per run. Safe to run often or twice: an end that is no longer
     /// Scheduled is skipped, and a same-day end is normally finished by the end request itself.
     /// On/off: the BookingEndCompletion service switch (api/admin/services); no appsettings flag.
     /// </summary>
@@ -39,10 +39,31 @@ namespace WorkNest.API.Services
                     if (await _gate.IsOnAsync(stoppingToken))
                     {
                         using var scope = _scopeFactory.CreateScope();
-                        var ends = scope.ServiceProvider.GetRequiredService<IBookingEndService>();
-                        var completed = await ends.CompleteDueAsync();
-                        if (completed > 0)
-                            _logger.LogInformation("End booking completion: {Count} booking end(s) completed.", completed);
+                        try
+                        {
+                            var ends = scope.ServiceProvider.GetRequiredService<IBookingEndService>();
+                            var completed = await ends.CompleteDueAsync();
+                            if (completed > 0)
+                                _logger.LogInformation("End booking completion: {Count} booking end(s) completed.", completed);
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+                        {
+                            _logger.LogError(ex, "Error occurred during end booking completion.");
+                        }
+
+                        // End room (multi-room bookings): its own try, so a failure in one never stops the other.
+                        try
+                        {
+                            // GetService: a host without the room-end service (older wiring, tests) just skips this part.
+                            var roomEnds = scope.ServiceProvider.GetService<IBookingRoomEndService>();
+                            var completedRooms = roomEnds == null ? 0 : await roomEnds.CompleteDueAsync();
+                            if (completedRooms > 0)
+                                _logger.LogInformation("End room completion: {Count} room end(s) completed.", completedRooms);
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+                        {
+                            _logger.LogError(ex, "Error occurred during end room completion.");
+                        }
                     }
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

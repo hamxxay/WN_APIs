@@ -22,10 +22,14 @@ namespace WorkNest.Application.Interfaces
         /// <summary>One transaction: the WN_BookingEnds row (Scheduled), the booking's EndOn, the schedule rows deleted and the cut row. Returns the end id.</summary>
         Task<int> ApplyStopAsync(int bookingId, DateTime endDate, ScheduleCut cut, string snapshotJson, string reason, int? userId, CancellationToken ct = default);
 
+        /// <summary>The name of a space of the booking that another booking holds in the period cancelling this end would give back; null when it is free.</summary>
+        Task<string?> GetTakenSpaceAsync(int endId, CancellationToken ct = default);
+
         /// <summary>
         /// One transaction: EndOn back to PreviousEndOn and the snapshot rows restored (only rows still un-invoiced or missing), then State Cancelled.
         /// EndOn and the rows are restored only when <paramref name="restoreEndOn"/> is true and EndOn still equals the end date (checked again in SQL):
-        /// an EndOn changed after scheduling is kept. Throws <see cref="BookingEndException"/> when the end is no longer Scheduled.
+        /// an EndOn changed after scheduling is kept. Throws <see cref="BookingEndException"/> when the end is no longer Scheduled
+        /// or another booking took the space meanwhile.
         /// </summary>
         Task UndoStopAsync(int endId, int? userId, bool restoreEndOn, CancellationToken ct = default);
 

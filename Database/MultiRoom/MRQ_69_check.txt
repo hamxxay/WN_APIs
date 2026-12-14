@@ -1,0 +1,225 @@
+-- =====================================================================================================================
+-- MRQ_69_check: READ-ONLY check of the stage-6 report / dashboard procedures against ONE multi-room booking (SAC400, 3 rooms).
+-- Changes nothing: no INSERT / UPDATE / DELETE on real tables (only temp / table variables). WN_SpaceConfig_DeleteSpaces and
+-- WN_Announcements_Create write data, so they are NOT run; their room logic is checked by a copy of their predicate instead.
+-- Needs MRQ_03, MRQ_04, MRQ_61 (dbo.WN_BookingRoomLines). Run it as ONE batch, in DBeaver with all result tabs shown.
+-- Order: after MRQ_61 and BEFORE MRQ_62..MRQ_65 (expected: live-rooms / delete-guard / ceo-occupied / rooms-read-* FAIL), then
+-- AFTER each group (expected: every row Pass = 1). Rows of a group you have not run yet may still fail.
+-- Every procedure is EXECuted once inside TRY / CATCH; its own result sets appear as extra tabs. THE LAST RESULT GRID is the
+-- check grid: Check | Expected | Actual | Pass.
+--   multi-room   : the booking used (DiscountMode IS NOT NULL, live, most rooms) and its room count (3 expected on SAC400).
+--   live-rooms   : every room (line) of a live multi-room booking is in dbo.WN_Dash_LiveBookings() (rooms 2..n are seen).
+--   delete-guard : a copy of the DeleteSpaces guard blocks every live room 2..n, and the procedure reads WN_BookingRoomLines.
+--   ended-free   : an ended room (last day in the past) comes back from WN_Dash_LiveBookings() already ended (EndOn in the past).
+--   ceo-occupied : a copy of the CEO dashboard 'cur' predicate sees every live room 2..n; Ceo_Dashboard and Ceo_Breakdown read the lines.
+--   rooms-read-62 / -63 / -65 : the moved procedures of that group depend on WN_BookingRoomLines (0 missing).
+--   announce-audience : the Space audience of WN_Announcements_Create (copied predicate) reaches the booking from room 2..n.
+--   daypass-rooms     : WN_DayPass_GetSpaceUsage (real EXEC, captured) shows a booking on every live room 2..n it lists.
+--   run: <proc>       : the procedure runs with realistic parameters and raises no error (a duplicate-key crash shows here).
+-- =====================================================================================================================
+DECLARE @R TABLE (Seq INT IDENTITY(1,1), [Check] NVARCHAR(80), Expected NVARCHAR(200), Actual NVARCHAR(1000), Pass BIT);
+DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+DECLARE @BizNow DATETIME2(0) = CAST(CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0)) AS DATETIME2(0));
+DECLARE @MonthStart DATE = DATEFROMPARTS(YEAR(@Today), MONTH(@Today), 1);
+DECLARE @Year INT = YEAR(@Today), @Month INT = MONTH(@Today);
+CREATE TABLE #rooms (BookingId INT, SpaceId INT, IsFirst BIT, RoomEndOn DATETIME2(7), RoomStartOn DATETIME2(7), UserId INT NULL);
+BEGIN TRY
+    INSERT INTO #rooms (BookingId, SpaceId, IsFirst, RoomEndOn, RoomStartOn, UserId)
+    SELECT b.Id, rl.SpaceId, CASE WHEN rl.SpaceId = b.SpaceId THEN 1 ELSE 0 END, rl.RoomEndOn, rl.RoomStartOn, b.UserId
+      FROM dbo.WN_Bookings b
+      JOIN dbo.WN_BookingRoomLines(@Today) rl ON rl.BookingId = b.Id
+     WHERE b.DiscountMode IS NOT NULL AND ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN (1, 2, 5, 33)
+       AND rl.SpaceId IS NOT NULL AND rl.RoomEndOn > SYSDATETIME();
+END TRY
+BEGIN CATCH
+    INSERT INTO @R ([Check], Expected, Actual, Pass) VALUES (N'room-lines', N'dbo.WN_BookingRoomLines readable (MRQ_61 run)', ERROR_MESSAGE(), 0);
+END CATCH;
+-- the booking used: the live multi-room booking with the most rooms
+DECLARE @BookingId INT = (SELECT TOP 1 BookingId FROM #rooms GROUP BY BookingId ORDER BY COUNT(*) DESC, BookingId DESC);
+DECLARE @RoomCount INT = (SELECT COUNT(*) FROM #rooms WHERE BookingId = @BookingId);
+DELETE FROM #rooms WHERE BookingId <> @BookingId OR @BookingId IS NULL;
+DECLARE @UserId INT = (SELECT TOP 1 UserId FROM #rooms);
+DECLARE @Room1SpaceId INT = (SELECT TOP 1 SpaceId FROM #rooms ORDER BY IsFirst DESC, SpaceId);
+DECLARE @Room2SpaceId INT = (SELECT TOP 1 SpaceId FROM #rooms WHERE IsFirst = 0 ORDER BY SpaceId);
+DECLARE @LocId INT = (SELECT LocationId FROM dbo.WN_Spaces WHERE Id = ISNULL(@Room1SpaceId, @Room2SpaceId));
+DECLARE @TypeId INT = (SELECT SpaceTypeId FROM dbo.WN_Spaces WHERE Id = @Room2SpaceId);
+DECLARE @ConfigId INT = (SELECT TOP 1 c.Id FROM dbo.WN_SpaceConfig c WHERE c.LocationId = @LocId AND c.SpaceTypeId = @TypeId ORDER BY c.Id);
+DECLARE @CustomerId INT = (SELECT TOP 1 c.Id FROM dbo.WN_Bookings b JOIN dbo.WN_Customers c ON (NULLIF(b.CustomerCode, N'') IS NOT NULL AND c.Code = b.CustomerCode) OR (NULLIF(b.CustomerCode, N'') IS NULL AND c.UserId = b.UserId) WHERE b.Id = @BookingId ORDER BY c.Id);
+DECLARE @LocCsv NVARCHAR(20) = CAST(@LocId AS NVARCHAR(20));
+DECLARE @OpenIds NVARCHAR(40) = N'1,2,3', @PaidIds NVARCHAR(40) = N'4', @VoidIds NVARCHAR(40) = N'5,40';
+INSERT INTO @R ([Check], Expected, Actual, Pass)
+VALUES (N'multi-room', N'a live multi-room booking with 2 or more rooms (3 on SAC400)',
+        CASE WHEN @BookingId IS NULL THEN N'none found' ELSE CONCAT(N'booking ', @BookingId, N', ', @RoomCount, N' rooms, location ', @LocId, N', user ', @UserId, N', customer ', @CustomerId) END,
+        CASE WHEN @RoomCount >= 2 THEN 1 ELSE 0 END);
+-- live-rooms: every room of the booking is returned by WN_Dash_LiveBookings()
+BEGIN TRY
+    INSERT INTO @R ([Check], Expected, Actual, Pass)
+    SELECT N'live-rooms', N'0 rooms of the booking missing from WN_Dash_LiveBookings()',
+           CONCAT(x.Missing, N' missing', CASE WHEN x.Missing > 0 THEN CONCAT(N': space ', x.Spaces) ELSE N'' END), CASE WHEN x.Missing = 0 AND @RoomCount >= 2 THEN 1 ELSE 0 END
+      FROM (SELECT COUNT(*) AS Missing, STRING_AGG(CAST(r.SpaceId AS NVARCHAR(20)), N',') AS Spaces
+              FROM #rooms r
+             WHERE NOT EXISTS (SELECT 1 FROM dbo.WN_Dash_LiveBookings() lb WHERE lb.BookingId = r.BookingId AND lb.SpaceId = r.SpaceId)) x;
+END TRY
+BEGIN CATCH
+    INSERT INTO @R ([Check], Expected, Actual, Pass) VALUES (N'live-rooms', N'0 missing', ERROR_MESSAGE(), 0);
+END CATCH;
+-- which of the moved objects read the room lines (their dependencies), listed per group
+DECLARE @Need TABLE (Grp NVARCHAR(20), Name NVARCHAR(128));
+INSERT INTO @Need (Grp, Name) VALUES
+ (N'62', N'WN_Dash_LiveBookings'), (N'62', N'WN_Dash_OverviewSpaces'), (N'62', N'WN_Spaces_GetList'), (N'62', N'WN_Spaces_GetAvailabilityCounts'),
+ (N'62', N'WN_SpaceConfig_GetSpaceStatus'), (N'62', N'WN_SpaceConfig_DeleteSpaces'), (N'62', N'WN_Bookings_GetCalendar'),
+ (N'62', N'WN_RoleDashboard_GetLocationComparison'), (N'62', N'WN_Reports_GetForecast'),
+ (N'63', N'WN_Ceo_RoomReport'), (N'63', N'WN_Ceo_Seats'), (N'63', N'WN_Ceo_Discounts'), (N'63', N'WN_Ceo_Records_Spaces'),
+ (N'64', N'WN_Ceo_Dashboard'), (N'64', N'WN_Ceo_Breakdown'), (N'64', N'WN_SalesMgr_Dashboard'),
+ (N'65', N'WN_Announcements_Create'), (N'65', N'WN_Customers_GetOverview'), (N'65', N'WN_DayPass_GetSpaceUsage');
+DECLARE @Missing TABLE (Grp NVARCHAR(20), Name NVARCHAR(128));
+INSERT INTO @Missing (Grp, Name)
+SELECT n.Grp, n.Name FROM @Need n
+ WHERE NOT EXISTS (SELECT 1 FROM sys.sql_expression_dependencies d
+                    WHERE d.referencing_id = OBJECT_ID(N'dbo.' + n.Name) AND d.referenced_entity_name = N'WN_BookingRoomLines');
+-- delete-guard: copy of the DeleteSpaces #Blocked guard must block every live room 2..n; and the procedure must read the lines
+INSERT INTO @R ([Check], Expected, Actual, Pass)
+SELECT N'delete-guard', N'0 rooms 2..n the guard would not block, and WN_SpaceConfig_DeleteSpaces reads WN_BookingRoomLines',
+       CONCAT(x.Unblocked, N' rooms not blocked; procedure reads lines: ', CASE WHEN dp.Cnt = 0 THEN N'yes' ELSE N'NO (old text)' END),
+       CASE WHEN x.Unblocked = 0 AND dp.Cnt = 0 AND @RoomCount >= 2 THEN 1 ELSE 0 END
+  FROM (SELECT COUNT(*) AS Unblocked FROM #rooms r
+         WHERE r.IsFirst = 0
+           AND NOT EXISTS (SELECT 1 FROM dbo.WN_Bookings b JOIN dbo.WN_BookingRoomLines(CAST(SYSDATETIME() AS DATE)) rl ON rl.BookingId = b.Id
+                            WHERE rl.SpaceId = r.SpaceId AND b.IsDeleted = 0 AND b.BookingStatusId IN (1, 2, 5, 33) AND rl.RoomEndOn > SYSDATETIME())) x
+ CROSS JOIN (SELECT COUNT(*) AS Cnt FROM @Missing WHERE Name = N'WN_SpaceConfig_DeleteSpaces') dp;
+-- ended-free: an ended room (RoomEndDate before today) must not come back from LiveBookings with an end still in the future
+BEGIN TRY
+    INSERT INTO @R ([Check], Expected, Actual, Pass)
+    SELECT N'ended-free', N'0 ended rooms still live in WN_Dash_LiveBookings() (Skipped when no room has ended)',
+           CONCAT(x.Ended, N' ended rooms, ', x.Live, N' still live'), CASE WHEN x.Live = 0 THEN 1 ELSE 0 END
+      FROM (SELECT COUNT(*) AS Ended,
+                   SUM(f.IsLive) AS Live
+              FROM dbo.WN_BookingDetails d
+              JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid
+             CROSS APPLY (SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Dash_LiveBookings() lb WHERE lb.BookingId = b.Id AND lb.SpaceId = d.SpaceId AND lb.EndOn >= SYSDATETIME()) THEN 1 ELSE 0 END AS IsLive) f
+             WHERE d.IsDeleted = 0 AND d.SpaceId IS NOT NULL AND d.RoomEndDate IS NOT NULL AND d.RoomEndDate < @Today AND b.DiscountMode IS NOT NULL) x;
+END TRY
+BEGIN CATCH
+    INSERT INTO @R ([Check], Expected, Actual, Pass) VALUES (N'ended-free', N'0 ended rooms live', ERROR_MESSAGE(), 0);
+END CATCH;
+-- ceo-occupied: copy of the WN_Ceo_Dashboard @Spaces 'cur' predicate (status 2 / 33, room dates) sees every live room 2..n
+INSERT INTO @R ([Check], Expected, Actual, Pass)
+SELECT N'ceo-occupied', N'0 live rooms 2..n the dashboard occupied rule misses, and Ceo_Dashboard / Ceo_Breakdown read WN_BookingRoomLines',
+       CONCAT(x.Missed, N' rooms missed (of ', x.Total, N'); procedures not reading lines: ', ISNULL(m.Names, N'none')),
+       CASE WHEN x.Missed = 0 AND m.Names IS NULL AND @RoomCount >= 2 THEN 1 ELSE 0 END
+  FROM (SELECT COUNT(*) AS Total,
+               SUM(g.IsMissed) AS Missed
+          FROM #rooms r
+          JOIN dbo.WN_Bookings b0 ON b0.Id = r.BookingId
+         CROSS APPLY (SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Spaces s
+                                      JOIN dbo.WN_BookingRoomLines(@Today) rl ON rl.SpaceId = s.Id
+                                      JOIN dbo.WN_Bookings b ON b.Id = rl.BookingId
+                                     WHERE s.Id = r.SpaceId AND s.Status = 1 AND ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN (2, 33)
+                                       AND rl.RoomStartOn <= @BizNow AND rl.RoomEndOn >= @BizNow) THEN 0 ELSE 1 END AS IsMissed) g
+         WHERE r.IsFirst = 0 AND b0.BookingStatusId IN (2, 33) AND r.RoomStartOn <= @BizNow AND r.RoomEndOn >= @BizNow) x
+ CROSS JOIN (SELECT STRING_AGG(Name, N', ') AS Names FROM @Missing WHERE Name IN (N'WN_Ceo_Dashboard', N'WN_Ceo_Breakdown')) m;
+INSERT INTO @R ([Check], Expected, Actual, Pass)
+SELECT CONCAT(N'rooms-read-', g.Grp), CONCAT(N'every moved MRQ_', g.Grp, N' procedure depends on WN_BookingRoomLines'),
+       CONCAT(g.Cnt, N' not reading it', CASE WHEN g.Cnt > 0 THEN CONCAT(N': ', g.Names) ELSE N'' END), CASE WHEN g.Cnt = 0 THEN 1 ELSE 0 END
+  FROM (SELECT n.Grp, COUNT(m.Name) AS Cnt, STRING_AGG(m.Name, N', ') AS Names
+          FROM (SELECT DISTINCT Grp FROM @Need WHERE Grp IN (N'62', N'63', N'65')) n
+          LEFT JOIN @Missing m ON m.Grp = n.Grp GROUP BY n.Grp) g;
+-- announce-audience: copy of the Space audience of WN_Announcements_Create (MRQ_65_01): the booking's user is reached from room 2..n
+INSERT INTO @R ([Check], Expected, Actual, Pass)
+SELECT N'announce-audience', N'0 rooms 2..n whose Space audience misses the booking''s user',
+       CONCAT(x.Missed, N' rooms missed'), CASE WHEN x.Missed = 0 AND @RoomCount >= 2 THEN 1 ELSE 0 END
+  FROM (SELECT COUNT(*) AS Missed FROM #rooms r
+         WHERE r.IsFirst = 0
+           AND NOT EXISTS (SELECT 1 FROM dbo.WN_Users u
+                            WHERE u.IsActive = 1 AND u.Id IN (SELECT b.UserId FROM dbo.WN_Bookings b
+                                                               WHERE b.UserId IS NOT NULL AND ISNULL(b.IsDeleted, 0) = 0
+                                                                 AND b.Id IN (SELECT rl.BookingId FROM dbo.WN_BookingRoomLines(CAST(SYSDATETIME() AS DATE)) rl WHERE rl.SpaceId = r.SpaceId))
+                              AND u.Id = r.UserId)) x;
+-- daypass-rooms: real EXEC of WN_DayPass_GetSpaceUsage (full day), captured: a live room 2..n that it lists must show a booking
+CREATE TABLE #dp (SpaceId INT, SpaceName NVARCHAR(MAX), CategoryCode NVARCHAR(100), LocationId INT, LocationName NVARCHAR(MAX),
+                  Capacity DECIMAL(18,4), SeatsInUse DECIMAL(18,4), BookingCount INT, ListPrice DECIMAL(18,4));
+BEGIN TRY
+    INSERT INTO #dp EXEC dbo.WN_DayPass_GetSpaceUsage @Date = @Today, @Window = 'full', @LocationIds = @LocCsv, @SpaceId = NULL;
+    INSERT INTO @R ([Check], Expected, Actual, Pass)
+    SELECT N'daypass-rooms', N'0 listed live rooms 2..n with BookingCount = 0 in WN_DayPass_GetSpaceUsage',
+           CONCAT(x.Zero, N' with no booking (of ', x.Listed, N' listed)'), CASE WHEN x.Zero = 0 THEN 1 ELSE 0 END
+      FROM (SELECT COUNT(*) AS Listed, SUM(CASE WHEN d.BookingCount = 0 THEN 1 ELSE 0 END) AS Zero
+              FROM #rooms r JOIN #dp d ON d.SpaceId = r.SpaceId
+             WHERE r.IsFirst = 0 AND r.RoomStartOn < DATEADD(DAY, 1, CAST(@Today AS DATETIME2)) AND r.RoomEndOn > CAST(@Today AS DATETIME2)) x;
+END TRY
+BEGIN CATCH
+    INSERT INTO @R ([Check], Expected, Actual, Pass) VALUES (N'daypass-rooms', N'procedure runs', ERROR_MESSAGE(), 0);
+END CATCH;
+-- ---------------------------------------------------------------------------------------------------------------------
+-- run: every moved procedure EXECuted once, realistic parameters. Any error is a failure (e.g. a duplicate key on a repeated booking).
+-- ---------------------------------------------------------------------------------------------------------------------
+-- MRQ_62
+BEGIN TRY EXEC dbo.WN_Dash_OverviewSpaces @LocationIds = @LocCsv, @BizNow = @BizNow, @List = N'occupied', @MonthStart = @MonthStart;
+    INSERT INTO @R VALUES (N'run: WN_Dash_OverviewSpaces (occupied)', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Dash_OverviewSpaces (occupied)', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_Dash_OverviewSpaces @LocationIds = @LocCsv, @BizNow = @BizNow, @List = N'type', @SpaceType = NULL;
+    INSERT INTO @R VALUES (N'run: WN_Dash_OverviewSpaces (type)', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Dash_OverviewSpaces (type)', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_Spaces_GetList @Page = 1, @Limit = 50, @LocationId = @LocId;
+    INSERT INTO @R VALUES (N'run: WN_Spaces_GetList', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Spaces_GetList', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_Spaces_GetAvailabilityCounts @ShiftType = '24_7';
+    INSERT INTO @R VALUES (N'run: WN_Spaces_GetAvailabilityCounts', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Spaces_GetAvailabilityCounts', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_SpaceConfig_GetSpaceStatus @ConfigId = @ConfigId;
+    INSERT INTO @R VALUES (N'run: WN_SpaceConfig_GetSpaceStatus', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_SpaceConfig_GetSpaceStatus', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+-- WN_SpaceConfig_DeleteSpaces is NOT run (it deactivates spaces): see delete-guard.
+BEGIN TRY EXEC dbo.WN_Bookings_GetCalendar @SpaceId = @Room2SpaceId, @Year = @Year, @Month = @Month;
+    INSERT INTO @R VALUES (N'run: WN_Bookings_GetCalendar (room 2)', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Bookings_GetCalendar (room 2)', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_RoleDashboard_GetLocationComparison @PStart = @MonthStart, @PEnd = NULL, @Today = @Today, @BizNow = @BizNow;
+    INSERT INTO @R VALUES (N'run: WN_RoleDashboard_GetLocationComparison', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_RoleDashboard_GetLocationComparison', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_Reports_GetForecast @LocationIds = @LocCsv, @FirstMonth = @MonthStart, @Months = 12;
+    INSERT INTO @R VALUES (N'run: WN_Reports_GetForecast', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Reports_GetForecast', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+-- MRQ_63
+BEGIN TRY EXEC dbo.WN_Ceo_RoomReport @LocationId = @LocId, @PMonths = 1, @BizNow = @BizNow;
+    INSERT INTO @R VALUES (N'run: WN_Ceo_RoomReport', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Ceo_RoomReport', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_Ceo_Seats @LocationId = @LocId, @PMonths = 1, @BizNow = @BizNow;
+    INSERT INTO @R VALUES (N'run: WN_Ceo_Seats', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Ceo_Seats', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_Ceo_Discounts @LocationId = @LocId, @PMonths = 12, @BizNow = @BizNow, @VoidStatusIds = @VoidIds;
+    INSERT INTO @R VALUES (N'run: WN_Ceo_Discounts', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Ceo_Discounts', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_Ceo_Records_Spaces @SpaceTypeId = @TypeId, @LocationId = @LocId, @Occupied = 1, @BizNow = @BizNow;
+    INSERT INTO @R VALUES (N'run: WN_Ceo_Records_Spaces (occupied)', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Ceo_Records_Spaces (occupied)', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+-- MRQ_64
+BEGIN TRY EXEC dbo.WN_Ceo_Dashboard @LocationId = @LocId, @PMonths = 1, @BizNow = @BizNow, @OpenStatusIds = @OpenIds, @PaidStatusIds = @PaidIds, @VoidStatusIds = @VoidIds, @ExpiringDays = 365;
+    INSERT INTO @R VALUES (N'run: WN_Ceo_Dashboard', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Ceo_Dashboard', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_Ceo_Breakdown @Metric = N'occupancy-type', @SpaceTypeId = @TypeId, @LocationId = @LocId, @BizNow = @BizNow, @OpenStatusIds = @OpenIds, @PaidStatusIds = @PaidIds, @VoidStatusIds = @VoidIds;
+    INSERT INTO @R VALUES (N'run: WN_Ceo_Breakdown (occupancy-type)', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Ceo_Breakdown (occupancy-type)', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_Ceo_Breakdown @Metric = N'occupancy-location', @LocationId = @LocId, @BizNow = @BizNow, @OpenStatusIds = @OpenIds, @PaidStatusIds = @PaidIds, @VoidStatusIds = @VoidIds;
+    INSERT INTO @R VALUES (N'run: WN_Ceo_Breakdown (occupancy-location)', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Ceo_Breakdown (occupancy-location)', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_Ceo_Breakdown @Metric = N'bookings-month', @MonthStart = @MonthStart, @LocationId = @LocId, @BizNow = @BizNow, @OpenStatusIds = @OpenIds, @PaidStatusIds = @PaidIds, @VoidStatusIds = @VoidIds;
+    INSERT INTO @R VALUES (N'run: WN_Ceo_Breakdown (bookings-month)', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Ceo_Breakdown (bookings-month)', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_SalesMgr_Dashboard @LocationIds = @LocCsv, @PickerLocationIds = @LocCsv, @PMonths = 1, @BizNow = @BizNow, @ExpiringDays = 365;
+    INSERT INTO @R VALUES (N'run: WN_SalesMgr_Dashboard', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_SalesMgr_Dashboard', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+-- MRQ_65 (WN_Announcements_Create is NOT run: it inserts announcements; see announce-audience)
+BEGIN TRY EXEC dbo.WN_Attendance_GetRooms @CustomerId = @CustomerId;
+    INSERT INTO @R VALUES (N'run: WN_Attendance_GetRooms', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Attendance_GetRooms', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_Customers_GetOverview @CustomerId = @CustomerId, @BizNow = @BizNow, @OpenStatusIds = @OpenIds, @PaidStatusIds = @PaidIds, @VoidStatusIds = @VoidIds;
+    INSERT INTO @R VALUES (N'run: WN_Customers_GetOverview', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_Customers_GetOverview', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_BookingEmployees_Get @BookingId = @BookingId, @UserId = @UserId;
+    INSERT INTO @R VALUES (N'run: WN_BookingEmployees_Get', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_BookingEmployees_Get', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+BEGIN TRY EXEC dbo.WN_DayPass_GetSpaceUsage @Date = @Today, @Window = 'full', @LocationIds = @LocCsv, @SpaceId = @Room2SpaceId;
+    INSERT INTO @R VALUES (N'run: WN_DayPass_GetSpaceUsage (room 2)', N'no error', N'ok', 1); END TRY
+BEGIN CATCH INSERT INTO @R VALUES (N'run: WN_DayPass_GetSpaceUsage (room 2)', N'no error', ERROR_MESSAGE(), 0); END CATCH;
+-- the check grid (last result set)
+SELECT [Check], Expected, Actual, Pass FROM @R ORDER BY Seq;

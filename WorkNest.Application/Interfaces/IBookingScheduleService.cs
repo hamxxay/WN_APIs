@@ -21,6 +21,8 @@ namespace WorkNest.Application.Interfaces
         public ScheduleInvoiceFigures Figures { get; init; } = new();
         /// <summary>True when any month of the booking's table is invoiced already (the first invoice has been made).</summary>
         public bool AnyRowInvoiced { get; init; }
+        /// <summary>The room lines of a multi-room booking's invoice (stage 4); null for a single-room booking, whose invoice is built as before.</summary>
+        public MultiRoomInvoice? Rooms { get; init; }
     }
 
     /// <summary>
@@ -47,6 +49,16 @@ namespace WorkNest.Application.Interfaces
         /// not run, something is invoiced already, or no row lies in the period (the caller then bills as it always did).
         /// </summary>
         Task<ScheduleInvoiceSource?> GetFirstInvoiceSourceAsync(int bookingId, CancellationToken ct = default);
+
+        /// <summary>The support service tax rate and the discount these bookings' invoices use, read together; a booking that can't be read has no entry.</summary>
+        Task<IReadOnlyDictionary<int, BookingBillingTerms>> GetBillingTermsAsync(IReadOnlyCollection<int> bookingIds, CancellationToken ct = default);
+
+        /// <summary>
+        /// A booking's first billing period worked out as its first invoice is (its rent table, so with the discount and the part month), also
+        /// after that period was invoiced (the booking confirmation must not change then). Null without rows, for a meeting room, for a
+        /// single-room booking moved by a space transfer (its rows bill only a difference), or before the scripts ran.
+        /// </summary>
+        Task<ScheduleInvoiceSource?> GetFirstPeriodAsync(int bookingId, CancellationToken ct = default);
 
         /// <summary>The next un-invoiced row of a booking that has rows (null when none / no table). <paramref name="hasSchedule"/> tells "no more months" from "no table".</summary>
         Task<(bool HasSchedule, ScheduleInvoiceSource? Next)> GetNextInvoiceSourceAsync(int bookingId, CancellationToken ct = default);

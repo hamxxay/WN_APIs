@@ -1,0 +1,40 @@
+-- =====================================================================================================================
+-- MRQ_62_07: dbo.WN_Bookings_GetCalendar (Procedure) - a space's calendar shows every booking that holds it as any room, with that room's dates.
+-- Multi-room booking stage 6, Task 3 (occupancy and space status). Reads dbo.WN_BookingRoomLines(<today>) (MRQ_61), one row per room
+-- of a booking, so rooms 2..n of a multi-room booking count too. Status and deleted filters stay on WN_Bookings.
+-- Single-room bookings: the line has SpaceId = b.SpaceId, RoomStartOn = b.StartOn, RoomEndOn = b.EndOn (same type), so the same rows and columns come back.
+-- A booking holds a space once, so filtering rl.SpaceId = @SpaceId gives at most one row per booking. ORDER BY b.StartOn is kept
+-- (every room starts on the booking start).
+-- Base: the current definition on SAC400 (sys.sql_modules, read 2026-12-14), blank lines removed (DBeaver). Every changed line carries -- MRQ_6.
+-- Run order: MRQ_03, MRQ_04, then MRQ_61 (creates dbo.WN_BookingRoomLines; this file needs it), then the MRQ_62 files in any order.
+-- BEFORE YOU RUN: save the current text as the undo copy:
+--   SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Bookings_GetCalendar'))
+-- Test database (SAC400) first, then live. Run the whole file as ONE batch. Live may differ from test: this file replaces the whole
+-- procedure, so compare live's text with this base first.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_Bookings_GetCalendar]
+    @SpaceId INT,
+    @Year    INT,
+    @Month   INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Start DATETIME2 = DATEFROMPARTS(@Year, @Month, 1);
+    DECLARE @End   DATETIME2 = DATEADD(MONTH, 1, @Start);
+    SELECT
+        b.Id AS BookingId, b.IdGUID AS BookingPublicId,
+        rl.RoomStartOn AS StartOn, rl.RoomEndOn AS EndOn,  -- MRQ_6: the room's dates
+        bs.Code  AS BookingStatusCode,
+        bs.Label AS BookingStatusLabel,
+        u.Name   AS UserName,
+        u.Email  AS UserEmail
+    FROM dbo.WN_Bookings        b  WITH (NOLOCK)
+    JOIN dbo.WN_BookingRoomLines(CAST(SYSDATETIME() AS DATE)) rl ON rl.BookingId = b.Id  -- MRQ_6: every room of the booking (WN_BookingRoomLines; a single-room booking gives its own SpaceId / StartOn / EndOn)
+    JOIN dbo.WN_BookingStatuses bs WITH (NOLOCK) ON bs.Id = b.BookingStatusId
+    JOIN dbo.WN_Users           u  WITH (NOLOCK) ON u.Id  = b.UserId
+    WHERE rl.SpaceId  = @SpaceId  -- MRQ_6: the room's space (was b.SpaceId)
+      AND (b.IsDeleted = 0 OR b.IsDeleted IS NULL)
+      AND rl.RoomStartOn < @End  -- MRQ_6: the room's start (was b.StartOn)
+      AND rl.RoomEndOn   > @Start  -- MRQ_6: the room's end (was b.EndOn)
+    ORDER BY b.StartOn;
+END

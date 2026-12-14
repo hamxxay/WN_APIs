@@ -1,0 +1,20 @@
+-- =====================================================================================================================
+-- MRQ_79 dbo.WN_BookingExtensionLog: the log "Extend booking" writes to (copied from BK_13). Skips itself when the table exists.
+-- New table only, nothing existing is changed. Run it before MRQ_80.
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch (no GO). Safe to run again.
+-- Undo (only if this script created it): DROP TABLE dbo.WN_BookingExtensionLog;
+-- =====================================================================================================================
+IF OBJECT_ID(N'dbo.WN_BookingExtensionLog', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.WN_BookingExtensionLog
+    (
+        Id         INT IDENTITY(1,1) NOT NULL CONSTRAINT PK_WN_BookingExtensionLog PRIMARY KEY,
+        BookingId  INT           NOT NULL,
+        OldEndOn   DATETIME2     NOT NULL,
+        NewEndOn   DATETIME2     NOT NULL,
+        ExtendedBy NVARCHAR(200) NOT NULL,
+        ExtendedOn DATETIME2     NOT NULL CONSTRAINT DF_WN_BookingExtensionLog_ExtendedOn DEFAULT (SYSUTCDATETIME()),
+        Remarks    NVARCHAR(500) NULL
+    );
+    CREATE INDEX IX_WN_BookingExtensionLog_BookingId ON dbo.WN_BookingExtensionLog (BookingId);
+END;

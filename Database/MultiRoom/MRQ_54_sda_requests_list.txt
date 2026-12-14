@@ -1,0 +1,39 @@
+-- =====================================================================================================================
+-- MRQ_54 dbo.WN_SDA_Requests_List: three new output columns at the END of the result set: Kind, BookingRoomEndId, RoomName
+--   (RoomName = WN_BookingDetails.SpaceName of the room end, through LEFT JOINs on primary keys: no extra rows).
+--   Everything else is SDA_01's text. A request with no Kind (every request today) gives the same row plus three NULLs.
+-- Needs SDA_01, MRQ_51 (WN_BookingRoomEnds) and MRQ_52 (the Kind / BookingRoomEndId columns).
+-- Run order: MRQ_51, MRQ_52, MRQ_53 .. MRQ_57.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+-- WARNING: this file replaces the WHOLE procedure. Live may differ from SDA_01 / SAC400: first save
+--   SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_SDA_Requests_List')) as the undo copy.
+-- Undo: run the saved copy (or the WN_SDA_Requests_List part of SDA_01).
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE dbo.WN_SDA_Requests_List
+    @BookingId          INT = NULL,
+    @Status             NVARCHAR(20) = NULL,
+    @AllowedLocationIds NVARCHAR(MAX) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @AllowedLocs TABLE (LocId INT PRIMARY KEY);
+    IF @AllowedLocationIds IS NOT NULL
+        INSERT INTO @AllowedLocs SELECT DISTINCT TRY_CAST(LTRIM(RTRIM(value)) AS INT) FROM STRING_SPLIT(@AllowedLocationIds, ',') WHERE TRY_CAST(LTRIM(RTRIM(value)) AS INT) > 0;
+    SELECT a.Id, a.PublicId, a.BookingId, a.InvoiceId, a.InvoiceNumber, a.Amount, a.TopUpDueOn, a.Status, a.LocationId, a.Remarks,
+           a.RequestedById, ru.Name AS RequestedByName, a.RequestedOn, a.DecidedById, du.Name AS DecidedByName, a.DecidedOn, a.DecisionNote,
+           a.TopUpInvoiceId, a.TopUpInvoiceNumber, a.FeeReceiptId, a.VoucherId,
+           b.CustomerCode, c.Company AS CustomerCompany,
+           a.Kind, a.BookingRoomEndId, rd.SpaceName AS RoomName
+      FROM dbo.WN_SecurityDepositAdjustments a WITH (NOLOCK)
+      LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = a.RequestedById
+      LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = a.DecidedById
+      LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = a.BookingId
+      LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Code = b.CustomerCode
+      LEFT JOIN dbo.WN_BookingRoomEnds re WITH (NOLOCK) ON re.Id = a.BookingRoomEndId
+      LEFT JOIN dbo.WN_BookingDetails rd WITH (NOLOCK) ON rd.Id = re.BookingDetailId
+     WHERE (@BookingId IS NULL OR a.BookingId = @BookingId)
+       AND (@Status IS NULL OR a.Status = @Status)
+       AND (@AllowedLocationIds IS NULL OR a.LocationId IN (SELECT LocId FROM @AllowedLocs))
+     ORDER BY a.Id DESC;
+END

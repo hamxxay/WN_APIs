@@ -1,0 +1,105 @@
+-- =====================================================================================================================
+-- MRQ_03 Multi-room bookings: one booking that holds several rooms. Safe to run again: every step checks first.
+--   1. dbo.WN_BookingDetails (new columns, all NULL): SpaceId, Seats, MonthlyRent, DiscountType, DiscountValue, RoomStatus, RoomEndDate.
+--      A detail row with a SpaceId is one room of a multi-room booking. RoomEndDate is the last day the room is held (inclusive).
+--   2. dbo.WN_Bookings (new columns, NULL): DiscountMode ('PerRoom' or 'Total') and DiscountPercent; NULL = single room, as today.
+--   3. dbo.WN_BookingRoomSchedule (new): the month-by-month table of each room (same columns as WN_QuotationRoomSchedule, plus InvoiceId).
+--   4. IX_WN_BookingDetails_BookingGuid (new index), only when no index already starts with BookingGuid.
+-- Needs MRQ_01 (the column layout is copied from dbo.WN_QuotationRoomSchedule). No stored procedure is changed, nothing existing is dropped or rewritten.
+-- Run order: MRQ_03, then MRQ_04, then the rest in any order.
+-- The API works WITHOUT this script (single-room bookings behave as before; multi-room signing is refused until it has run).
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file in SSMS / DBeaver (select all, Execute): ONE batch (no GO).
+-- The first grid shows what exists now (save it as your record); the last grid shows the result (all 1).
+-- To undo: DROP TABLE dbo.WN_BookingRoomSchedule;
+--          DROP INDEX IX_WN_BookingDetails_BookingGuid ON dbo.WN_BookingDetails;   (only if this script created it)
+--          ALTER TABLE dbo.WN_Bookings DROP CONSTRAINT CK_WN_Bookings_DiscountMode; ALTER TABLE dbo.WN_Bookings DROP COLUMN DiscountMode, DiscountPercent;
+--          ALTER TABLE dbo.WN_BookingDetails DROP CONSTRAINT CK_WN_BookingDetails_RoomStatus;
+--          ALTER TABLE dbo.WN_BookingDetails DROP COLUMN SpaceId, Seats, MonthlyRent, DiscountType, DiscountValue, RoomStatus, RoomEndDate;
+-- =====================================================================================================================
+-- Before (save this grid): 1 = already there
+SELECT CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'SpaceId') IS NOT NULL THEN 1 ELSE 0 END       AS Has_Detail_SpaceId,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'Seats') IS NOT NULL THEN 1 ELSE 0 END         AS Has_Detail_Seats,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'MonthlyRent') IS NOT NULL THEN 1 ELSE 0 END   AS Has_Detail_MonthlyRent,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'DiscountType') IS NOT NULL THEN 1 ELSE 0 END  AS Has_Detail_DiscountType,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'DiscountValue') IS NOT NULL THEN 1 ELSE 0 END AS Has_Detail_DiscountValue,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'RoomStatus') IS NOT NULL THEN 1 ELSE 0 END    AS Has_Detail_RoomStatus,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'RoomEndDate') IS NOT NULL THEN 1 ELSE 0 END   AS Has_Detail_RoomEndDate,
+       CASE WHEN COL_LENGTH(N'dbo.WN_Bookings', N'DiscountMode') IS NOT NULL THEN 1 ELSE 0 END        AS Has_Booking_DiscountMode,
+       CASE WHEN COL_LENGTH(N'dbo.WN_Bookings', N'DiscountPercent') IS NOT NULL THEN 1 ELSE 0 END     AS Has_Booking_DiscountPercent,
+       CASE WHEN OBJECT_ID(N'dbo.WN_BookingRoomSchedule', N'U') IS NOT NULL THEN 1 ELSE 0 END         AS Has_WN_BookingRoomSchedule,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.index_columns ic JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                         WHERE ic.object_id = OBJECT_ID(N'dbo.WN_BookingDetails') AND ic.key_ordinal = 1 AND c.name = N'BookingGuid') THEN 1 ELSE 0 END AS Has_BookingGuid_Index;
+
+IF COL_LENGTH(N'dbo.WN_BookingDetails', N'SpaceId') IS NULL
+    ALTER TABLE dbo.WN_BookingDetails ADD SpaceId INT NULL;
+
+IF COL_LENGTH(N'dbo.WN_BookingDetails', N'Seats') IS NULL
+    ALTER TABLE dbo.WN_BookingDetails ADD Seats INT NULL;
+
+IF COL_LENGTH(N'dbo.WN_BookingDetails', N'MonthlyRent') IS NULL
+    ALTER TABLE dbo.WN_BookingDetails ADD MonthlyRent DECIMAL(18, 2) NULL;
+
+IF COL_LENGTH(N'dbo.WN_BookingDetails', N'DiscountType') IS NULL
+    ALTER TABLE dbo.WN_BookingDetails ADD DiscountType NVARCHAR(20) NULL;
+
+IF COL_LENGTH(N'dbo.WN_BookingDetails', N'DiscountValue') IS NULL
+    ALTER TABLE dbo.WN_BookingDetails ADD DiscountValue DECIMAL(18, 4) NULL;
+
+IF COL_LENGTH(N'dbo.WN_BookingDetails', N'RoomStatus') IS NULL
+    ALTER TABLE dbo.WN_BookingDetails ADD RoomStatus NVARCHAR(10) NULL CONSTRAINT CK_WN_BookingDetails_RoomStatus CHECK (RoomStatus IN (N'Active', N'Ended'));
+
+IF COL_LENGTH(N'dbo.WN_BookingDetails', N'RoomEndDate') IS NULL
+    ALTER TABLE dbo.WN_BookingDetails ADD RoomEndDate DATE NULL;
+
+IF COL_LENGTH(N'dbo.WN_Bookings', N'DiscountMode') IS NULL
+    ALTER TABLE dbo.WN_Bookings ADD DiscountMode NVARCHAR(10) NULL CONSTRAINT CK_WN_Bookings_DiscountMode CHECK (DiscountMode IN (N'PerRoom', N'Total'));
+
+IF COL_LENGTH(N'dbo.WN_Bookings', N'DiscountPercent') IS NULL
+    ALTER TABLE dbo.WN_Bookings ADD DiscountPercent DECIMAL(9, 4) NULL;
+
+IF OBJECT_ID(N'dbo.WN_BookingRoomSchedule', N'U') IS NULL
+    CREATE TABLE dbo.WN_BookingRoomSchedule (
+        Id                INT IDENTITY(1, 1) NOT NULL CONSTRAINT PK_WN_BookingRoomSchedule PRIMARY KEY,
+        BookingId         INT            NOT NULL CONSTRAINT FK_WN_BookingRoomSchedule_Booking REFERENCES dbo.WN_Bookings (Id),
+        BookingDetailId   INT            NOT NULL CONSTRAINT FK_WN_BookingRoomSchedule_Detail REFERENCES dbo.WN_BookingDetails (Id),
+        RowNo             INT            NOT NULL,
+        PeriodStart       DATE           NOT NULL,
+        PeriodEnd         DATE           NOT NULL,
+        MonthFraction     DECIMAL(9, 6)  NOT NULL,
+        MonthlyRent       DECIMAL(18, 2) NOT NULL,
+        ServiceCharge     DECIMAL(18, 2) NOT NULL,
+        RoomRent          DECIMAL(18, 2) NOT NULL,
+        DiscountType      NVARCHAR(20)   NOT NULL,
+        DiscountValue     DECIMAL(18, 4) NOT NULL,
+        DiscountAmount    DECIMAL(18, 2) NOT NULL,
+        OfferDiscount     DECIMAL(18, 2) NULL,
+        RentAfterDiscount DECIMAL(18, 2) NOT NULL,
+        Tax               DECIMAL(18, 2) NOT NULL,
+        SecurityDeposit   DECIMAL(18, 2) NULL,
+        Total             DECIMAL(18, 2) NOT NULL,
+        InvoiceId         INT            NULL CONSTRAINT FK_WN_BookingRoomSchedule_Invoice REFERENCES dbo.WN_Invoices (Id),
+        CONSTRAINT UQ_WN_BookingRoomSchedule_Row UNIQUE (BookingDetailId, RowNo),
+        CONSTRAINT CK_WN_BookingRoomSchedule_DiscountType CHECK (DiscountType IN (N'Percentage', N'Amount'))
+    );
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_BookingRoomSchedule') AND name = N'IX_WN_BookingRoomSchedule_Booking')
+    CREATE INDEX IX_WN_BookingRoomSchedule_Booking ON dbo.WN_BookingRoomSchedule (BookingId);
+
+IF NOT EXISTS (SELECT 1 FROM sys.index_columns ic JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+               WHERE ic.object_id = OBJECT_ID(N'dbo.WN_BookingDetails') AND ic.key_ordinal = 1 AND c.name = N'BookingGuid')
+    CREATE INDEX IX_WN_BookingDetails_BookingGuid ON dbo.WN_BookingDetails (BookingGuid);
+
+-- After: all 1
+SELECT CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'SpaceId') IS NOT NULL THEN 1 ELSE 0 END       AS Has_Detail_SpaceId,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'Seats') IS NOT NULL THEN 1 ELSE 0 END         AS Has_Detail_Seats,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'MonthlyRent') IS NOT NULL THEN 1 ELSE 0 END   AS Has_Detail_MonthlyRent,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'DiscountType') IS NOT NULL THEN 1 ELSE 0 END  AS Has_Detail_DiscountType,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'DiscountValue') IS NOT NULL THEN 1 ELSE 0 END AS Has_Detail_DiscountValue,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'RoomStatus') IS NOT NULL THEN 1 ELSE 0 END    AS Has_Detail_RoomStatus,
+       CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'RoomEndDate') IS NOT NULL THEN 1 ELSE 0 END   AS Has_Detail_RoomEndDate,
+       CASE WHEN COL_LENGTH(N'dbo.WN_Bookings', N'DiscountMode') IS NOT NULL THEN 1 ELSE 0 END        AS Has_Booking_DiscountMode,
+       CASE WHEN COL_LENGTH(N'dbo.WN_Bookings', N'DiscountPercent') IS NOT NULL THEN 1 ELSE 0 END     AS Has_Booking_DiscountPercent,
+       CASE WHEN OBJECT_ID(N'dbo.WN_BookingRoomSchedule', N'U') IS NOT NULL THEN 1 ELSE 0 END         AS Has_WN_BookingRoomSchedule,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.index_columns ic JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                         WHERE ic.object_id = OBJECT_ID(N'dbo.WN_BookingDetails') AND ic.key_ordinal = 1 AND c.name = N'BookingGuid') THEN 1 ELSE 0 END AS Has_BookingGuid_Index;

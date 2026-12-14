@@ -265,7 +265,7 @@ namespace WorkNest.Application.Services
             row.QuotationNumber = q.QuotationNumber;
             row.CustomerName = q.CustomerName;
             row.Company = q.CustomerCompany;
-            row.SpaceName = q.SpaceName;
+            row.SpaceName = MultiRoomQuotation.RoomsLabel(q);
             row.LocationName = q.LocationName;
             row.ExecutiveName = info.ExecutiveName;
             row.BasePrice = q.MonthlyBasePrice is > 0 ? q.MonthlyBasePrice.Value : subtotal;
@@ -302,7 +302,7 @@ namespace WorkNest.Application.Services
             {
                 if (request.DiscountValue.HasValue || !string.IsNullOrWhiteSpace(request.DiscountType))
                     throw new QuotationApprovalRuleException("This quotation has a rent schedule: change the discount in the schedule rows.");
-                var (scheduleChanged, summary) = await _quotations.ApplyScheduleEditAsync(quotationId, request.Schedule, caller.UserId);
+                var (scheduleChanged, summary) = await _quotations.ApplyScheduleEditAsync(quotationId, request.Schedule, caller.UserId, request.RoomSpaceId);
                 if (scheduleChanged)
                     await _repo.AddHistoryAsync(new QuotationHistoryWrite
                     {
@@ -321,7 +321,7 @@ namespace WorkNest.Application.Services
                 var (curType, curValue) = QuotationApprovalRules.ManualDiscountOf(header);
                 string newType = string.IsNullOrWhiteSpace(request.DiscountType) ? curType : QuotationApprovalRules.NormalizeType(request.DiscountType);
                 decimal newValue = request.DiscountValue ?? curValue;
-                var (from, to, changed) = await _quotations.ApplyDiscountEditAsync(quotationId, newType, newValue, caller.UserId);
+                var (from, to, changed) = await _quotations.ApplyDiscountEditAsync(quotationId, newType, newValue, caller.UserId, request.RoomSpaceId);
                 if (changed)
                     await _repo.AddHistoryAsync(new QuotationHistoryWrite
                     {
@@ -440,11 +440,11 @@ namespace WorkNest.Application.Services
                 string exec = info?.ExecutiveName ?? await NameOfAsync(executiveUserId) ?? "A sales executive";
                 string title = reminder ? $"Reminder: quotation {number} is waiting for your approval" : $"Quotation {number} needs your approval";
                 string body = value > 0m
-                    ? $"{exec} asked for a {label} discount for {q.CustomerName} ({q.SpaceName}, {q.LocationName}). Reason: {info?.DiscountReason}"
-                    : $"{exec} asked you to approve the rent schedule of the quotation for {q.CustomerName} ({q.SpaceName}, {q.LocationName}).";
+                    ? $"{exec} asked for a {label} discount for {q.CustomerName} ({MultiRoomQuotation.RoomsLabel(q)}, {q.LocationName}). Reason: {info?.DiscountReason}"
+                    : $"{exec} asked you to approve the rent schedule of the quotation for {q.CustomerName} ({MultiRoomQuotation.RoomsLabel(q)}, {q.LocationName}).";
                 string html = $"<div style='font-family:Arial,sans-serif;max-width:600px'><h2>{E(title)}</h2>" +
                               $"<p>{E(exec)} wants to send quotation <strong>{E(number)}</strong> to {E(q.CustomerName)} " +
-                              $"({E(q.SpaceName)}, {E(q.LocationName)}) with a discount of <strong>{E(label)}</strong>.</p>" +
+                              $"({E(MultiRoomQuotation.RoomsLabel(q))}, {E(q.LocationName)}) with a discount of <strong>{E(label)}</strong>.</p>" +
                               $"<p><strong>Reason:</strong><br>{E(info?.DiscountReason).Replace("\n", "<br>")}</p>" +
                               $"<p><a href='{E(CmsLink())}'>Open Quotation approvals</a></p></div>";
                 await NotifyAsync(managerUserId, executiveUserId, title, body, $"[WorkNest] {title}", html);

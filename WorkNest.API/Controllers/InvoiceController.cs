@@ -754,6 +754,13 @@ namespace WorkNest.API.Controllers
                 invoice["lines"] = lines;
                 var invOffer = await OfferSnapshotStore.ReadOneAsync(conn, OfferEntity.Invoice, id);
                 invoice["OfferId"] = invOffer?.OfferId; invoice["OfferName"] = invOffer?.OfferName; invoice["OfferDiscountAmount"] = invOffer?.OfferDiscountAmount;
+                // Multi-room invoice (MRQ_41): its room lines and rooms label; no key at all for any other invoice.
+                var roomLines = await MultiRoomInvoiceRepository.GetInvoiceRoomLinesAsync(conn, id);
+                if (roomLines.Count > 0)
+                {
+                    invoice["rooms"] = roomLines;
+                    invoice["roomsLabel"] = await MultiRoomInvoiceRepository.RoomsLabelForInvoiceAsync(conn, id);
+                }
                 return Ok(new { isSuccessful = true, data = invoice });
             }
             catch (Exception ex)
@@ -1041,6 +1048,7 @@ namespace WorkNest.API.Controllers
                     lineCmd.Parameters.AddWithValue("@DiscountAmount", line.DiscountAmount);
                     lineCmd.Parameters.AddWithValue("@TaxRate", line.TaxRate);
                     lineCmd.Parameters.AddWithValue("@SortOrder", sortOrder++);
+                    if (line.BookingDetailId != null) lineCmd.Parameters.AddWithValue("@BookingDetailId", line.BookingDetailId.Value);   // multi-room room line only
 
                     await lineCmd.ExecuteNonQueryAsync();
                 }
@@ -1266,6 +1274,7 @@ namespace WorkNest.API.Controllers
 
             if (!found)
                 return (false, "Invoice not found.");
+            spaceName = await MultiRoomInvoiceRepository.RoomsLabelForInvoiceAsync(conn, id) ?? spaceName;   // multi-room: every room
 
             if (string.IsNullOrWhiteSpace(targetEmail))
                 return (false, CustomerEmailMissingMessage);
@@ -1883,6 +1892,19 @@ namespace WorkNest.API.Controllers
             }
         }
 
+        /// <summary>A multi-room booking without a first-invoice source is refused (<see cref="MultiRoomInvoiceMath.NoScheduleMessage"/>); null otherwise.</summary>
+        public static string? FirstInvoiceMultiRoomRefusal(bool hasScheduleSource, bool isMultiRoom) =>
+            !hasScheduleSource && isMultiRoom ? WorkNest.Application.Services.BookingSchedules.MultiRoomInvoiceMath.NoScheduleMessage : null;
+
+        /// <summary>True when the booking has a first invoice that is re-sent as posted (dbo.WN_GetInvoiceByBookingId).</summary>
+        private static async Task<bool> HasFirstInvoiceAsync(SqlConnection conn, int bookingId)
+        {
+            using var cmd = new SqlCommand("dbo.WN_GetInvoiceByBookingId", conn) { CommandType = CommandType.StoredProcedure };
+            cmd.Parameters.AddWithValue("@BookingId", bookingId);
+            using var r = await cmd.ExecuteReaderAsync();
+            return await r.ReadAsync();
+        }
+
         private async Task<IActionResult> SendInitialInvoiceCoreAsync(int bookingId, DateTime? issuedOn, bool preview,
             string? invoiceType = null, decimal? chosenWhTaxId = null)
         {
@@ -1982,7 +2004,16 @@ namespace WorkNest.API.Controllers
                 var calc = WorkNest.Application.Services.InvoiceCalculationEngine.CalculateInvoice(calcReq, _clock.Today);
 
                 // Rent schedule (CQ_01): a booking with a table is invoiced from the rows of its first-invoice period.
-                var scheduleSource = await TryScheduleFirstInvoiceAsync(bookingId, calc.IsMeetingRoom);
+                ScheduleInvoiceSource? scheduleSource;
+                try { scheduleSource = await TryScheduleFirstInvoiceAsync(bookingId, calc.IsMeetingRoom); }
+                catch (WorkNest.Application.Interfaces.BookingScheduleRuleException e) { return BadRequest(new { isSuccessful = false, message = e.Message }); }   // multi-room before MRQ_41 / MRQ_42
+                // A multi-room booking is never invoiced by the single-line code below: no rows (and no first invoice to re-send) is refused.
+                if (scheduleSource == null
+                    && FirstInvoiceMultiRoomRefusal(false, await MultiRoomInvoiceRepository.IsMultiRoomAsync(conn, null, bookingId)) is { } multiRoomRefusal
+                    && !await HasFirstInvoiceAsync(conn, bookingId))
+                    return BadRequest(new { isSuccessful = false, message = multiRoomRefusal });
+                var scheduleRooms = scheduleSource?.Rooms;
+                if (scheduleRooms != null) spaceName = scheduleRooms.RoomsLabel;   // notes and deposit text name every room
                 if (scheduleSource != null)
                 {
                     WorkNest.API.Services.RentScheduleInvoiceShape.ApplyToCalc(calc, scheduleSource);
@@ -2126,10 +2157,7 @@ namespace WorkNest.API.Controllers
                         using var exR = await exCmd.ExecuteReaderAsync();
                         hasExistingInvoice = await exR.ReadAsync();
                     }
-                    return Ok(new
-                    {
-                        isSuccessful = true,
-                        data = new
+                    var previewData = new
                         {
                             bookingId,
                             issuedOn = invoiceDate.ToString("yyyy-MM-dd"),
@@ -2164,8 +2192,17 @@ namespace WorkNest.API.Controllers
                             whtGrossUp,
                             whtAmount,
                             netPayableAfterWht = previewGrandTotal - whtAmount
-                        }
-                    });
+                        };
+                    if (scheduleRooms == null)
+                        return Ok(new { isSuccessful = true, data = previewData });   // single room: exactly the old JSON
+                    // Multi-room: the same fields plus the room lines (and the "Discount on total" line).
+                    var multiData = System.Text.Json.JsonSerializer.SerializeToNode(previewData)!.AsObject();
+                    multiData["rooms"] = System.Text.Json.JsonSerializer.SerializeToNode(scheduleRooms.AllLines.Select(l => new
+                    {
+                        bookingDetailId = l.BookingDetailId, description = l.Description, rent = l.UnitPrice * l.Quantity,
+                        discount = l.DiscountAmount, net = l.UnitPrice * l.Quantity - l.DiscountAmount
+                    }).ToList());
+                    return Ok(new { isSuccessful = true, data = multiData });
                 }
 
                 int existingId = 0;
@@ -2231,6 +2268,12 @@ namespace WorkNest.API.Controllers
                         OfferDiscountAmount = calc.OfferDiscount, ManualDiscountAmount = calc.ManualDiscount,   // on THIS invoice
                         FinalMonthlyRent = bookingOffer.FinalMonthlyRent, FinalSecurityDeposit = bookingOffer.FinalSecurityDeposit
                     };
+                }
+
+                if (scheduleRooms != null)
+                {
+                    dto.Lines = WorkNest.API.Services.RentScheduleInvoiceShape.FirstInvoiceLines(scheduleRooms, securityDeposit, secDepositDescription, secDepositQty, secDepositUnitPrice);
+                    return await CreateFirstInvoiceFromScheduleAsync(dto, bookingId, scheduleSource!);
                 }
 
                 if (calc.NetRent > 0)
@@ -2838,6 +2881,8 @@ namespace WorkNest.API.Controllers
         public decimal DiscountAmount { get; set; } = 0;
         public decimal TaxRate { get; set; } = 0.16m;
         public byte ChargeTypeId { get; set; } = 1;
+        /// <summary>The room (WN_BookingDetails.Id) of a multi-room invoice's rent line (MRQ_41 / MRQ_42); null on every other line, and then not sent.</summary>
+        public int? BookingDetailId { get; set; }
     }
 
     public class GenerateRecurringInvoiceRequest

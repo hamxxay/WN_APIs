@@ -4,6 +4,7 @@ using WorkNest.Application.DTOs.Booking;
 using WorkNest.Application.DTOs.Lists;
 using WorkNest.Application.Helpers;
 using WorkNest.Application.Interfaces;
+using WorkNest.Application.Services;
 using WorkNest.Application.Services.BookingEnds;
 using WorkNest.Common.Responses;
 
@@ -26,11 +27,13 @@ namespace WorkNest.API.Controllers
         private readonly IBookingService _bookings;
         private readonly IDbRepository _db;
         private readonly IPdfService _pdf;
-        public BookingController(IBookingService bookings, IDbRepository db, IPdfService pdf)
+        private readonly IBookingRoomsRepository? _rooms;   // several-room bookings: extend is refused (WN_Bookings_Extend is not known to check the other rooms); list rows show the rooms
+        public BookingController(IBookingService bookings, IDbRepository db, IPdfService pdf, IBookingRoomsRepository? rooms = null)
         {
             _bookings = bookings;
             _db = db;
             _pdf = pdf;
+            _rooms = rooms;
         }
 
         // Staff = admin / super admin / sales executive / receptionist; customers (role "general") are not staff.
@@ -142,7 +145,8 @@ namespace WorkNest.API.Controllers
             [FromQuery] int? locationId = null,
             [FromQuery] string? status = null,
             [FromQuery] DateTime? from = null,
-            [FromQuery] DateTime? to = null)
+            [FromQuery] DateTime? to = null,
+            [FromQuery] bool amounts = false)   // the bookings screen and its Excel export ask for the Amount column; the pickers (1000 rows) don't
         {
             var filter = new ListFilter { Status = status, From = from, To = to };
             if (filter.HasStatusOrDates)
@@ -151,12 +155,15 @@ namespace WorkNest.API.Controllers
                     var (rows, count) = await MultiLocationList.FetchAsync(User.ScopedLocations(locationId), page, limit,
                         (p, l, loc) => lists.GetBookingsAsync(p, l, search, loc, filter));
                     await ScheduledEndDates.PutAsync(BookingEnds, rows);
+                    await BookingRoomsDisplay.PutAsync(_rooms, rows);   // several-room bookings (stage 6)
+                    if (amounts) await _bookings.PutInitialPayableAsync(rows);
                     return Ok(new PaginatedResponse<object> { Data = rows, Total = count });
                 });
 
             var (items, total) = await MultiLocationList.FetchAsync(User.ScopedLocations(locationId), page, limit,
                 (p, l, loc) => _bookings.GetBookingsAsync(p, l, search, loc));
             await ScheduledEndDates.PutAsync(BookingEnds, items);
+            if (amounts) await _bookings.PutInitialPayableAsync(items);
             return Ok(new PaginatedResponse<object> { Data = items, Total = total });
         }
 
@@ -190,7 +197,11 @@ namespace WorkNest.API.Controllers
         public async Task<IActionResult> GetListRow(int id, [FromServices] IDbRepository db)
         {
             var row = await db.GetBookingSummaryRowDbAsync(id);
-            if (row != null) await ScheduledEndDates.PutAsync(BookingEnds, new object[] { row });
+            if (row != null)
+            {
+                await ScheduledEndDates.PutAsync(BookingEnds, new object[] { row });
+                await BookingRoomsDisplay.PutAsync(_rooms, new object[] { row });   // several-room bookings (stage 6)
+            }
             return row == null ? NotFound(ApiResponse.Fail($"Booking #{id} not found.")) : Ok(ApiResponse.Ok(row));
         }
 
@@ -311,6 +322,7 @@ namespace WorkNest.API.Controllers
             var remarks = string.IsNullOrWhiteSpace(request.Remarks) ? null : request.Remarks.Trim();
             if (remarks == null || remarks.Length < 3) return BadRequest(ApiResponse.Fail("Enter a reason for the extension."));
             if (remarks.Length > 500) remarks = remarks[..500];
+            if (_rooms != null && await _rooms.IsMultiRoomAsync(id)) return BadRequest(ApiResponse.Fail(MultiRoomBooking.ExtendMessage));
 
             var user = User.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value ?? User.Identity?.Name ?? "unknown";
             var (ok, error) = await _db.ExtendBookingDbAsync(id, newEnd.Date, user, remarks);

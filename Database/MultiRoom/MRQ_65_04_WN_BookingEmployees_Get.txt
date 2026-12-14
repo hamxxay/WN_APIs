@@ -1,0 +1,62 @@
+-- =====================================================================================================================
+-- MRQ_65_04: dbo.WN_BookingEmployees_Get (Procedure) - header SpaceName lists every room of a multi-room booking, ", " separated in detail Id order.
+-- Multi-room booking stage 6, Task 7 (the rest). Every changed line carries -- MRQ_6.
+-- Single-room bookings: rn.Names is NULL unless the booking has DiscountMode and 2+ detail rooms, so COALESCE falls to the old expression; same columns and result sets.
+-- Base: the current definition on SAC400 (sys.sql_modules, read 2026-12-14), blank lines removed (DBeaver); header made CREATE OR ALTER. Existing comments kept.
+-- Run order: MRQ_03 first (needs WN_BookingDetails.SpaceId and WN_Bookings.DiscountMode). MRQ_61 not needed.
+-- BEFORE YOU RUN: save the current text as the undo copy:
+--   SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_BookingEmployees_Get'))
+-- Test database (SAC400) first, then live. Run the whole file as ONE batch. Live may differ from test: this file replaces the whole
+-- procedure, so compare live's text with this base first.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE dbo.WN_BookingEmployees_Get
+        @BookingId INT,
+        @UserId    INT
+    AS
+    BEGIN
+        SET NOCOUNT ON;
+        DECLARE @B TABLE (
+            BookingId INT, BookingStatusId INT, StartOn DATETIME2 NULL, EndOn DATETIME2 NULL,
+            BookingDetailId INT NULL, DetailEnd DATETIME NULL, SpaceName NVARCHAR(MAX) NULL,
+            LocationName NVARCHAR(MAX) NULL, CustomerId INT NULL);
+        INSERT INTO @B (BookingId, BookingStatusId, StartOn, EndOn, BookingDetailId, DetailEnd, SpaceName, LocationName, CustomerId)
+        SELECT TOP 1
+               b.Id, b.BookingStatusId, b.StartOn, b.EndOn,
+               bd.Id, bd.EndDateTime,
+               COALESCE(rn.Names, NULLIF(s.Name, N''), bd.SpaceName), -- MRQ_6: all room names of a multi-room booking (2 or more detail rooms), else as before
+               l.Name,
+               cu.Id
+          FROM dbo.WN_Bookings b WITH (NOLOCK)
+          LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+          LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
+          OUTER APPLY (SELECT TOP 1 d.Id, d.EndDateTime, d.SpaceName
+                         FROM dbo.WN_BookingDetails d WITH (NOLOCK)
+                        WHERE d.BookingGuid = b.IdGUID AND d.IsDeleted = 0
+                        ORDER BY CASE WHEN d.FeeType LIKE N'%Rent%' THEN 0 ELSE 1 END, d.Id DESC) bd
+          OUTER APPLY (SELECT CASE WHEN COUNT(*) >= 2 THEN STRING_AGG(CAST(ISNULL(NULLIF(rs.Name, N''), d3.SpaceName) AS NVARCHAR(MAX)), N', ') WITHIN GROUP (ORDER BY d3.Id) END AS Names
+                         FROM dbo.WN_BookingDetails d3 WITH (NOLOCK)
+                         LEFT JOIN dbo.WN_Spaces rs WITH (NOLOCK) ON rs.Id = d3.SpaceId
+                        WHERE d3.BookingGuid = b.IdGUID AND d3.IsDeleted = 0 AND d3.SpaceId IS NOT NULL AND b.DiscountMode IS NOT NULL) rn -- MRQ_6: room names in detail Id order (multi-room = DiscountMode IS NOT NULL, as WN_BookingRoomLines)
+          OUTER APPLY (SELECT TOP 1 c.Id
+                         FROM dbo.WN_Customers c WITH (NOLOCK)
+                        WHERE (NULLIF(b.CustomerCode, N'') IS NOT NULL AND c.Code = b.CustomerCode)
+                           OR (NULLIF(b.CustomerCode, N'') IS NULL AND c.UserId = b.UserId)
+                        ORDER BY c.Id) cu
+         WHERE b.Id = @BookingId
+           AND ISNULL(b.IsDeleted, 0) = 0
+           AND @UserId > 0
+           AND (b.UserId = @UserId
+                OR (NULLIF(b.CustomerCode, N'') IS NOT NULL
+                    AND EXISTS (SELECT 1 FROM dbo.WN_Customers c2 WITH (NOLOCK)
+                                 WHERE c2.UserId = @UserId AND c2.Code = b.CustomerCode)));
+        SELECT BookingId, BookingStatusId, StartOn, EndOn, BookingDetailId, DetailEnd, SpaceName, LocationName, CustomerId
+          FROM @B;
+        -- Pending = waiting for the CNIC check at the branch; Verified = added to the booking by sales.
+        SELECT r.Id AS RequestId, r.PersonId, r.Status, r.AddedAt, r.BookingDetailId,
+               p.Name, p.Email, p.Phone, p.IdType, p.IdNumber
+          FROM dbo.WN_BookingEmployeeRequests r WITH (NOLOCK)
+          JOIN dbo.WN_Persons p WITH (NOLOCK) ON p.PersonId = r.PersonId
+         WHERE r.BookingId IN (SELECT BookingId FROM @B)
+           AND r.Status IN (N'Pending', N'Verified')
+         ORDER BY r.Id;
+    END

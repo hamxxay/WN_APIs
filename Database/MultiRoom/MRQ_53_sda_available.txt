@@ -1,0 +1,19 @@
+-- =====================================================================================================================
+-- MRQ_53 dbo.WN_SDA_Available(@BookingId): deposit available = WN_SDA_Received + the booking's 'Adjustment' AND 'Refund'
+--   movements (both negative). Only change from SDA_01: MovementType = 'Adjustment' -> MovementType IN ('Adjustment','Refund').
+--   A booking with no 'Refund' movement (every booking today) gives exactly today's figure.
+-- Needs SDA_01 and MRQ_52. Run order: MRQ_51, MRQ_52, MRQ_53 .. MRQ_57.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+-- WARNING: this file replaces the WHOLE function. Live may differ from SDA_01 / SAC400: first save
+--   SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_SDA_Available')) as the undo copy.
+-- Undo: run the saved copy (or the WN_SDA_Available part of SDA_01).
+-- =====================================================================================================================
+CREATE OR ALTER FUNCTION dbo.WN_SDA_Available (@BookingId INT)
+RETURNS DECIMAL(18,2)
+AS
+BEGIN
+    RETURN dbo.WN_SDA_Received(@BookingId)
+         + ISNULL((SELECT SUM(m.Amount) FROM dbo.WN_SecurityDepositMovements m WITH (NOLOCK)
+                    WHERE m.BookingId = @BookingId AND m.MovementType IN ('Adjustment', 'Refund')), 0);
+END

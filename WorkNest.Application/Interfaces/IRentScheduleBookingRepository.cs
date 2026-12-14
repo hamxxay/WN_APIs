@@ -47,6 +47,9 @@ namespace WorkNest.Application.Interfaces
             || (SpaceName ?? "").Contains("Conference", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>What a booking's invoices charge tax and discount with: the rate (0 when its province has no tax) and the booking's, else its quotation's, discount.</summary>
+    public sealed record BookingBillingTerms(decimal TaxPercent, decimal DiscountPercentage, decimal DiscountAmount);
+
     /// <summary>A row of dbo.WN_BookingScheduleChanges (a sales executive's change waiting for / decided by the sales manager).</summary>
     public sealed class BookingScheduleChange
     {
@@ -78,6 +81,8 @@ namespace WorkNest.Application.Interfaces
         Task<bool> IsSetUpAsync(CancellationToken ct = default);
 
         Task<BookingBillingInfo?> GetBillingInfoAsync(int bookingId, CancellationToken ct = default);
+        /// <summary>The tax rate and discount of <see cref="GetBillingInfoAsync"/> for several bookings, in one round trip per 100.</summary>
+        Task<IReadOnlyDictionary<int, BookingBillingTerms>> GetBillingTermsAsync(IReadOnlyCollection<int> bookingIds, CancellationToken ct = default);
 
         /// <summary>The invoices already made for the booking that carry a billing period (same filter as dbo.WN_GetBookingLastInvoicePeriodEnd).</summary>
         Task<IReadOnlyList<InvoicedPeriod>> GetInvoicedPeriodsAsync(int bookingId, CancellationToken ct = default);

@@ -106,7 +106,9 @@ namespace WorkNest.API.Services
                 {
                     if (request.ExactPeriod && request.PeriodStart != null && request.PeriodEnd != null)
                     {
-                        var (has, next) = await _schedule.GetNextInvoiceSourceAsync(bookingId, ct);
+                        bool has; ScheduleInvoiceSource? next;
+                        try { (has, next) = await _schedule.GetNextInvoiceSourceAsync(bookingId, ct); }
+                        catch (BookingScheduleRuleException e) { return new(RecurringInvoiceStatus.Refused, e.Message); }   // multi-room before MRQ_41 / MRQ_42
                         if (has && next != null && (next.Figures.PeriodStart.Date != request.PeriodStart.Value.Date || next.Figures.PeriodEnd.Date != request.PeriodEnd.Value.Date))
                             return new(RecurringInvoiceStatus.Refused,
                                 $"The rent schedule's next month to bill is {next.Figures.PeriodStart:d MMM yyyy} - {next.Figures.PeriodEnd:d MMM yyyy}, not {request.PeriodStart:d MMM yyyy} - {request.PeriodEnd:d MMM yyyy}.");

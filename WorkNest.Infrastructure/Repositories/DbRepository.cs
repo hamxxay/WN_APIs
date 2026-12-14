@@ -35,7 +35,7 @@ namespace WorkNest.Infrastructure.Repositories
 
         private static object? N(object? v) => v is DBNull ? null : v;
 
-        private static IDictionary<string, object?> ToDict(SqlDataReader r)
+        private static IDictionary<string, object?> ToDict(System.Data.Common.DbDataReader r)
         {
             var d = new Dictionary<string, object?>(r.FieldCount, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < r.FieldCount; i++)
@@ -495,6 +495,76 @@ namespace WorkNest.Infrastructure.Repositories
             return (resRows, total);
         }
 
+        /// <summary>The batch ConvertQuotationToBookingAsync runs after the procedure (booking totals, deposit, invoices).</summary>
+        public const string ConvertSyncSql = @"
+                    UPDATE dbo.WN_Bookings
+                    SET MonthlyRent = @MonthlyRent,
+                        SubtotalAmount = @SubtotalAmount,
+                        BillingPeriodMonths = @BPM,
+                        AdvanceRentMonths = @BPM,
+                        SecurityDepositMonths = @SecMonths,
+                        SecurityDepositRequired = @SecurityDeposit,
+                        DiscountType = @DiscountType,
+                        DiscountPercentage = @DiscountPct,
+                        DiscountValue = @DiscountVal,
+                        DiscountAmount = @DiscountVal,
+                        WHTRate = @WhtRate
+                    WHERE Id = @BookingId;
+
+                    -- WHT invoice flag travels with the quotation (rate already copied above as WHTRate).
+                    IF COL_LENGTH('dbo.WN_Bookings', 'SendWhtInvoice') IS NOT NULL AND COL_LENGTH('dbo.WN_Quotations', 'SendWhtInvoice') IS NOT NULL
+                        EXEC sp_executesql
+                            N'UPDATE b SET SendWhtInvoice = ISNULL(q.SendWhtInvoice, 0)
+                                FROM dbo.WN_Bookings b JOIN dbo.WN_Quotations q ON q.Id = @QID
+                               WHERE b.Id = @BID',
+                            N'@QID INT, @BID INT', @QID = @QuotationId, @BID = @BookingId;
+
+                    UPDATE dbo.WN_BookingDetails
+                    SET SecurityDeposit = @SecurityDeposit
+                    WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId);
+
+                    UPDATE dbo.WN_Invoices
+                    SET AdvanceRentMonths = @BPM,
+                        BillingPeriodMonths = @BPM,
+                        SecurityDepositMonths = @SecMonths,
+                        SecurityDepositAmount = @SecurityDeposit
+                    WHERE BookingId = @BookingId;";
+
+        private const string ConvertDetailDepositWhere = "WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId);";
+
+        /// <summary>
+        /// <see cref="ConvertSyncSql"/>; for a multi-room booking the deposit goes on the first detail row only (the other rooms' rows keep 0).
+        /// A single-room booking gets today's text unchanged.
+        /// </summary>
+        public static string ConvertSyncSqlFor(bool multiRoom) => multiRoom
+            ? ConvertSyncSql.Replace(ConvertDetailDepositWhere,
+                "WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId) AND Id = (SELECT MIN(d.Id) FROM dbo.WN_BookingDetails d WHERE d.BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId));")
+            : ConvertSyncSql;
+
+        /// <summary>
+        /// The first row of the convert procedure's first result set; but MRQ_05 can answer a later error row (BookingId NULL, ErrorMessage set,
+        /// the transaction rolled back) AFTER the success row WN_Bookings_Insert returned. Every later result set is read, and such an error row
+        /// replaces the success row, so a rolled-back conversion never reports its booking id.
+        /// A first row that already carries an ErrorMessage is answered at once, with no further result set read: after WN_Bookings_Insert
+        /// rolls back, the next result set only raises the "transaction count" error (266), which would hide the clean message.
+        /// </summary>
+        public static async Task<Dictionary<string, object?>> ReadConvertResultAsync(System.Data.Common.DbDataReader r)
+        {
+            var result = new Dictionary<string, object?>();
+            if (await r.ReadAsync())
+                result = new Dictionary<string, object?>(ToDict(r), StringComparer.OrdinalIgnoreCase);
+            if (result.TryGetValue("ErrorMessage", out var firstErr) && firstErr != null && firstErr is not DBNull && !string.IsNullOrWhiteSpace(firstErr.ToString()))
+                return result;
+            while (await r.NextResultAsync())
+            {
+                if (!await r.ReadAsync()) continue;
+                var later = new Dictionary<string, object?>(ToDict(r), StringComparer.OrdinalIgnoreCase);
+                if (later.TryGetValue("ErrorMessage", out var err) && err != null && !string.IsNullOrWhiteSpace(err.ToString()))
+                    return later;
+            }
+            return result;
+        }
+
         public async Task<IDictionary<string, object?>> ConvertQuotationToBookingAsync(
             int quotationId,
             int? createdById)
@@ -508,9 +578,7 @@ namespace WorkNest.Infrastructure.Repositories
             cmd.Parameters.AddWithValue("@CreatedById", (object?)createdById ?? DBNull.Value);
 
             await using var r = await cmd.ExecuteReaderAsync();
-            var result = new Dictionary<string, object?>();
-            if (await r.ReadAsync())
-                result = new Dictionary<string, object?>(ToDict(r), StringComparer.OrdinalIgnoreCase);
+            var result = await ReadConvertResultAsync(r);
             await r.CloseAsync();
 
             if (result.TryGetValue("BookingId", out var bIdObj) && bIdObj != null && Convert.ToInt32(bIdObj) > 0 && quotation != null)
@@ -566,39 +634,8 @@ namespace WorkNest.Infrastructure.Repositories
                 else if (offerExpired) resolvedSecDeposit = SecurityDepositRules.Amount(secMonths, resolvedMonthlyRent, depositDiscount);   // no offer: months x rent less the manual discount
                 if (resolvedSecDeposit <= 0m) secMonths = 0;
 
-                string syncSql = @"
-                    UPDATE dbo.WN_Bookings
-                    SET MonthlyRent = @MonthlyRent,
-                        SubtotalAmount = @SubtotalAmount,
-                        BillingPeriodMonths = @BPM,
-                        AdvanceRentMonths = @BPM,
-                        SecurityDepositMonths = @SecMonths,
-                        SecurityDepositRequired = @SecurityDeposit,
-                        DiscountType = @DiscountType,
-                        DiscountPercentage = @DiscountPct,
-                        DiscountValue = @DiscountVal,
-                        DiscountAmount = @DiscountVal,
-                        WHTRate = @WhtRate
-                    WHERE Id = @BookingId;
-
-                    -- WHT invoice flag travels with the quotation (rate already copied above as WHTRate).
-                    IF COL_LENGTH('dbo.WN_Bookings', 'SendWhtInvoice') IS NOT NULL AND COL_LENGTH('dbo.WN_Quotations', 'SendWhtInvoice') IS NOT NULL
-                        EXEC sp_executesql
-                            N'UPDATE b SET SendWhtInvoice = ISNULL(q.SendWhtInvoice, 0)
-                                FROM dbo.WN_Bookings b JOIN dbo.WN_Quotations q ON q.Id = @QID
-                               WHERE b.Id = @BID',
-                            N'@QID INT, @BID INT', @QID = @QuotationId, @BID = @BookingId;
-
-                    UPDATE dbo.WN_BookingDetails
-                    SET SecurityDeposit = @SecurityDeposit
-                    WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId);
-
-                    UPDATE dbo.WN_Invoices
-                    SET AdvanceRentMonths = @BPM,
-                        BillingPeriodMonths = @BPM,
-                        SecurityDepositMonths = @SecMonths,
-                        SecurityDepositAmount = @SecurityDeposit
-                    WHERE BookingId = @BookingId;";
+                bool multiRoom = await BookingRoomsRepository.IsMultiRoomQuotationAsync(c, quotationId);
+                string syncSql = ConvertSyncSqlFor(multiRoom);
 
                 syncSql = syncSql.Replace("WHTRate = @WhtRate", (await WhtIdColumnAsync(c, "dbo.WN_Bookings", "WHTRate")) + " = @WhtRate");
                 await using var syncCmd = new SqlCommand(syncSql, c);
@@ -621,7 +658,11 @@ namespace WorkNest.Infrastructure.Repositories
                 {
                     // The booking keeps no offer; the deposit records the procedure made from the quotation's (offer-reduced) deposit follow the full one.
                     await OfferSnapshotStore.ClearAsync(c, OfferEntity.Booking, bookingId);
-                    if (tableOffer) await RentScheduleBookingRepository.RemoveOfferFromBookingRowsAsync(c, bookingId, resolvedSecDeposit);
+                    if (tableOffer)
+                    {
+                        await RentScheduleBookingRepository.RemoveOfferFromBookingRowsAsync(c, bookingId, resolvedSecDeposit);
+                        if (multiRoom) await BookingRoomsRepository.RemoveOfferFromRoomRowsAsync(c, bookingId, resolvedSecDeposit);   // each room's rows too
+                    }
                     await using var depCmd = new SqlCommand(@"
                         UPDATE dbo.WN_SecurityDeposits SET Amount = @SD WHERE BookingId = @BID AND RefId IS NULL AND @SD > 0;
                         UPDATE dbo.WN_BookingLines SET UnitPrice = CASE WHEN @SDM > 0 THEN @SD / @SDM ELSE @SD END, Quantity = CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END
@@ -3366,17 +3407,21 @@ WHERE q.Id = @Id";
         private const string DashboardClosedBookingStatuses =
             "SELECT bs_.Id FROM dbo.WN_BookingStatuses bs_ WITH (NOLOCK) WHERE bs_.Code IN (N'Rejected', N'NoShow', N'Cancelled')";
 
-        /// <summary>
-        /// Admin dashboard overview (read-only): [0] headline numbers, [1] last 6 months,
-        /// [2] overdue invoices, [3] leases ending soon, [4] bookings waiting for confirmation,
-        /// [5] receivables aging, [6] occupancy by space type, [7] top customers, [8] lease expiries next 6 months.
-        /// Live bookings = WN_BookingStatuses Pending / Confirmed; leases ending soon (card and list) = Confirmed, as the
-        /// chart drill-down (WN_Dash_OverviewBookings, BK_12). The previous period never reaches into the current one.
-        /// A custom range (<paramref name="customFrom"/> .. <paramref name="customTo"/>, both days included) replaces the
-        /// period: invoiced / paid / top customers count invoices issued in it, the comparison is the same number of days
-        /// just before it (occupancy and active bookings: that many days ago), the trend shows every month it touches
-        /// (inside the range) and lease expiries look 3 months ahead, as for a month. Without it nothing changes.
-        /// </summary>
+        /// <summary>dbo.WN_BookingRoomLines (MRQ_61) is on the server: a yes is kept, a no is re-checked every minute (process-wide).</summary>
+        private static volatile bool _roomLines;
+        private static long _roomLinesCheckedTicks;
+
+        private static async Task<bool> HasRoomLinesAsync(SqlConnection c)
+        {
+            if (_roomLines) return true;
+            long last = Interlocked.Read(ref _roomLinesCheckedTicks);
+            if (last != 0 && DateTime.UtcNow.Ticks - last < TimeSpan.TicksPerMinute) return false;
+            await using var cmd = new SqlCommand("SELECT CASE WHEN OBJECT_ID(N'dbo.WN_BookingRoomLines', N'IF') IS NOT NULL THEN 1 ELSE 0 END", c);
+            bool ok = Convert.ToInt32(await cmd.ExecuteScalarAsync()) == 1;
+            if (ok) _roomLines = true; else Interlocked.Exchange(ref _roomLinesCheckedTicks, DateTime.UtcNow.Ticks);
+            return ok;
+        }
+
         /// <summary>WN_Invoices has its own LocationId (custom invoices); read once, it does not go away.</summary>
         private static bool? _invoicesHaveLocation;
 
@@ -3389,6 +3434,17 @@ WHERE q.Id = @Id";
             return has;
         }
 
+        /// <summary>
+        /// Admin dashboard overview (read-only): [0] headline numbers, [1] last 6 months,
+        /// [2] overdue invoices, [3] leases ending soon, [4] bookings waiting for confirmation,
+        /// [5] receivables aging, [6] occupancy by space type, [7] top customers, [8] lease expiries next 6 months.
+        /// Live bookings = WN_BookingStatuses Pending / Confirmed; leases ending soon (card and list) = Confirmed, as the
+        /// chart drill-down (WN_Dash_OverviewBookings, BK_12). The previous period never reaches into the current one.
+        /// A custom range (<paramref name="customFrom"/> .. <paramref name="customTo"/>, both days included) replaces the
+        /// period: invoiced / paid / top customers count invoices issued in it, the comparison is the same number of days
+        /// just before it (occupancy and active bookings: that many days ago), the trend shows every month it touches
+        /// (inside the range) and lease expiries look 3 months ahead, as for a month. Without it nothing changes.
+        /// </summary>
         public async Task<List<List<IDictionary<string, object?>>>> GetDashboardOverviewDbAsync(IReadOnlyCollection<int>? locationIds, int endingSoonDays,
             IEnumerable<int> openInvoiceStatusIds, IEnumerable<int> paidStatusIds, IEnumerable<int> voidStatusIds, string period = "month", DateTime? businessNow = null,
             DateTime? customFrom = null, DateTime? customTo = null)
@@ -3412,6 +3468,9 @@ WHERE q.Id = @Id";
             // Location filter: null = all locations; otherwise only spaces in those locations (ints, never user text).
             var spaceLocFilter = locationIds is null ? "1 = 1" : $"s.LocationId IN ({List(locationIds)})";
             await using var c = await Open();
+            // Every room of a multi-room booking counts for occupancy once MRQ_61 is on the server (DashboardRoomsSql); else today's text.
+            var roomLines = await HasRoomLinesAsync(c);
+            var bookingRows = DashboardRoomsSql.OverviewBookings(roomLines);
             // An invoice belongs to its own location (custom invoices), else its booking's room location; the customer's
             // profile location never counts. Same rule as the Invoices list (LST_02), so the cards and the list agree.
             var invLocFilter = locationIds is null ? "1 = 1"
@@ -3450,13 +3509,7 @@ WHERE q.Id = @Id";
                   FROM dbo.WN_Spaces s WITH (NOLOCK)
                  WHERE s.Status = 1 AND {spaceLocFilter};
 
-                DECLARE @Live TABLE (Id INT PRIMARY KEY, SpaceId INT, StartOn DATETIME2(0), EndOn DATETIME2(0), StatusId INT, StatusCode NVARCHAR(50) NULL, UserId INT NULL, CustomerCode NVARCHAR(50) NULL, TotalAmount DECIMAL(18,2) NULL);
-                INSERT INTO @Live
-                SELECT b.Id, b.SpaceId, b.StartOn, b.EndOn, b.BookingStatusId, bs.Code, b.UserId, b.CustomerCode, b.TotalAmount
-                  FROM dbo.WN_Bookings b WITH (NOLOCK)
-                  JOIN @Spaces sp ON sp.Id = b.SpaceId
-                  JOIN dbo.WN_BookingStatuses bs WITH (NOLOCK) ON bs.Id = b.BookingStatusId
-                 WHERE ISNULL(b.IsDeleted, 0) = 0 AND bs.Code IN (N'Pending', N'Confirmed');
+{DashboardRoomsSql.OverviewLive(roomLines)}
 
                 DECLARE @Inv TABLE (Id INT PRIMARY KEY, InvoiceNumber NVARCHAR(50), BookingId INT NULL, UserId INT NULL, IssuedOn DATETIME NULL, DueOn DATE NULL, GrandTotal DECIMAL(18,4), PaidTotal DECIMAL(18,4), StatusId INT, WhtAmount DECIMAL(18,4), Owed BIT, PeriodStart DATETIME NULL,
                                      Deposit DECIMAL(18,4) NOT NULL DEFAULT 0);   -- the refundable security deposit on the invoice (not revenue; capped at the total)
@@ -3477,28 +3530,7 @@ WHERE q.Id = @Id";
                     AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus = N'Approved')
                    AND {invLocFilter};
 
-                -- [0] headline numbers (Invoiced / Paid / Owed of the period: invoices whose rent period starts in it, not by issue date)
-                SELECT
-                    (SELECT COUNT(*) FROM @Spaces) AS TotalSpaces,
-                    (SELECT COUNT(DISTINCT SpaceId) FROM @Live WHERE StartOn <= @Now AND EndOn >= @Now) AS OccupiedSpaces,
-                    (SELECT COUNT(DISTINCT SpaceId) FROM @Live WHERE StartOn <= @MonthAgo AND EndOn >= @MonthAgo) AS OccupiedSpacesLastMonth,
-                    (SELECT COUNT(*) FROM @Live WHERE StartOn <= @Now AND EndOn >= @Now) AS ActiveBookings,
-                    (SELECT COUNT(*) FROM @Live WHERE StartOn <= @MonthAgo AND EndOn >= @MonthAgo) AS ActiveBookingsLastMonth,
-                    (SELECT COUNT(*) FROM @Live WHERE StatusCode = N'Pending' AND EndOn >= @Now) AS PendingConfirmations,
-                    (SELECT ISNULL(SUM(GrandTotal - WhtAmount - PaidTotal), 0) FROM @Inv WHERE Owed = 1) AS Outstanding, -- WHT is withheld by the customer, not owed
-                    (SELECT COUNT(*) FROM @Inv WHERE Owed = 1) AS OutstandingCount,
-                    (SELECT ISNULL(SUM(GrandTotal - WhtAmount - PaidTotal), 0) FROM @Inv WHERE Owed = 1 AND DueOn < @Today) AS OverdueAmount,
-                    (SELECT COUNT(*) FROM @Inv WHERE Owed = 1 AND DueOn < @Today) AS OverdueCount,
-                    -- Invoiced / Paid / still owed of the period: rent and charges only. Security deposits are refundable, not revenue, and
-                    -- have their own cards (Security deposits, Security collected), as on the CEO and Sales dashboards.
-                    (SELECT ISNULL(SUM(GrandTotal - Deposit), 0) FROM @Inv WHERE PeriodStart >= @PStart AND PeriodStart < @PBillEnd) AS InvoicedThisMonth,
-                    (SELECT ISNULL(SUM(GrandTotal - Deposit), 0) FROM @Inv WHERE PeriodStart >= @PrevMonthStart AND PeriodStart < @PStart) AS InvoicedLastMonth,
-                    (SELECT ISNULL(SUM(GrandTotal - Deposit), 0) FROM @Inv WHERE PeriodStart >= @PStart AND PeriodStart < @PBillEnd AND StatusId IN ({paid})) AS PaidThisPeriod,
-                    -- of the period's invoices, what is still owed (same rule as Outstanding: Owed, net of WHT and part payments), its rent share
-                    (SELECT ISNULL(SUM(CASE WHEN GrandTotal > 0 THEN (GrandTotal - WhtAmount - PaidTotal) * (GrandTotal - Deposit) / GrandTotal ELSE 0 END), 0)
-                       FROM @Inv WHERE Owed = 1 AND PeriodStart >= @PStart AND PeriodStart < @PBillEnd) AS OutstandingThisPeriod,
-                    (SELECT COUNT(*) FROM @Inv WHERE Owed = 1 AND PeriodStart >= @PStart AND PeriodStart < @PBillEnd) AS OutstandingThisPeriodCount,
-                    (SELECT COUNT(*) FROM @Live WHERE StatusCode = N'Confirmed' AND EndOn >= @Now AND EndOn <= @SoonEnd) AS LeasesEndingSoon;
+{DashboardRoomsSql.OverviewCounts(roomLines, paid)}
 
                 -- [1] last 12 months (occupancy measured at month end, or now for the current month); a custom range:
                 -- the months it touches, money and new bookings inside it
@@ -3544,7 +3576,7 @@ WHERE q.Id = @Id";
                 SELECT TOP 6 l.Id AS BookingId, CONCAT('#', l.Id) AS Reference, l.EndOn AS [Date], l.TotalAmount AS Amount,
                        sp.Name AS Space,
                        COALESCE(NULLIF(cust.Name, ''), NULLIF(u.Name, ''), NULLIF(u.UserName, ''), NULLIF(u.Email, ''), 'Customer') AS Customer
-                  FROM @Live l
+                  FROM {bookingRows} l
                   JOIN @Spaces sp ON sp.Id = l.SpaceId
                   LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = l.UserId
                  OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email) AS Name
@@ -3559,7 +3591,7 @@ WHERE q.Id = @Id";
                 SELECT TOP 6 l.Id AS BookingId, CONCAT('#', l.Id) AS Reference, l.StartOn AS [Date], l.TotalAmount AS Amount,
                        sp.Name AS Space,
                        COALESCE(NULLIF(cust.Name, ''), NULLIF(u.Name, ''), NULLIF(u.UserName, ''), NULLIF(u.Email, ''), 'Customer') AS Customer
-                  FROM @Live l
+                  FROM {bookingRows} l
                   JOIN @Spaces sp ON sp.Id = l.SpaceId
                   LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = l.UserId
                  OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email) AS Name
@@ -3620,8 +3652,8 @@ WHERE q.Id = @Id";
                     SELECT n, DATEADD(MONTH, n, @MonthStart) AS MStart FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11)) v(n) WHERE n < @Ahead
                 )
                 SELECT CONVERT(VARCHAR(7), f.MStart, 126) AS Month,
-                       (SELECT COUNT(*) FROM @Live l WHERE l.EndOn >= f.MStart AND l.EndOn < DATEADD(MONTH, 1, f.MStart) AND l.EndOn >= @Now) AS Leases,
-                       (SELECT ISNULL(SUM(l.TotalAmount), 0) FROM @Live l WHERE l.EndOn >= f.MStart AND l.EndOn < DATEADD(MONTH, 1, f.MStart) AND l.EndOn >= @Now) AS Value
+                       (SELECT COUNT(*) FROM {bookingRows} l WHERE l.EndOn >= f.MStart AND l.EndOn < DATEADD(MONTH, 1, f.MStart) AND l.EndOn >= @Now) AS Leases,
+                       (SELECT ISNULL(SUM(l.TotalAmount), 0) FROM {bookingRows} l WHERE l.EndOn >= f.MStart AND l.EndOn < DATEADD(MONTH, 1, f.MStart) AND l.EndOn >= @Now) AS Value
                   FROM f
                  ORDER BY f.MStart;";
             await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 60 };
@@ -3650,6 +3682,7 @@ WHERE q.Id = @Id";
             var ids = locationIds?.Distinct().ToList();
             var spaceLocFilter = ids is null ? "1 = 1" : $"s.LocationId IN ({(ids.Count == 0 ? "-1" : string.Join(",", ids))})";
             await using var c = await Open();
+            var roomLines = await HasRoomLinesAsync(c);   // every room of a multi-room booking (DashboardRoomsSql), as the overview
             var sql = $@"
                 DECLARE @Now DATETIME2(0) = @BizNow;   -- business (Pakistan) wall-clock time from the app clock, as the overview
 
@@ -3659,18 +3692,7 @@ WHERE q.Id = @Id";
                  WHERE s.Status = 1 AND {spaceLocFilter};
 
                 -- [1] the card's ""X"": active spaces with a live booking right now, one row each
-                ;WITH live AS (
-                    SELECT b.Id, b.SpaceId, b.StartOn, b.EndOn, b.BookingStatusId, b.UserId, b.CustomerCode, b.Capacity,
-                           ROW_NUMBER() OVER (PARTITION BY b.SpaceId
-                                              ORDER BY CASE WHEN lbs.Code = N'Confirmed' THEN 0 ELSE 1 END, b.StartOn, b.Id) AS rn,
-                           COUNT(*) OVER (PARTITION BY b.SpaceId) AS BookingCount
-                      FROM dbo.WN_Bookings b WITH (NOLOCK)
-                      JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                      LEFT JOIN dbo.WN_BookingStatuses lbs WITH (NOLOCK) ON lbs.Id = b.BookingStatusId
-                     WHERE s.Status = 1 AND {spaceLocFilter}
-                       AND ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN ({DashboardLiveBookingStatuses})
-                       AND b.StartOn <= @Now AND b.EndOn >= @Now
-                )
+{DashboardRoomsSql.OccupiedSpacesLive(roomLines, spaceLocFilter, DashboardLiveBookingStatuses)}
                 SELECT s.Id AS SpaceId, s.Code AS SpaceCode, COALESCE(NULLIF(s.Name, ''), s.Code) AS Room,
                        s.LocationId, loc.Name AS Location, COALESCE(NULLIF(st.Description, ''), 'Other') AS SpaceType,
                        s.Capacity AS Seats, NULLIF(l.Capacity, 0) AS BookedSeats,
@@ -5067,7 +5089,7 @@ END";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetCustomerActiveSpacesDbAsync(int customerId)
         {
             await using var c = await Open();
-            const string sql = @"
+            const string sqlTemplate = @"
                 SELECT 
                     bd.Id AS BookingDetailId,
                     bd.BookingGuid,
@@ -5081,10 +5103,10 @@ END";
                 FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
                 JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
                 CROSS JOIN (SELECT Code, Email FROM dbo.WN_Customers WITH (NOLOCK) WHERE Id = @CustomerId) cust
-                -- The booking's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity.
+                -- The detail's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity. A room of a multi-room booking uses its own detail's space.
                 OUTER APPLY (SELECT TOP 1 sp.Capacity, sp.Price FROM dbo.WN_Spaces sp WITH (NOLOCK)
-                              WHERE sp.Id = b.SpaceId OR (b.SpaceId IS NULL AND sp.Code = bd.SpaceCode)
-                              ORDER BY CASE WHEN sp.Id = b.SpaceId THEN 0 ELSE 1 END, sp.Id) s
+                              WHERE sp.Id = {room} OR ({room} IS NULL AND sp.Code = bd.SpaceCode)
+                              ORDER BY CASE WHEN sp.Id = {room} THEN 0 ELSE 1 END, sp.Id) s
                 WHERE (bd.CustomerCode = cust.Code OR (cust.Email IS NOT NULL AND bd.CustomerEmail = cust.Email))
                   AND bd.IsDeleted = 0
                   -- current bookings only (same rule as the door-access overview / suspensions):
@@ -5092,6 +5114,8 @@ END";
                   AND b.BookingStatusId NOT IN (3, 4, 6, 86) -- rejected / old cancelled / no show / cancelled
                   AND bd.EndDateTime >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE) -- not ended
                 ORDER BY bd.Id DESC;";
+            var room = await BookingRoomsRepository.HasRoomColumnsAsync(c) ? "COALESCE(bd.SpaceId, b.SpaceId)" : "b.SpaceId";
+            var sql = sqlTemplate.Replace("{room}", room);
             await using var cmd = new SqlCommand(sql, c);
             cmd.Parameters.AddWithValue("@CustomerId", customerId);
             await using var r = await cmd.ExecuteReaderAsync();
@@ -5101,7 +5125,7 @@ END";
         public async Task<IDictionary<string, object?>?> GetBookingDetailSummaryDbAsync(int bookingDetailId)
         {
             await using var c = await Open();
-            const string sql = @"
+            const string sqlTemplate = @"
                 SELECT 
                     bd.Id AS BookingDetailId,
                     bd.BookingGuid,
@@ -5115,11 +5139,13 @@ END";
                     (SELECT COUNT(1) FROM dbo.WN_BookingAttendants ba WHERE ba.BookingDetailId = bd.Id AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))) AS CurrentActiveAttendants
                 FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
                 LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
-                -- The booking's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity.
+                -- The detail's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity. A room of a multi-room booking uses its own detail's space.
                 OUTER APPLY (SELECT TOP 1 sp.Capacity, sp.Price FROM dbo.WN_Spaces sp WITH (NOLOCK)
-                              WHERE sp.Id = b.SpaceId OR (b.SpaceId IS NULL AND sp.Code = bd.SpaceCode)
-                              ORDER BY CASE WHEN sp.Id = b.SpaceId THEN 0 ELSE 1 END, sp.Id) s
+                              WHERE sp.Id = {room} OR ({room} IS NULL AND sp.Code = bd.SpaceCode)
+                              ORDER BY CASE WHEN sp.Id = {room} THEN 0 ELSE 1 END, sp.Id) s
                 WHERE bd.Id = @BookingDetailId;";
+            var room = await BookingRoomsRepository.HasRoomColumnsAsync(c) ? "COALESCE(bd.SpaceId, b.SpaceId)" : "b.SpaceId";
+            var sql = sqlTemplate.Replace("{room}", room);
             await using var cmd = new SqlCommand(sql, c);
             cmd.Parameters.AddWithValue("@BookingDetailId", bookingDetailId);
             await using var r = await cmd.ExecuteReaderAsync();
@@ -6661,6 +6687,7 @@ END";
                     bd.EndDateTime,
                     bd.SpaceCode,
                     bd.SpaceName,
+                    bd.BookingGuid,
                     ISNULL(acc.IsEnabled, 1) AS IsEnabled,
                     hpm.MachineID AS EmployeeNo,
                     CASE WHEN EXISTS (
@@ -6697,6 +6724,7 @@ END";
                     EndDateTime = row["EndDateTime"] is DateTime e ? e : null,
                     SpaceCode = Convert.ToString(row["SpaceCode"]),
                     SpaceName = Convert.ToString(row["SpaceName"]),
+                    BookingGuid = row["BookingGuid"] is Guid g ? g : null,
                     IsEnabled = row["IsEnabled"] == null || Convert.ToBoolean(row["IsEnabled"]),
                     EmployeeNo = Convert.ToString(row["EmployeeNo"]),
                     IsSuspended = row["IsSuspended"] != null && Convert.ToInt32(row["IsSuspended"]) == 1
@@ -6923,6 +6951,9 @@ END";
             try
             {
                 await using var c = await Open();
+                // Also here, not only in the procedure: before MRQ_80 it does not see a space held as an extra room of a several-room booking.
+                if (await SpaceHoldCheck.ForExtensionAsync(c, bookingId, newEndDate) is string taken)
+                    return (false, $"{taken} is already booked for another customer in the added period.");
                 await using var cmd = SP("dbo.WN_Bookings_Extend", c);
                 cmd.Parameters.AddWithValue("@BookingId", bookingId);
                 cmd.Parameters.Add("@NewEndDate", SqlDbType.Date).Value = newEndDate.Date;

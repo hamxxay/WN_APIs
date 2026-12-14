@@ -1,0 +1,100 @@
+-- =====================================================================================================================
+-- MRQ_80 dbo.WN_Bookings_Extend: extending a booking checks every room of every other booking.
+--   BK_13 looked at WN_Bookings.SpaceId only, so a booking could be extended over a space that a multi-room booking holds as an
+--   extra room: the same space sold twice. Now the test reads dbo.WN_BookingRooms, as MRQ_12 does. Only the added period
+--   (current end to new end) is tested. Everything else is BK_13's text.
+-- Base: Database/Booking/BK_13_extend_booking.sql. SAC400 did not have this procedure on 2026-12-14, so compare with live's text first.
+-- Needs MRQ_04 and MRQ_74 (dbo.WN_BookingRooms) and MRQ_79 (dbo.WN_BookingExtensionLog).
+-- Never run BK_13 again after this file: it would put the old check back.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+-- Undo: save SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Bookings_Extend')) first and run that text back.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE dbo.WN_Bookings_Extend
+    @BookingId   INT,
+    @NewEndDate  DATE,
+    @UpdatedBy   NVARCHAR(200),
+    @Remarks     NVARCHAR(500) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    BEGIN TRANSACTION;
+    BEGIN TRY
+        DECLARE @SpaceId INT, @CurStart DATETIME2, @CurEnd DATETIME2, @StatusId INT, @Shift NVARCHAR(20);
+        SELECT @SpaceId  = SpaceId,
+               @CurStart = StartOn,
+               @CurEnd   = EndOn,
+               @StatusId = BookingStatusId,
+               @Shift    = ISNULL(NULLIF(ShiftType, N''), N'24_7')
+        FROM dbo.WN_Bookings WITH (UPDLOCK, HOLDLOCK)
+        WHERE Id = @BookingId AND IsDeleted = 0;
+
+        IF @CurEnd IS NULL
+        BEGIN
+            ROLLBACK TRANSACTION;
+            RAISERROR('Booking not found.', 16, 1); RETURN;
+        END
+
+        IF @StatusId NOT IN (1, 2, 5, 33)
+        BEGIN
+            ROLLBACK TRANSACTION;
+            RAISERROR('Only an active booking can be extended.', 16, 1); RETURN;
+        END
+
+        -- Keep the time of day of the old end; only the date moves.
+        DECLARE @NewEnd DATETIME2 = DATEADD(DAY, DATEDIFF(DAY, @CurEnd, @NewEndDate), @CurEnd);
+
+        IF @NewEnd <= @CurEnd
+        BEGIN
+            ROLLBACK TRANSACTION;
+            RAISERROR('New end date must be after the current end date.', 16, 1); RETURN;
+        END
+
+        -- Billing stops at the exit date of an Issued notice: extending would contradict it.
+        IF EXISTS (SELECT 1 FROM dbo.WN_NoticePeriods np WITH (NOLOCK)
+                   WHERE np.BookingId = @BookingId AND np.Status = 'Issued')
+        BEGIN
+            ROLLBACK TRANSACTION;
+            RAISERROR('This booking has an issued notice period; it cannot be extended.', 16, 1); RETURN;
+        END
+
+        -- MRQ_80: the booking must not overlap another booking in ANY of its rooms, main or extra (same rule and locks as WN_Bookings_Update, MRQ_12).
+        -- Lock only: the range a new booking of the space takes, held until COMMIT.
+        DECLARE @SpaceLock INT;
+        SELECT @SpaceLock = COUNT(*)
+        FROM dbo.WN_Bookings bk WITH (UPDLOCK, HOLDLOCK)
+        WHERE bk.SpaceId IN (SELECT r.SpaceId FROM dbo.WN_BookingRooms(NULL) r WHERE r.BookingId = @BookingId AND r.EndDate = @CurEnd);
+        -- A room that ended before the booking does is not extended, so it is left out (r.EndDate = @CurEnd).
+        IF EXISTS (
+               SELECT 1 FROM dbo.WN_BookingRooms(NULL) br
+               JOIN dbo.WN_Bookings bk ON bk.Id = br.BookingId
+               WHERE br.SpaceId IN (SELECT r.SpaceId FROM dbo.WN_BookingRooms(NULL) r WHERE r.BookingId = @BookingId AND r.EndDate = @CurEnd)
+                 AND bk.Id             <> @BookingId
+                 AND bk.IsDeleted       = 0
+                 AND bk.BookingStatusId IN (1, 2, 5, 33)
+                 AND @CurEnd            < br.EndDate
+                 AND @NewEnd            > br.StartDate
+                 AND (@Shift = N'24_7' OR ISNULL(NULLIF(bk.ShiftType, N''), N'24_7') = N'24_7' OR @Shift = ISNULL(NULLIF(bk.ShiftType, N''), N'24_7'))
+           )
+        BEGIN
+            ROLLBACK TRANSACTION;
+            RAISERROR('Space is already booked for the selected date range and shift.', 16, 1); RETURN;
+        END
+
+        UPDATE dbo.WN_Bookings SET
+            EndOn     = @NewEnd,
+            UpdatedOn = SYSUTCDATETIME()
+        WHERE Id = @BookingId AND IsDeleted = 0;
+
+        INSERT INTO dbo.WN_BookingExtensionLog (BookingId, OldEndOn, NewEndOn, ExtendedBy, Remarks)
+        VALUES (@BookingId, @CurEnd, @NewEnd, @UpdatedBy, @Remarks);
+
+        COMMIT TRANSACTION;
+        SELECT @BookingId AS BookingId, @CurEnd AS OldEndOn, @NewEnd AS NewEndOn;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        THROW;
+    END CATCH
+END;

@@ -1,0 +1,55 @@
+-- =====================================================================================================================
+-- MRQ_62_04: dbo.WN_Spaces_GetAvailabilityCounts (Procedure) - the "available now" test checks every room of a live booking.
+-- Multi-room booking stage 6, Task 3 (occupancy and space status). Reads dbo.WN_BookingRoomLines(<today>) (MRQ_61), one row per room
+-- of a booking, so rooms 2..n of a multi-room booking count too. Status and deleted filters stay on WN_Bookings.
+-- Single-room bookings: the line has SpaceId = bk.SpaceId, RoomStartOn = bk.StartOn, RoomEndOn = bk.EndOn, so the EXISTS is the same test.
+-- The shift test stays on the booking (bk.ShiftType).
+-- Base: the current definition on SAC400 (sys.sql_modules, read 2026-12-14), blank lines removed (DBeaver). Every changed line carries -- MRQ_6.
+-- Run order: MRQ_03, MRQ_04, then MRQ_61 (creates dbo.WN_BookingRoomLines; this file needs it), then the MRQ_62 files in any order.
+-- BEFORE YOU RUN: save the current text as the undo copy:
+--   SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Spaces_GetAvailabilityCounts'))
+-- Test database (SAC400) first, then live. Run the whole file as ONE batch. Live may differ from test: this file replaces the whole
+-- procedure, so compare live's text with this base first.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_Spaces_GetAvailabilityCounts]
+    @ShiftType NVARCHAR(20) = '24_7'
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @NormalizedShift NVARCHAR(20) = CASE
+        WHEN @ShiftType IS NULL OR @ShiftType = '' OR @ShiftType IN ('24_7', '24/7', '24-by-7', '1') THEN '24_7'
+        WHEN LOWER(@ShiftType) IN ('morning', 'morning_shift', 'shift_morning', '2') THEN 'morning'
+        WHEN LOWER(@ShiftType) IN ('evening', 'evening_shift', 'shift_evening', 'night', '3') THEN 'evening'
+        ELSE LOWER(@ShiftType)
+    END;
+    WITH SpaceAvail AS (
+        SELECT
+            s.Id,
+            st.CategoryId,
+            CASE WHEN EXISTS (
+                SELECT 1 FROM dbo.WN_Bookings bk
+                JOIN dbo.WN_BookingRoomLines(CAST(SYSDATETIME() AS DATE)) rl ON rl.BookingId = bk.Id  -- MRQ_6: every room of the booking (WN_BookingRoomLines; a single-room booking gives its own SpaceId / StartOn / EndOn)
+                WHERE rl.SpaceId = s.Id AND bk.IsDeleted = 0  -- MRQ_6: the room's space (was bk.SpaceId)
+                  AND bk.BookingStatusId IN (1, 2, 5, 33)
+                  AND SYSDATETIME() < rl.RoomEndOn  -- MRQ_6: the room's end (was bk.EndOn)
+                  AND SYSDATETIME() >= rl.RoomStartOn  -- MRQ_6: the room's start (was bk.StartOn)
+                  AND (
+                      @NormalizedShift = '24_7'
+                      OR ISNULL(bk.ShiftType, '24_7') = '24_7'
+                      OR @NormalizedShift = ISNULL(bk.ShiftType, '24_7')
+                  )
+            ) THEN 0 ELSE 1 END AS IsAvailable
+        FROM dbo.WN_Spaces     s  WITH (NOLOCK)
+        JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
+        WHERE s.IsActive = 1
+    )
+    SELECT
+        sc.Code  AS CategoryCode,
+        sc.Label AS CategoryLabel,
+        COUNT(a.Id)        AS TotalSpaces,
+        SUM(a.IsAvailable) AS AvailableNow
+    FROM SpaceAvail             a
+    JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = a.CategoryId
+    GROUP BY sc.Id, sc.Code, sc.Label
+    ORDER BY sc.Label;
+END

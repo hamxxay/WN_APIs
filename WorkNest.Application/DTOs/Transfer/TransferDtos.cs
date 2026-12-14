@@ -124,6 +124,13 @@ namespace WorkNest.Application.DTOs.Transfer
         public int? RequestId { get; set; }
         public decimal Credit { get; set; }
         public decimal Refund { get; set; }
+        /// <summary>Room transfer (multi-room booking): the room that was moved and the room row made for the new space.</summary>
+        public int? OldBookingDetailId { get; set; }
+        public int? NewBookingDetailId { get; set; }
+        /// <summary>Room transfer: people whose door access moved to the new room's machine.</summary>
+        public int? DoorPeopleMoved { get; set; }
+        /// <summary>Room transfer: the room moved but door access could not be fully moved (the transfer itself succeeded).</summary>
+        public string? DoorAccessWarning { get; set; }
     }
 
     // ---- Space transfer redesign: plan, requests ------------------------------------------------------------------------
@@ -141,6 +148,8 @@ namespace WorkNest.Application.DTOs.Transfer
     public class TransferPlanRequest
     {
         public int BookingId { get; set; }
+        /// <summary>Set = transfer this one room of a multi-room booking; null = the whole booking (today's path).</summary>
+        public int? BookingDetailId { get; set; }
         public int NewSpaceId { get; set; }
         public DateTime? EffectiveDate { get; set; }
         public decimal TransferFee { get; set; } = 0m;
@@ -205,6 +214,8 @@ namespace WorkNest.Application.DTOs.Transfer
     public class TransferPlanDto
     {
         public int BookingId { get; set; }
+        public int? BookingDetailId { get; set; }
+        public string? OldSpaceName { get; set; }
         public int NewSpaceId { get; set; }
         public string? NewSpaceName { get; set; }
         public DateTime EffectiveDate { get; set; }

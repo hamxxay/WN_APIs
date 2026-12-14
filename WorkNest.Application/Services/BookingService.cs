@@ -17,8 +17,10 @@ namespace WorkNest.Application.Services
         private readonly IBusinessClock _clock;
         private readonly IOffersRepository? _offers;
         private readonly IBookingEndRepository? _ends;   // End booking: scheduledEndDate on the details ("Ending on" badge)
+        private readonly IBookingRoomsRepository? _rooms;   // several-room bookings (MRQ_03 to MRQ_14); null = every booking is single-room
+        private readonly IBookingScheduleService? _schedules;   // a several-room booking's first billing period (the confirmation's figures)
         public BookingService(IDbRepository db, IEmailService email, IPdfService pdf, IOrderStatusService orderStatus, IBusinessClock clock, IOffersRepository? offers = null,
-            IBookingEndRepository? ends = null) { _db = db; _email = email; _pdf = pdf; _orderStatus = orderStatus; _clock = clock; _offers = offers; _ends = ends; }
+            IBookingEndRepository? ends = null, IBookingRoomsRepository? rooms = null, IBookingScheduleService? schedules = null) { _schedules = schedules; _db = db; _email = email; _pdf = pdf; _orderStatus = orderStatus; _clock = clock; _offers = offers; _ends = ends; _rooms = rooms; }
 
         /// <summary>The offer snapshot of these bookings (empty when there is none, the script has not run, or offers are not wired).</summary>
         private async Task<IReadOnlyDictionary<int, OfferSnapshot>> OfferSnapshotsOfAsync(IEnumerable<int> bookingIds)
@@ -61,11 +63,72 @@ namespace WorkNest.Application.Services
                 var snaps = await OfferSnapshotsOfAsync(list.Select(Id));
                 foreach (var r in list) PutOffer(r, snaps.TryGetValue(Id(r), out var sn) ? sn : null);
             }
+            await BookingRoomsDisplay.PutAsync(_rooms, list);   // several-room bookings: Rooms on their rows (stage 6)
             return (list.Cast<object>(), total);
         }
 
+        public async Task PutInitialPayableAsync(IEnumerable<object> rows)
+        {
+            // The list procedure puts the first invoice's total there once there is one: that amount stands.
+            var list = rows.OfType<IDictionary<string, object?>>().Where(r => !(r.TryGetValue("InitialPayable", out var v) && v is not null and not DBNull))
+                .Select(r => (Row: r, Id: RowInt(r, "BookingId") ?? RowInt(r, "Id") ?? 0)).Where(x => x.Id > 0).ToList();
+            if (list.Count == 0) return;
+            try
+            {
+                var ids = list.Select(x => x.Id).Distinct().ToList();
+                var challans = await _db.GetChallansWithDetailsAsync(ids);
+                var offerSnaps = await OfferSnapshotsOfAsync(ids);
+                var roomsOf = await RoomsOfAsync(ids);
+                var termsOf = await TermsOfAsync(ids);
+                foreach (var (row, id) in list)
+                {
+                    if (termsOf != null && termsOf.TryGetValue(id, out var terms)) row["AppliedTaxPercentage"] = terms.TaxPercent;
+                    if (!challans.TryGetValue(id, out var ch) || ch.ChallanHeader is null) continue;
+                    try { row["InitialPayable"] = (await BuildChallanAsync(ch.ChallanHeader, ch.Lines, offerSnaps, roomsOf, termsOf)).TotalPayable; }
+                    catch (Exception ex) { Console.WriteLine($"[BookingAmounts] amount of booking {id} could not be worked out: {ex.Message}"); }
+                }
+            }
+            catch (Exception ex) { Console.WriteLine($"[BookingAmounts] amounts of {list.Count} booking(s) could not be read: {ex.Message}"); }   // the list must still open
+        }
+
         public async Task<IEnumerable<object>> GetMyBookingsAsync(string userEmail) =>
-            (await GetMyBookingRowsAsync(userEmail)).Rows.Cast<object>();
+            (await GetMyBookingRowsAsync(userEmail, withRooms: true)).Rows.Cast<object>();
+
+        /// <summary>The rooms of these several-room bookings; none (every booking single-room) when they can't be read (rooms must never break the list).</summary>
+        private async Task<IReadOnlyDictionary<int, BookingRoomsInfo>?> RoomsOfAsync(IReadOnlyCollection<int> bookingIds)
+        {
+            if (_rooms == null || bookingIds.Count == 0) return null;
+            try { return await _rooms.GetRoomsOfBookingsAsync(bookingIds); }
+            catch (Exception ex) { Console.WriteLine($"[BookingRooms] rooms of {bookingIds.Count} booking(s) could not be read: {ex.Message}"); return null; }
+        }
+
+        /// <summary>The rooms of one several-room booking; null (single-room) when they can't be read (rooms must never break the details).</summary>
+        private async Task<BookingRoomsInfo?> RoomsOfAsync(int bookingId)
+        {
+            if (_rooms == null) return null;
+            try { return await _rooms.GetRoomsAsync(bookingId); }
+            catch (Exception ex) { Console.WriteLine($"[BookingRooms] rooms of booking {bookingId} could not be read: {ex.Message}"); return null; }
+        }
+
+        /// <summary>The first billing period of a booking, as its first invoice bills it; null when it can't be read (the figures are then worked out from the booking).</summary>
+        private async Task<ScheduleInvoiceSource?> FirstPeriodOfAsync(int bookingId)
+        {
+            if (_schedules == null) return null;
+            try { return await _schedules.GetFirstPeriodAsync(bookingId); }
+            catch (Exception ex) { Console.WriteLine($"[BookingAmounts] first billing period of booking {bookingId} could not be read: {ex.Message}"); return null; }
+        }
+
+        /// <summary>The tax rate and discount the booking's invoices use, so the confirmation asks for the same amount; 16% (the old figure) and no discount when they can't be read.</summary>
+        private async Task<BookingBillingTerms> TermsOfAsync(int bookingId, IReadOnlyDictionary<int, BookingBillingTerms>? known = null) =>
+            (known ?? await TermsOfAsync(new[] { bookingId }))?.GetValueOrDefault(bookingId) ?? new BookingBillingTerms(16.00m, 0m, 0m);
+
+        /// <summary>The same for several bookings in one read; null when they can't be read.</summary>
+        private async Task<IReadOnlyDictionary<int, BookingBillingTerms>?> TermsOfAsync(IReadOnlyCollection<int> bookingIds)
+        {
+            if (_schedules == null) return null;
+            try { return await _schedules.GetBillingTermsAsync(bookingIds); }
+            catch (Exception ex) { Console.WriteLine($"[BookingAmounts] tax rates of {bookingIds.Count} booking(s) could not be read: {ex.Message}"); return null; }
+        }
 
         /// <summary>Open door-access suspensions of these bookings; none when they can't be read (a notice must never break the list).</summary>
         private async Task<IDictionary<int, BookingAccessSuspensionInfo>> SuspensionsOfAsync(IEnumerable<int> bookingIds)
@@ -79,7 +142,7 @@ namespace WorkNest.Application.Services
         /// AccessSuspendedReason (plain text for the customer), AccessSuspendedInvoiceId / AccessSuspendedInvoiceNumber
         /// (the unpaid invoice to open). Rejected / cancelled bookings never carry the notice.
         /// </summary>
-        private async Task<(List<IDictionary<string, object?>> Rows, IDictionary<int, BookingAccessSuspensionInfo> Suspensions)> GetMyBookingRowsAsync(string userEmail)
+        private async Task<(List<IDictionary<string, object?>> Rows, IDictionary<int, BookingAccessSuspensionInfo> Suspensions)> GetMyBookingRowsAsync(string userEmail, bool withRooms)
         {
             var rows = (await _db.GetMyBookingsAsync(userEmail)).ToList();
 
@@ -90,13 +153,16 @@ namespace WorkNest.Application.Services
             // TotalPaidAmount: what is recorded as paid on the booking (0 = nothing; the customer cancel is refused when > 0).
             var paid = await _db.GetBookingPaidAmountsDbAsync(ids);
             var offerSnaps = _offers == null ? null : await OfferSnapshotsOfAsync(ids);   // the challans below show the booking's offer
+            // Several-room bookings: one query for all the rows (their challans need the rooms too).
+            var roomsOf = await RoomsOfAsync(ids);
+            var termsOf = await TermsOfAsync(ids);
             for (int i = 0; i < rows.Count; i++)
             {
                 rows[i]["TotalPaidAmount"] = paid.TryGetValue(ids[i], out var paidAmount) ? paidAmount : 0m;
                 decimal? totalPayable = null;
                 if (challans.TryGetValue(ids[i], out var ch) && ch.ChallanHeader is not null)
                 {
-                    try { totalPayable = (await BuildChallanAsync(ch.ChallanHeader, ch.Lines, offerSnaps)).TotalPayable; }
+                    try { totalPayable = (await BuildChallanAsync(ch.ChallanHeader, ch.Lines, offerSnaps, roomsOf, termsOf)).TotalPayable; }
                     catch (Exception) { totalPayable = null; } // one odd challan must not break the whole list
                 }
                 rows[i]["TotalPayable"] = totalPayable;
@@ -106,6 +172,12 @@ namespace WorkNest.Application.Services
             for (int i = 0; i < rows.Count; i++)
             {
                 var row = rows[i];
+                // A single-room row gets no key; My Bills does not show rooms.
+                if (withRooms && roomsOf != null && roomsOf.TryGetValue(ids[i], out var roomInfo))
+                {
+                    MultiRoomBooking.PutRooms(row, roomInfo);
+                    if (roomInfo.Rooms.Count > 0) row["SpaceName"] = MultiRoomBooking.RoomsLabel(roomInfo);   // the customer website and app print this name
+                }
                 bool closed = CustomerBills.IsClosedBooking(RowText(row, "BookingStatusCode"), RowText(row, "BookingStatusLabel"));
                 var s = !closed && suspensions.TryGetValue(ids[i], out var found) ? found : null;
                 row["AccessSuspended"] = s != null;
@@ -133,7 +205,7 @@ namespace WorkNest.Application.Services
             var today = _clock.Today;
             var now = _clock.Now;
             var invoiceRows = await _db.GetMyInvoicesDbAsync(userEmail);
-            var (bookingRows, suspensions) = await GetMyBookingRowsAsync(userEmail);
+            var (bookingRows, suspensions) = await GetMyBookingRowsAsync(userEmail, withRooms: false);
             var bills = new List<MyBillDto>();
 
             foreach (var r in invoiceRows)
@@ -266,6 +338,7 @@ namespace WorkNest.Application.Services
             data["AccessSuspendedReason"] = s != null ? CustomerBills.SuspensionMessage(s.InvoiceNumber, s.InvoiceDueOn, RowText(data, "ChallanNumber")) : null;
             data["AccessSuspendedInvoiceId"] = s?.InvoiceId;
             data["AccessSuspendedInvoiceNumber"] = s?.InvoiceNumber;
+            await BookingRoomsDisplay.PutAsync(_rooms, data);   // several-room bookings: Rooms (stage 6)
             return ApiResponse.Ok(data);
         }
 
@@ -736,6 +809,7 @@ namespace WorkNest.Application.Services
 
         public async Task<ApiResponse> ReassignBookingAsync(int id, ReassignBookingRequest request, string userEmail)
         {
+            if (_rooms != null && await _rooms.IsMultiRoomAsync(id)) return ApiResponse.Fail(MultiRoomBooking.MoveRoomMessage);
             var userRow = await _db.GetUserByEmailAsync(userEmail);
             var actorId = userRow?.TryGetValue("Id", out var uid) == true ? Convert.ToInt32(uid) : (int?)null;
             var newPricingId = await ResolvePricingIdAsync(request.NewSpaceId);
@@ -776,6 +850,8 @@ namespace WorkNest.Application.Services
             var totalPaidAmount = header.TryGetValue("TotalPaidAmount", out var tpa) && tpa != null ? Convert.ToDecimal(tpa) : 0m;
             var nextBillDueDate = ParseDateSafely(header.TryGetValue("NextBillDueDate", out var nbdd) ? nbdd : null);
             var nextBillingDate = ParseDateSafely(header.TryGetValue("NextBillingDate", out var nbd) ? nbd : nextBillDueDate);
+            int detailsBookingId = header.TryGetValue("BookingId", out var dbi) && dbi != null ? Convert.ToInt32(dbi) : 0;
+            var detailsTerms = await TermsOfAsync(detailsBookingId);
             var calcInput = new ChallanCalculationInput
             {
                 SpaceTypeName = header["SpaceTypeName"]?.ToString(),
@@ -792,10 +868,11 @@ namespace WorkNest.Application.Services
                 SecurityDeposit = securityDeposit,
                 DiscountPercentage = header.TryGetValue("DiscountPercentage", out var dp) && dp != null ? Convert.ToDecimal(dp) : 0m,
                 DiscountAmount = header.TryGetValue("DiscountAmount", out var da) && da != null ? Convert.ToDecimal(da) : 0m,
-                AppliedTaxPercentage = header.TryGetValue("AppliedTaxPercentage", out var atp) && atp != null ? Convert.ToDecimal(atp) : 16.00m,
+                AppliedTaxPercentage = detailsTerms.TaxPercent,
                 PerSeatSupportRate = header.TryGetValue("PerSeatSupportRate", out var pssr) && pssr != null ? Convert.ToDecimal(pssr) : 2000.00m
             };
-            int detailsBookingId = header.TryGetValue("BookingId", out var dbi) && dbi != null ? Convert.ToInt32(dbi) : 0;
+            if (calcInput.DiscountPercentage == 0m && calcInput.DiscountAmount == 0m)   // as on the confirmation
+                (calcInput.DiscountPercentage, calcInput.DiscountAmount) = (detailsTerms.DiscountPercentage, detailsTerms.DiscountAmount);
             var detailsOffer = (await OfferSnapshotsOfAsync(new[] { detailsBookingId })).TryGetValue(detailsBookingId, out var dOffer) ? dOffer : null;
             if (detailsOffer is { HasOffer: true })
             {
@@ -909,6 +986,25 @@ namespace WorkNest.Application.Services
             if ((await BookingEnds.ScheduledEndDates.KindsAsync(_ends, new[] { result.BookingId })).TryGetValue(result.BookingId, out var kind))
                 result.BookingKind = kind;
 
+            // Several-room booking: the rooms and the discount mode (omitted from the JSON for a single-room booking).
+            var roomInfo = await RoomsOfAsync(result.BookingId);
+            if (roomInfo != null)
+            {
+                result.DiscountMode = roomInfo.DiscountMode;
+                result.DiscountPercent = roomInfo.DiscountPercent;
+                result.Rooms = roomInfo.Rooms.ToList();
+            }
+            // The same first payment as the confirmation and the first invoice (the header above only knows the first room's seats and whole months of tax).
+            if (await FirstPeriodOfAsync(result.BookingId) is { } firstPeriod)
+            {
+                var f = firstPeriod.Figures;
+                result.FirstCycleRent = f.Rent;
+                result.SecurityDeposit = result.Contract.SecurityDeposit = f.Deposit;
+                result.SupportChargeAmount = f.ServiceCharge;
+                result.TaxAmount = f.Tax;
+                result.TotalPayable = f.GrandTotal;
+            }
+
             return ApiResponse.Ok(result);
         }
 
@@ -952,7 +1048,7 @@ namespace WorkNest.Application.Services
         }
 
         /// <summary>The challan (and its totalPayable) from a WN_Challans_GetFullByBooking header + lines.</summary>
-        private async Task<ChallanResponseDto> BuildChallanAsync(IDictionary<string, object?> header, IEnumerable<IDictionary<string, object?>> lines, IReadOnlyDictionary<int, OfferSnapshot>? offerSnapshots = null)
+        private async Task<ChallanResponseDto> BuildChallanAsync(IDictionary<string, object?> header, IEnumerable<IDictionary<string, object?>> lines, IReadOnlyDictionary<int, OfferSnapshot>? offerSnapshots = null, IReadOnlyDictionary<int, BookingRoomsInfo>? roomsOf = null, IReadOnlyDictionary<int, BookingBillingTerms>? termsOf = null)
         {
             var startOn = ParseDateSafely(header["StartOn"]);
             var endOn = ParseDateSafely(header["EndOn"]);
@@ -1064,7 +1160,16 @@ namespace WorkNest.Application.Services
             OfferSnapshot? challanOffer = null;
             if (offerSnapshots != null) offerSnapshots.TryGetValue(dto.BookingId, out challanOffer);
             else if (_offers != null && dto.BookingId > 0 && (await OfferSnapshotsOfAsync(new[] { dto.BookingId })).TryGetValue(dto.BookingId, out var singleOffer)) challanOffer = singleOffer;
+            // Several rooms: every room's name and seats, then the first invoice's own lines and amounts. Lists pass all the rooms in one read.
+            var roomInfo = roomsOf != null ? roomsOf.GetValueOrDefault(dto.BookingId) : await RoomsOfAsync(dto.BookingId);
+            var firstPeriod = await FirstPeriodOfAsync(dto.BookingId);
+            if (roomInfo != null) MultiRoomChallan.PutRooms(dto, roomInfo);
+            var terms = await TermsOfAsync(dto.BookingId, termsOf);
+            dto.AppliedTaxPercentage = firstPeriod?.Booking.TaxPercent ?? terms.TaxPercent;   // the booking's own rate (may be 0), as the invoice uses
+            if (roomInfo == null && dto.DiscountPercentage == 0m && dto.DiscountAmount == 0m)   // the challan procedure does not return the discount
+                (dto.DiscountPercentage, dto.DiscountAmount) = (terms.DiscountPercentage, terms.DiscountAmount);
             WorkNest.Application.Services.ChallanCalculationService.ApplyToChallan(dto, challanOffer);
+            if (firstPeriod != null) MultiRoomChallan.PutFigures(dto, firstPeriod);
 
             if (dto.IsMeetingRoom)
             {

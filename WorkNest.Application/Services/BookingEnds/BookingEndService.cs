@@ -37,6 +37,10 @@ namespace WorkNest.Application.Services.BookingEnds
             _log = log ?? NullLogger<BookingEndService>.Instance;
         }
 
+        /// <summary>A cancelled end would hold a space that another booking has taken since.</summary>
+        public static string SpaceTakenMessage(string spaceName) =>
+            $"{spaceName} has been booked for another customer after this end date, so the end can't be cancelled.";
+
         private async Task<BookingEndTarget> TargetAsync(int bookingId) =>
             await _repo.GetTargetAsync(bookingId) ?? throw new BookingEndException("Booking not found.", notFound: true);
 
@@ -186,6 +190,9 @@ namespace WorkNest.Application.Services.BookingEnds
             // EndOn changed after the end was scheduled (an extension, say): keep it, and the schedule that change made.
             var target = await _repo.GetTargetAsync(bookingId);
             bool restoreEndOn = target?.EndOn is DateTime endOn && endOn.Date == open.EndDate.Date;
+
+            // The space may have been booked again for after the end date: refused before any invoice changes (checked again in UndoStopAsync).
+            if (restoreEndOn && await _repo.GetTakenSpaceAsync(open.Id) is string taken) throw new BookingEndException(SpaceTakenMessage(taken));
 
             var rebillId = ReadRebillId(await _repo.GetInvoiceResultAsync(open.Id));
             if (rebillId != null)
