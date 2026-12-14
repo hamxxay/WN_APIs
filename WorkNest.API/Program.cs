@@ -320,6 +320,7 @@ try
     builder.Services.AddScoped<IQuotationApprovalRepository, WorkNest.Infrastructure.Repositories.QuotationApprovalRepository>();
     builder.Services.AddScoped<IQuotationApprovalService, QuotationApprovalService>();
     builder.Services.AddScoped<IRentScheduleRepository, WorkNest.Infrastructure.Repositories.RentScheduleRepository>();   // rent schedule (script CQ_01)
+    builder.Services.AddScoped<IQuotationRoomsRepository, WorkNest.Infrastructure.Repositories.QuotationRoomsRepository>();   // multi-room quotations (script MRQ_01)
     // Rent schedule of bookings (script CQ_01_rent_schedule): old behaviour / 503 before it.
     builder.Services.AddScoped<IRentScheduleBookingRepository, WorkNest.Infrastructure.Repositories.RentScheduleBookingRepository>();
     builder.Services.AddScoped<IBookingEndRepository, WorkNest.Infrastructure.Repositories.BookingEndRepository>();   // End booking (script BE_01)
