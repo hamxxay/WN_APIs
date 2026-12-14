@@ -298,27 +298,36 @@ namespace WorkNest.Application.Services
         public async Task<RentScheduleDto> PreviewScheduleAsync(SchedulePreviewRequest request)
         {
             if (!await ScheduleSetUpAsync()) throw new RentScheduleNotSetUpException();
+            if (request.Rooms is { Count: >= 2 }) return (await PreviewMultiRoomAsync(request)).Combined;   // 2+ rooms: the combined table
             SecurityDepositRules.EnsureValidMonths(request.SecurityDepositMonths);
             var pr = await ResolvePricingAsync(request);
             if (pr.Space.Category == "MeetingRoom") throw new ArgumentException("A meeting room has no rent schedule.");
-            // A preview made for a new version of a quotation follows the version rule (rule 9b), so it shows what saving will give.
-            VersionTarget? version = null;
-            if (request.SourceQuotationId is > 0)
+            return await BuildScheduleAsync(request, pr, request.Rows, await ResolveTableOfferAsync(request, pr, await PreviewVersionAsync(request)));
+        }
+
+        /// <summary>A preview made for a new version of a quotation follows the version rule (rule 9b), so it shows what saving will give. Null = a new quotation.</summary>
+        private async Task<VersionTarget?> PreviewVersionAsync(SchedulePreviewRequest request)
+        {
+            if (request.SourceQuotationId is not > 0) return null;
+            var source = await _db.GetQuotationByIdAsync(request.SourceQuotationId.Value);
+            if (source == null) return null;
+            OfferSnapshot? srcOffer = null;
+            if (_offers != null)
             {
-                var source = await _db.GetQuotationByIdAsync(request.SourceQuotationId.Value);
-                if (source != null)
-                {
-                    OfferSnapshot? srcOffer = null;
-                    if (_offers != null)
-                    {
-                        try { if ((await _offers.GetSnapshotsAsync(OfferEntity.Quotation, new[] { request.SourceQuotationId.Value })).TryGetValue(request.SourceQuotationId.Value, out var s)) srcOffer = s; }
-                        catch (Exception) { srcOffer = null; }
-                    }
-                    decimal? srcPerSeat = source.TryGetValue("PerSeatBasePrice", out var ps) && ps != null && ps is not DBNull ? Convert.ToDecimal(ps) : null;
-                    version = new VersionTarget(request.SourceQuotationId.Value, source["QuotationNumber"]?.ToString() ?? "", 0, Convert.ToInt32(source["SpaceId"]), srcPerSeat, srcOffer, null);
-                }
+                try { if ((await _offers.GetSnapshotsAsync(OfferEntity.Quotation, new[] { request.SourceQuotationId.Value })).TryGetValue(request.SourceQuotationId.Value, out var s)) srcOffer = s; }
+                catch (Exception) { srcOffer = null; }
             }
-            return await BuildScheduleAsync(request, pr, request.Rows, await ResolveTableOfferAsync(request, pr, version));
+            decimal? srcPerSeat = source.TryGetValue("PerSeatBasePrice", out var ps) && ps != null && ps is not DBNull ? Convert.ToDecimal(ps) : null;
+            return new VersionTarget(request.SourceQuotationId.Value, source["QuotationNumber"]?.ToString() ?? "", 0, Convert.ToInt32(source["SpaceId"]), srcPerSeat, srcOffer, null);
+        }
+
+        public async Task<MultiRoomPreviewDto> PreviewMultiRoomAsync(SchedulePreviewRequest request)
+        {
+            if (!await ScheduleSetUpAsync()) throw new RentScheduleNotSetUpException();
+            // The same pricing as saving (steps 1-7 of the multi-room create); nothing is written. Total mode: the combined table's rows come as Rows.
+            var build = await BuildMultiRoomAsync(request, request.Rows ?? request.Schedule, await PreviewVersionAsync(request), preview: true);
+            CapCombined(build.Combined, build.Total, build.Schedules, build.Prs.Select(p => p.MaxDiscountCap).ToList());
+            return new MultiRoomPreviewDto { Combined = build.Combined, Rooms = Enumerable.Range(0, build.Schedules.Count).Select(build.Room).ToList() };
         }
 
         /// <summary>The stored table of a quotation onto the response, and the table's totals onto the header figures (null schedule = an old quotation).</summary>
@@ -371,20 +380,57 @@ namespace WorkNest.Application.Services
             catch (Exception) { /* display data here: a read problem shows the quotation without its table */ }
         }
 
+        /// <summary>
+        /// A multi-room quotation (script MRQ_01): its discount mode, its rooms each with its own table (as stored) and the combined table worked
+        /// out from them. A single-room quotation (no DiscountMode) gets neither. Never fails the read.
+        /// </summary>
+        private async Task ApplyRoomsAsync(QuotationResponse dto)
+        {
+            if (_rooms == null) return;
+            try
+            {
+                string? stored = await _rooms.GetDiscountModeAsync(dto.Id);
+                if (string.IsNullOrWhiteSpace(stored)) return;
+                string mode = MultiRoomQuotation.NormalizeMode(stored);
+                var rooms = (await _rooms.GetAsync(dto.Id)).ToList();
+                var rows = await _rooms.GetRowsAsync(dto.Id);
+                var tables = new List<RentScheduleDto>();
+                foreach (var room in rooms)
+                {
+                    if (!rows.TryGetValue(room.Id, out var roomRows) || roomRows.Count == 0) continue;   // a room without rows is left without a table
+                    var inputs = new RentSchedule.Inputs(room.PerSeatPrice, room.Seats, RentSchedule.DefaultSupportRate, dto.AppliedTaxPercentage);
+                    room.Schedule = RentSchedule.FromStored(roomRows, inputs, room.SecurityDeposit);
+                    ApplyDiscountCap(room.Schedule, room.MaxDiscountPercent);
+                    tables.Add(room.Schedule);
+                }
+                dto.DiscountMode = mode;
+                dto.Rooms = rooms;
+                if (tables.Count == 0 || tables.Count != rooms.Count) return;   // keep the stored combined table
+                var combined = MultiRoomQuotation.Combine(tables, mode);
+                CapCombined(combined, mode == MultiRoomQuotation.Total, tables, rooms.Select(r => r.MaxDiscountPercent).ToList());
+                dto.Schedule = combined;
+            }
+            catch (Exception) { /* display data here: a read problem shows the quotation without its rooms */ }
+        }
+
         public async Task EnsureScheduleWithinCapAsync(int quotationId)
         {
             if (!await ScheduleSetUpAsync()) return;
             var q = await GetQuotationByIdAsync(quotationId);
+            // a multi-room quotation: each room against its own cap
+            if (q?.Rooms?.FirstOrDefault(r => r.Schedule is { OverDiscountCap: true }) is { } overRoom)
+                throw new QuotationApprovalRuleException($"{RoomName(overRoom)}: {DiscountCapMessage(overRoom.Schedule!)}");
             if (q?.Schedule is { OverDiscountCap: true } sched)
                 throw new QuotationApprovalRuleException(DiscountCapMessage(sched));
         }
 
-        public async Task<(bool Changed, string Summary)> ApplyScheduleEditAsync(int quotationId, IReadOnlyList<ScheduleInputRow> rows, int? byUserId)
+        public async Task<(bool Changed, string Summary)> ApplyScheduleEditAsync(int quotationId, IReadOnlyList<ScheduleInputRow> rows, int? byUserId, int? roomSpaceId = null)
         {
             if (!await ScheduleSetUpAsync()) throw new RentScheduleNotSetUpException();
             var q = await GetQuotationByIdAsync(quotationId) ?? throw new QuotationApprovalNotFoundException();
             if (q.Schedule == null) throw new QuotationApprovalRuleException("This quotation has no rent schedule.");
             if (RentSchedule.IsLockedStatus(q.Status)) throw new QuotationApprovalRuleException(RentSchedule.LockedMessage);
+            if (IsMultiRoom(q)) return await ApplyMultiRoomScheduleEditAsync(q, rows, roomSpaceId);
 
             var stored = await _schedules!.GetQuotationRowsAsync(quotationId);
             var periods = RentSchedule.PeriodsOf(stored);
@@ -416,6 +462,168 @@ namespace WorkNest.Application.Services
             await _schedules.ReplaceQuotationRowsAsync(quotationId, RentSchedule.ToStored(computed),
                 new QuotationScheduleHeader(t.MonthlyRent, t.DiscountAmount, t.SecurityDeposit, t.Total, refreshed));
             return (true, summary);
+        }
+
+        // ---- multi-room quotation: the manager's edits (script MRQ_01) ----
+
+        private static bool IsMultiRoom(QuotationResponse q) => !string.IsNullOrWhiteSpace(q.DiscountMode) && q.Rooms is { Count: >= 2 };
+
+        private static string RoomName(QuotationRoomDto room) =>
+            !string.IsNullOrWhiteSpace(room.SpaceName) ? room.SpaceName! : (!string.IsNullOrWhiteSpace(room.SpaceCode) ? room.SpaceCode! : $"Space {room.SpaceId}");
+
+        /// <summary>The periods of a table as stored (an edit is validated against the quoted months).</summary>
+        private static List<RentSchedule.Period> PeriodsOf(RentScheduleDto schedule) =>
+            schedule.Rows.OrderBy(r => r.RowNo).Select(r => new RentSchedule.Period(r.RowNo, r.PeriodStart.ToDateTime(TimeOnly.MinValue),
+                r.PeriodEnd.ToDateTime(TimeOnly.MinValue), r.MonthFraction, r.IsShort, r.Label)).ToList();
+
+        private static void EnsureRoomTables(QuotationResponse q)
+        {
+            if (q.Rooms!.Any(r => r.Schedule == null)) throw new QuotationApprovalRuleException("This quotation's rooms have no rent schedule.");
+        }
+
+        private static QuotationRoomDto RoomOf(QuotationResponse q, int? roomSpaceId)
+        {
+            if (roomSpaceId is not > 0) throw new QuotationApprovalRuleException("Choose the room to change.");
+            return q.Rooms!.FirstOrDefault(r => r.SpaceId == roomSpaceId.Value) ?? throw new QuotationApprovalRuleException("That room is not part of this quotation.");
+        }
+
+        /// <summary>One room's new input rows (and its discount fields: <see cref="Room"/>), worked out by <see cref="SaveMultiRoomEditAsync"/>.</summary>
+        private sealed record RoomEdit(QuotationRoomDto Room, IReadOnlyList<ScheduleInputRow> Rows, decimal DefaultDeposit);
+
+        /// <summary>
+        /// Rebuilds the edited rooms' tables from their stored price, seats, tax and the stored offer (as a single-room table edit does), checks each
+        /// against its own cap, then saves the rooms and the row-by-row sum; the header gets the combined table's totals (header = table).
+        /// </summary>
+        private async Task SaveMultiRoomEditAsync(QuotationResponse q, IReadOnlyList<RoomEdit> edits)
+        {
+            var offer = StoredTableOffer(q);
+            var tables = new List<RentScheduleDto>();
+            var writes = new List<QuotationRoomWrite>();
+            foreach (var room in q.Rooms!)
+            {
+                var edit = edits.FirstOrDefault(e => e.Room.SpaceId == room.SpaceId);
+                if (edit == null) { tables.Add(room.Schedule!); continue; }
+                var inputs = new RentSchedule.Inputs(room.PerSeatPrice, room.Seats, room.Schedule!.SupportRate, room.Schedule.TaxPercent);
+                var computed = RentSchedule.Compute(PeriodsOf(room.Schedule), inputs, edit.Rows, edit.DefaultDeposit, offer);
+                ApplyDiscountCap(computed, room.MaxDiscountPercent);
+                if (computed.OverDiscountCap) throw new QuotationApprovalRuleException($"{RoomName(room)}: {DiscountCapMessage(computed)}");
+                tables.Add(computed);
+                writes.Add(RoomWrite(edit.Room, computed));
+            }
+            var combined = MultiRoomQuotation.Combine(tables, q.DiscountMode!);
+            var t = combined.Totals;
+            OfferSnapshot? refreshed = null;
+            if (q.OfferId is > 0)
+                refreshed = new OfferSnapshot
+                {
+                    OfferId = q.OfferId, OfferName = q.OfferName, OfferDiscountType = q.OfferDiscountType, OfferDiscountValue = q.OfferDiscountValue,
+                    OfferApplyTo = q.OfferApplyTo, OfferApplyToDeposit = q.OfferApplyToDeposit,
+                    OfferDiscountAmount = t.OfferDiscount, ManualDiscountAmount = t.DiscountAmount, FinalMonthlyRent = null, FinalSecurityDeposit = t.SecurityDeposit
+                };
+            await _rooms!.ReplaceRoomsAsync(q.Id, writes);
+            await _schedules!.ReplaceQuotationRowsAsync(q.Id, RentSchedule.ToStored(combined),
+                new QuotationScheduleHeader(t.MonthlyRent, t.DiscountAmount, t.SecurityDeposit, t.Total, refreshed));
+        }
+
+        /// <summary>
+        /// Total mode: <paramref name="rows"/> are the combined table's, each month a % (at most the lowest room cap) applied to every room; each room keeps
+        /// its own deposit. PerRoom mode: <paramref name="rows"/> are the room <paramref name="roomSpaceId"/>'s, validated like a single-room table.
+        /// </summary>
+        private async Task<(bool Changed, string Summary)> ApplyMultiRoomScheduleEditAsync(QuotationResponse q, IReadOnlyList<ScheduleInputRow> rows, int? roomSpaceId)
+        {
+            EnsureRoomTables(q);
+            if (q.DiscountMode == MultiRoomQuotation.Total)
+            {
+                if (rows != null && rows.Any(r => !IsPercentType(r.DiscountType))) throw new QuotationApprovalRuleException(TotalRowsPercentMessage);
+                var periods = PeriodsOf(q.Schedule!);
+                List<ScheduleInputRow> valid;
+                try { valid = RentSchedule.ValidateRows(periods, rows); }
+                catch (ArgumentException ex) { throw new QuotationApprovalRuleException(ex.Message); }
+                var caps = q.Rooms!.Select(r => r.MaxDiscountPercent).ToList();
+                foreach (var row in valid)
+                    if (MultiRoomQuotation.CheckTotalCap(row.DiscountValue, caps) is string capError)
+                        throw new QuotationApprovalRuleException($"Month {row.RowNo}: {char.ToLowerInvariant(capError[0])}{capError[1..]}");
+                // the deposits stay each room's own: only the months' discounts change (the summary says so)
+                var before = RentSchedule.InputsOf(q.Schedule!);
+                var asApplied = valid.Select(r => new ScheduleInputRow
+                    { RowNo = r.RowNo, DiscountType = r.DiscountType, DiscountValue = r.DiscountValue, SecurityDeposit = before.FirstOrDefault(b => b.RowNo == r.RowNo)?.SecurityDeposit }).ToList();
+                string summary = RentSchedule.DescribeChanges(before, asApplied);
+                if (summary.Length == 0) return (false, string.Empty);
+                await SaveMultiRoomEditAsync(q, q.Rooms!.Select(room =>
+                    new RoomEdit(room, MultiRoomQuotation.RoomRowsFromTotal(asApplied, room.SecurityDeposit)!, room.Schedule!.DefaultSecurityDeposit)).ToList());
+                return (true, summary);
+            }
+
+            var target = RoomOf(q, roomSpaceId);
+            string name = RoomName(target);
+            List<ScheduleInputRow> roomRows;
+            try { roomRows = RentSchedule.ValidateRows(PeriodsOf(target.Schedule!), rows); }
+            catch (ArgumentException ex) { throw new QuotationApprovalRuleException($"{name}: {ex.Message}"); }
+            string roomSummary = RentSchedule.DescribeChanges(RentSchedule.InputsOf(target.Schedule!), roomRows);
+            if (roomSummary.Length == 0) return (false, string.Empty);
+            await SaveMultiRoomEditAsync(q, new[] { new RoomEdit(target, roomRows, target.Schedule!.DefaultSecurityDeposit) });
+            return (true, $"{name}: {roomSummary}");
+        }
+
+        /// <summary>
+        /// A room's table rebuilt from a new discount (the form's discount on every month, as on create) and its deposit following the discount:
+        /// deposit months x monthly price x (1 - discount), then the stored offer's deposit rule. A room quoted without a deposit keeps none.
+        /// </summary>
+        private static RoomEdit DiscountEditOf(QuotationResponse q, QuotationRoomDto room, string type, decimal value)
+        {
+            int months = room.SecurityDeposit > 0m ? q.SecurityDepositMonths : 0;
+            decimal deposit = SecurityDepositRules.Amount(months, room.MonthlyPrice, SecurityDepositRules.DiscountFraction(type, value, room.MonthlyPrice));
+            if (q.OfferId is > 0)
+                deposit = OfferPricing.Deposit(deposit, months, q.OfferDiscountType, q.OfferDiscountValue ?? 0m, q.OfferApplyToDeposit ?? false);
+            var edited = new QuotationRoomDto
+            {
+                Id = room.Id, SortOrder = room.SortOrder, SpaceId = room.SpaceId, SpaceName = room.SpaceName, SpaceCode = room.SpaceCode, OfferingTypeId = room.OfferingTypeId,
+                Seats = room.Seats, PerSeatPrice = room.PerSeatPrice, MonthlyPrice = room.MonthlyPrice, MaxDiscountPercent = room.MaxDiscountPercent,
+                DiscountType = type, DiscountValue = value, SecurityDeposit = deposit, Schedule = room.Schedule
+            };
+            return new RoomEdit(edited, RentSchedule.DefaultRows(PeriodsOf(room.Schedule!), type, value, deposit), deposit);
+        }
+
+        private static string RoomLabel(string name, string type, decimal value)
+        {
+            string label = $"{name}: {QuotationApprovalRules.DiscountLabel(type, value)}";
+            return label.Length <= 100 ? label : label[..100];   // the history column is NVARCHAR(100)
+        }
+
+        /// <summary>
+        /// Total mode: the % on the total (an amount = its share of the monthly total), at most the lowest room cap, on every month of every room.
+        /// PerRoom mode: the discount of the room <paramref name="roomSpaceId"/>. The Total % is read from the rooms, never from the header.
+        /// </summary>
+        private async Task<(string From, string To, bool Changed)> ApplyMultiRoomDiscountEditAsync(QuotationResponse q, string discountType, decimal discountValue, int? roomSpaceId)
+        {
+            EnsureRoomTables(q);
+            if (RentSchedule.IsLockedStatus(q.Status)) throw new QuotationApprovalRuleException(RentSchedule.LockedMessage);
+            if (discountValue < 0m) throw new QuotationApprovalRuleException("The discount cannot be negative.");
+            string type = QuotationApprovalRules.NormalizeType(discountType);
+            var rooms = q.Rooms!;
+            if (q.DiscountMode == MultiRoomQuotation.Total)
+            {
+                decimal current = rooms[0].DiscountValue ?? 0m;
+                decimal pct = MultiRoomQuotation.TotalPercent(type, discountValue, rooms.Sum(r => r.MonthlyPrice));
+                string fromTotal = QuotationApprovalRules.DiscountLabel(RentSchedule.Percentage, current);
+                string toTotal = QuotationApprovalRules.DiscountLabel(RentSchedule.Percentage, pct);
+                if (pct == current) return (fromTotal, toTotal, false);
+                if (MultiRoomQuotation.CheckTotalCap(pct, rooms.Select(r => r.MaxDiscountPercent).ToList()) is string capError)
+                    throw new QuotationApprovalRuleException(capError);
+                await SaveMultiRoomEditAsync(q, rooms.Select(r => DiscountEditOf(q, r, RentSchedule.Percentage, pct)).ToList());
+                return (fromTotal, toTotal, true);
+            }
+
+            var room = RoomOf(q, roomSpaceId);
+            string name = RoomName(room);
+            string curType = QuotationApprovalRules.NormalizeType(room.DiscountType);
+            decimal curValue = room.DiscountValue ?? 0m;
+            string from = RoomLabel(name, curType, curValue), to = RoomLabel(name, type, discountValue);
+            if (type == curType && discountValue == curValue) return (from, to, false);
+            if (type == RentSchedule.Percentage && discountValue > room.MaxDiscountPercent)
+                throw new QuotationApprovalRuleException($"{name}: the discount can be at most {room.MaxDiscountPercent.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture)}% for this room.");
+            await SaveMultiRoomEditAsync(q, new[] { DiscountEditOf(q, room, type, discountValue) });
+            return (from, to, true);
         }
 
         private async Task<QuotationResponse> CreateCoreAsync(QuotationRequest request, int? createdById, VersionTarget? version)
@@ -777,20 +985,43 @@ namespace WorkNest.Application.Services
             return await ResolveTableOfferAsync(reqs[0], prs[0], version with { SourceSpaceId = reqs[0].SpaceId, SourcePerSeat = null });
         }
 
+        /// <summary>A multi-room form priced: each room's request, pricing and table, the % on the total (Total mode), the offer and the combined table.</summary>
+        private sealed record MultiRoomBuild(string Mode, bool Total, List<QuotationRequest> Reqs, List<Pricing> Prs, decimal Pct, OfferDto? Offer,
+            List<RentScheduleDto> Schedules, RentScheduleDto Combined)
+        {
+            /// <summary>Room i as stored in WN_QuotationRooms (and as the preview returns it), with its table.</summary>
+            public QuotationRoomDto Room(int i) => new()
+            {
+                SortOrder = i + 1,
+                SpaceId = Reqs[i].SpaceId,
+                SpaceName = Prs[i].Space.SpaceName,
+                SpaceCode = Prs[i].Space.SpaceCode,
+                OfferingTypeId = int.TryParse(Prs[i].OfferingTypeDbValue, out var ot) ? ot : null,
+                Seats = Prs[i].Capacity,
+                PerSeatPrice = Prs[i].PerSeatBasePrice,
+                MonthlyPrice = Prs[i].MonthlyBasePrice,
+                MaxDiscountPercent = Prs[i].MaxDiscountCap,
+                DiscountType = Total ? RentSchedule.Percentage : RentSchedule.NormalizeType(Prs[i].DiscountType),
+                DiscountValue = Total ? Pct : Prs[i].DiscountValue,
+                SecurityDeposit = Schedules[i].Totals.SecurityDeposit,
+                Schedule = Schedules[i]
+            };
+        }
+
         /// <summary>
-        /// A quotation for several rooms (script MRQ_01). Each room is priced and tabled exactly as a single room (the same offer on each); the header
-        /// holds the totals, WN_QuotationSchedule the row-by-row sum, and WN_QuotationRooms / WN_QuotationRoomSchedule each room and its table.
+        /// Prices a multi-room form (shared by saving and the preview; nothing is written). Each room is priced and tabled exactly as a single room
+        /// (the same offer on each). <paramref name="totalRows"/> = the combined table's rows in Total mode. <paramref name="preview"/>: a room over its
+        /// cap is flagged (OverDiscountCap) instead of refused, as the single-room preview does.
         /// </summary>
-        private async Task<QuotationResponse> CreateMultiRoomAsync(QuotationRequest request, int? createdById, VersionTarget? version)
+        private async Task<MultiRoomBuild> BuildMultiRoomAsync(QuotationRequest request, IReadOnlyList<ScheduleInputRow>? totalRows, VersionTarget? version, bool preview)
         {
             string mode = MultiRoomQuotation.NormalizeMode(request.DiscountMode);
             bool total = mode == MultiRoomQuotation.Total;
             var rooms = request.Rooms!;
             if (MultiRoomQuotation.ValidateRooms(rooms) is string roomsError) throw new ArgumentException(roomsError);
             // Total mode: the combined table's months are a % for every room (an amount would come off each room).
-            if (total && request.Schedule != null && request.Schedule.Any(r => !string.Equals(r.DiscountType?.Trim(), RentSchedule.Percentage, StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(r.DiscountType?.Trim(), "Percent", StringComparison.OrdinalIgnoreCase)))
-                throw new ArgumentException("On a multi-room quotation with a discount on the total, enter each month's discount as a %.");
+            if (total && totalRows != null && totalRows.Any(r => !IsPercentType(r.DiscountType)))
+                throw new ArgumentException(TotalRowsPercentMessage);
             if (!await RoomsSetUpAsync() || !await ScheduleSetUpAsync())
                 throw new InvalidOperationException("Multi-room quotations are not set up yet (script MRQ_01).");
             SecurityDepositRules.EnsureValidMonths(request.SecurityDepositMonths);
@@ -836,15 +1067,49 @@ namespace WorkNest.Application.Services
                     decimal roomDeposit = offer != null
                         ? OfferPricing.Deposit(pr.SecurityDeposit, pr.SecurityDepositMonths, offer.DiscountType, offer.DiscountValue, offer.ApplyToDeposit)
                         : pr.SecurityDeposit;
-                    roomReq.Schedule = MultiRoomQuotation.RoomRowsFromTotal(request.Schedule, roomDeposit);
+                    roomReq.Schedule = MultiRoomQuotation.RoomRowsFromTotal(totalRows, roomDeposit);
                 }
                 RentScheduleDto sched;
                 try { sched = await BuildScheduleAsync(roomReq, pr, roomReq.Schedule, offer); }
                 catch (ArgumentException ex) when (!total) { throw new ArgumentException($"{pr.Space.SpaceName}: {ex.Message}"); }
-                if (sched.OverDiscountCap) throw new ArgumentException($"{pr.Space.SpaceName}: {DiscountCapMessage(sched)}");
+                if (sched.OverDiscountCap && !preview) throw new ArgumentException($"{pr.Space.SpaceName}: {DiscountCapMessage(sched)}");
                 schedules.Add(sched);
             }
             var combined = MultiRoomQuotation.Combine(schedules, mode);
+            return new MultiRoomBuild(mode, total, reqs, prs, pct, offer, schedules, combined);
+        }
+
+        private const string TotalRowsPercentMessage = "On a multi-room quotation with a discount on the total, enter each month's discount as a %.";
+
+        private static bool IsPercentType(string? type) =>
+            string.Equals(type?.Trim(), RentSchedule.Percentage, StringComparison.OrdinalIgnoreCase) || string.Equals(type?.Trim(), "Percent", StringComparison.OrdinalIgnoreCase);
+
+        private static QuotationRoomWrite RoomWrite(QuotationRoomDto room, RentScheduleDto schedule) => new()
+        {
+            SortOrder = room.SortOrder, SpaceId = room.SpaceId, OfferingTypeId = room.OfferingTypeId, Seats = room.Seats, PerSeatPrice = room.PerSeatPrice,
+            MonthlyPrice = room.MonthlyPrice, MaxDiscountPercent = room.MaxDiscountPercent, DiscountType = room.DiscountType, DiscountValue = room.DiscountValue,
+            SecurityDeposit = schedule.Totals.SecurityDeposit, Rows = RentSchedule.ToStored(schedule)
+        };
+
+        /// <summary>
+        /// The cap marks of a combined table: Total mode, the lowest room cap over the whole contract (every room has the same % each month); always
+        /// OverDiscountCap when any room's own table is over its cap.
+        /// </summary>
+        private static void CapCombined(RentScheduleDto combined, bool total, IReadOnlyList<RentScheduleDto> rooms, IReadOnlyList<decimal> caps)
+        {
+            if (total && caps.Count > 0) ApplyDiscountCap(combined, caps.Min());
+            combined.OverDiscountCap = combined.OverDiscountCap || rooms.Any(r => r.OverDiscountCap);
+        }
+
+        /// <summary>
+        /// A quotation for several rooms (script MRQ_01). Each room is priced and tabled exactly as a single room (the same offer on each); the header
+        /// holds the totals, WN_QuotationSchedule the row-by-row sum, and WN_QuotationRooms / WN_QuotationRoomSchedule each room and its table.
+        /// </summary>
+        private async Task<QuotationResponse> CreateMultiRoomAsync(QuotationRequest request, int? createdById, VersionTarget? version)
+        {
+            var build = await BuildMultiRoomAsync(request, request.Schedule, version, preview: false);
+            var (mode, total, reqs, prs, pct, offer, schedules, combined) = (build.Mode, build.Total, build.Reqs, build.Prs, build.Pct, build.Offer, build.Schedules, build.Combined);
+            var rooms = request.Rooms!;
             var t = combined.Totals;
             OfferSnapshot? offerSnapshot = offer != null && t.OfferDiscount > 0m ? TableSnapshot(offer, t) : null;
 
@@ -915,20 +1180,7 @@ namespace WorkNest.Application.Services
             int quotationId = Convert.ToInt32(result["Id"]);
 
             await _db.InsertQuotationDetailsAsync(quotationId, details, createdById);
-            var writes = schedules.Select((sched, i) => new QuotationRoomWrite
-            {
-                SortOrder = i + 1,
-                SpaceId = reqs[i].SpaceId,
-                OfferingTypeId = int.TryParse(prs[i].OfferingTypeDbValue, out var ot) ? ot : null,
-                Seats = prs[i].Capacity,
-                PerSeatPrice = prs[i].PerSeatBasePrice,
-                MonthlyPrice = prs[i].MonthlyBasePrice,
-                MaxDiscountPercent = prs[i].MaxDiscountCap,
-                DiscountType = total ? RentSchedule.Percentage : RentSchedule.NormalizeType(prs[i].DiscountType),
-                DiscountValue = total ? pct : prs[i].DiscountValue,
-                SecurityDeposit = sched.Totals.SecurityDeposit,
-                Rows = RentSchedule.ToStored(sched)
-            }).ToList();
+            var writes = schedules.Select((sched, i) => RoomWrite(build.Room(i), sched)).ToList();
             try
             {
                 // The header's amounts are the table's totals (a month edit in Total mode makes them differ from the % x the contract), as after a table edit.
@@ -1122,6 +1374,7 @@ namespace WorkNest.Application.Services
             await ApplyApprovalInfoAsync(dto);
             ChallanCalculationService.ApplyToQuotation(dto);
             await ApplyScheduleAsync(dto);
+            await ApplyRoomsAsync(dto);
 
             // Sent and still valid (ValidUntil is the last valid day, a Pakistan date): an expired quotation can no longer
             // be accepted or declined; IsExpired tells the customer why.
@@ -1481,10 +1734,11 @@ namespace WorkNest.Application.Services
             return (await CapLimitsAsync(q))?.MaxPercent;
         }
 
-        public async Task<(string From, string To, bool Changed)> ApplyDiscountEditAsync(int quotationId, string discountType, decimal discountValue, int? byUserId)
+        public async Task<(string From, string To, bool Changed)> ApplyDiscountEditAsync(int quotationId, string discountType, decimal discountValue, int? byUserId, int? roomSpaceId = null)
         {
             if (_approvals == null || !await ApprovalSetUpAsync()) throw new QuotationApprovalNotSetUpException();
             var q = await GetQuotationByIdAsync(quotationId) ?? throw new QuotationApprovalNotFoundException();
+            if (IsMultiRoom(q)) return await ApplyMultiRoomDiscountEditAsync(q, discountType, discountValue, roomSpaceId);
             var header = await _db.GetQuotationByIdAsync(quotationId) ?? throw new QuotationApprovalNotFoundException();
             var (curType, curValue) = QuotationApprovalRules.ManualDiscountOf(header);
             string type = QuotationApprovalRules.NormalizeType(discountType);

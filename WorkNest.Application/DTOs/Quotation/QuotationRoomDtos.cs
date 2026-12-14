@@ -52,4 +52,11 @@ namespace WorkNest.Application.DTOs.Quotation
         public decimal SecurityDeposit { get; set; }
         public IReadOnlyList<StoredScheduleRow> Rows { get; set; } = new List<StoredScheduleRow>();
     }
+
+    /// <summary>POST api/quotation/schedule-preview-rooms: the combined table (row-by-row sum) and each room with its own table. Nothing is saved.</summary>
+    public sealed class MultiRoomPreviewDto
+    {
+        public RentScheduleDto Combined { get; set; } = new();
+        public List<QuotationRoomDto> Rooms { get; set; } = new();
+    }
 }

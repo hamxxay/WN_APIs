@@ -302,7 +302,7 @@ namespace WorkNest.Application.Services
             {
                 if (request.DiscountValue.HasValue || !string.IsNullOrWhiteSpace(request.DiscountType))
                     throw new QuotationApprovalRuleException("This quotation has a rent schedule: change the discount in the schedule rows.");
-                var (scheduleChanged, summary) = await _quotations.ApplyScheduleEditAsync(quotationId, request.Schedule, caller.UserId);
+                var (scheduleChanged, summary) = await _quotations.ApplyScheduleEditAsync(quotationId, request.Schedule, caller.UserId, request.RoomSpaceId);
                 if (scheduleChanged)
                     await _repo.AddHistoryAsync(new QuotationHistoryWrite
                     {
@@ -321,7 +321,7 @@ namespace WorkNest.Application.Services
                 var (curType, curValue) = QuotationApprovalRules.ManualDiscountOf(header);
                 string newType = string.IsNullOrWhiteSpace(request.DiscountType) ? curType : QuotationApprovalRules.NormalizeType(request.DiscountType);
                 decimal newValue = request.DiscountValue ?? curValue;
-                var (from, to, changed) = await _quotations.ApplyDiscountEditAsync(quotationId, newType, newValue, caller.UserId);
+                var (from, to, changed) = await _quotations.ApplyDiscountEditAsync(quotationId, newType, newValue, caller.UserId, request.RoomSpaceId);
                 if (changed)
                     await _repo.AddHistoryAsync(new QuotationHistoryWrite
                     {

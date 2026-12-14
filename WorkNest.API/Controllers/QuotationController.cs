@@ -154,6 +154,39 @@ namespace WorkNest.API.Controllers
             }
         }
 
+        /// <summary>
+        /// The rent schedule of a multi-room form (2 or more rooms): the same body as schedule-preview plus rooms / discountMode. Returns the combined
+        /// table (row-by-row sum) and each room with its own table, priced exactly as saving would; nothing is saved. 400 with the reason, 503 before CQ_01.
+        /// </summary>
+        [HttpPost("api/quotation/schedule-preview-rooms")]
+        [Authorize(Roles = StaffRoles + ",sales_manager,SalesManager")]
+        [SalesManagerAllowed]
+        public async Task<IActionResult> SchedulePreviewRooms([FromBody] SchedulePreviewRequest request)
+        {
+            if (request == null) return BadRequest(ApiResponse.Fail("The request is empty."));
+            // Location-bound staff: only spaces of the locations they are assigned to (every room; same rule as creating a quotation).
+            if (User.IsLocationBoundRole())
+            {
+                var allowed = User.GetLocationIds();
+                var spaceIds = (request.Rooms ?? new List<QuotationRoomInput>()).Select(r => r.SpaceId).Append(request.SpaceId).Where(id => id > 0).Distinct();
+                foreach (var spaceId in spaceIds)
+                    if (await _db.GetSpaceLocationIdAsync(spaceId) is int spaceLocationId && !allowed.Contains(spaceLocationId))
+                        return BadRequest(ApiResponse.Fail("You can only create quotations for the locations you're assigned to."));
+            }
+            try
+            {
+                return Ok(ApiResponse.Ok(await _quotations.PreviewMultiRoomAsync(request)));
+            }
+            catch (RentScheduleNotSetUpException ex)
+            {
+                return StatusCode(StatusCodes.Status503ServiceUnavailable, ApiResponse.Fail(ex.Message));
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+            {
+                return BadRequest(ApiResponse.Fail(ex.Message));
+            }
+        }
+
         [AllowAnonymous]
         [HttpGet("api/quotation/offering-types")]
         [HttpGet("api/offering-types")]
