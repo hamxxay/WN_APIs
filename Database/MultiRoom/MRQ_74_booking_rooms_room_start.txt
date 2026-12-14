@@ -1,0 +1,44 @@
+-- =====================================================================================================================
+-- MRQ_74 dbo.WN_BookingRooms(@AsOf): a room's StartDate is its own start (multi-room stage 7, room transfer).
+--   A room transfer (MRQ_73) ends the old room the day before the effective date and makes a new room row that starts ON the
+--   effective date (WN_BookingDetails.StartDateTime). Until now every room row started at the booking's start (b.StartOn), so the
+--   new space would show as held from the booking's start: a false overlap with whoever held that space before.
+--   Change: StartDate = the day of the detail's StartDateTime when that day is AFTER the booking's start day AND the row was made
+--   by a room transfer (WN_BookingTransfers.NewBookingDetailId = d.Id), else b.StartOn as before. Rows made by the booking itself
+--   (MRQ_05) keep the booking's start, so they list exactly as today, also after the booking's start is edited (WN_Bookings_Update
+--   moves b.StartOn only, the details keep the quotation's StartDateTime).
+--   Everything else (EndDate, IsActive, the single-room fallback) is unchanged.
+-- Base: the current definition on SAC400 (OBJECT_DEFINITION, read 2026-12-14) = MRQ_04, blank lines removed.
+-- Needs MRQ_03, MRQ_04 and MRQ_71 (WN_BookingTransfers.NewBookingDetailId). Run it before MRQ_72 / MRQ_73 are used (the API checks for it).
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+-- Undo: run MRQ_04 again (it holds the earlier text), or save SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_BookingRooms')) first.
+-- =====================================================================================================================
+CREATE OR ALTER FUNCTION dbo.WN_BookingRooms (@AsOf DATE)
+RETURNS TABLE
+AS
+RETURN
+    SELECT b.Id AS BookingId,
+           d.Id AS BookingDetailId,
+           d.SpaceId AS SpaceId,
+           CASE WHEN d.StartDateTime IS NOT NULL AND b.StartOn IS NOT NULL AND CAST(d.StartDateTime AS DATE) > CAST(b.StartOn AS DATE)
+                     AND EXISTS (SELECT 1 FROM dbo.WN_BookingTransfers t WHERE t.NewBookingDetailId = d.Id)
+                THEN CAST(CAST(d.StartDateTime AS DATE) AS DATETIME2) ELSE b.StartOn END AS StartDate,
+           CASE WHEN d.RoomEndDate IS NULL THEN b.EndOn
+                WHEN b.EndOn IS NULL OR DATEADD(DAY, 1, CAST(d.RoomEndDate AS DATETIME2)) < b.EndOn THEN DATEADD(DAY, 1, CAST(d.RoomEndDate AS DATETIME2))
+                ELSE b.EndOn END AS EndDate,
+           CASE WHEN d.RoomEndDate IS NULL OR d.RoomEndDate >= ISNULL(@AsOf, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE)) THEN 1 ELSE 0 END AS IsActive
+    FROM dbo.WN_Bookings b
+    JOIN dbo.WN_BookingDetails d ON d.BookingGuid = b.IdGUID
+    WHERE d.IsDeleted = 0 AND d.SpaceId IS NOT NULL
+    UNION ALL
+    SELECT b.Id,
+           f.Id,
+           b.SpaceId,
+           b.StartOn,
+           b.EndOn,
+           1
+    FROM dbo.WN_Bookings b
+    OUTER APPLY (SELECT MIN(d.Id) AS Id FROM dbo.WN_BookingDetails d WHERE d.BookingGuid = b.IdGUID AND d.IsDeleted = 0) f
+    WHERE b.SpaceId IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM dbo.WN_BookingDetails d2 WHERE d2.BookingGuid = b.IdGUID AND d2.IsDeleted = 0 AND d2.SpaceId IS NOT NULL);

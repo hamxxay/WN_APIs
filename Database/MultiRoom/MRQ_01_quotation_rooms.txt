@@ -1,0 +1,67 @@
+-- =====================================================================================================================
+-- MRQ_01 Multi-room quotations: one quotation covering several rooms. Safe to run again: every step checks first.
+--   1. dbo.WN_QuotationRooms (new): one row per room of a multi-room quotation (space, seats, price, discount, deposit).
+--   2. dbo.WN_QuotationRoomSchedule (new): the month-by-month table of each room (same columns as WN_QuotationSchedule).
+--   3. dbo.WN_Quotations.DiscountMode (new, NULL): 'PerRoom' or 'Total' on a multi-room quotation; NULL = single room, as today.
+-- Needs CQ_01 (dbo.WN_QuotationSchedule). No stored procedure is changed, nothing existing is dropped or rewritten.
+-- The API works WITHOUT this script (single-room quotations behave as before; multi-room requests are refused until it has run).
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file in SSMS / DBeaver (select all, Execute): ONE batch (no GO).
+-- The first grid shows what exists now (save it as your record); the last grid shows the result (all 1).
+-- To undo: DROP TABLE dbo.WN_QuotationRoomSchedule; DROP TABLE dbo.WN_QuotationRooms;
+--          ALTER TABLE dbo.WN_Quotations DROP CONSTRAINT CK_WN_Quotations_DiscountMode; ALTER TABLE dbo.WN_Quotations DROP COLUMN DiscountMode;
+-- =====================================================================================================================
+-- Before (save this grid): 1 = already there
+SELECT CASE WHEN OBJECT_ID(N'dbo.WN_QuotationRooms', N'U') IS NOT NULL THEN 1 ELSE 0 END         AS Has_WN_QuotationRooms,
+       CASE WHEN OBJECT_ID(N'dbo.WN_QuotationRoomSchedule', N'U') IS NOT NULL THEN 1 ELSE 0 END  AS Has_WN_QuotationRoomSchedule,
+       CASE WHEN COL_LENGTH(N'dbo.WN_Quotations', N'DiscountMode') IS NOT NULL THEN 1 ELSE 0 END AS Has_DiscountMode;
+
+IF OBJECT_ID(N'dbo.WN_QuotationRooms', N'U') IS NULL
+    CREATE TABLE dbo.WN_QuotationRooms (
+        Id                 INT IDENTITY(1, 1) NOT NULL CONSTRAINT PK_WN_QuotationRooms PRIMARY KEY,
+        QuotationId        INT            NOT NULL CONSTRAINT FK_WN_QuotationRooms_Quotation REFERENCES dbo.WN_Quotations (Id),
+        SortOrder          INT            NOT NULL,
+        SpaceId            INT            NOT NULL,
+        OfferingTypeId     INT            NULL,
+        Seats              INT            NOT NULL,
+        PerSeatPrice       DECIMAL(18, 2) NOT NULL,
+        MonthlyPrice       DECIMAL(18, 2) NOT NULL,
+        MaxDiscountPercent DECIMAL(9, 4)  NOT NULL,
+        DiscountType       NVARCHAR(20)   NULL,
+        DiscountValue      DECIMAL(18, 4) NULL,
+        SecurityDeposit    DECIMAL(18, 2) NOT NULL,
+        CreatedOn          DATETIME       NOT NULL CONSTRAINT DF_WN_QuotationRooms_CreatedOn DEFAULT GETDATE(),
+        CONSTRAINT UQ_WN_QuotationRooms_Space UNIQUE (QuotationId, SpaceId),
+        CONSTRAINT UQ_WN_QuotationRooms_Sort UNIQUE (QuotationId, SortOrder)
+    );
+
+IF OBJECT_ID(N'dbo.WN_QuotationRoomSchedule', N'U') IS NULL
+    CREATE TABLE dbo.WN_QuotationRoomSchedule (
+        Id                INT IDENTITY(1, 1) NOT NULL CONSTRAINT PK_WN_QuotationRoomSchedule PRIMARY KEY,
+        QuotationRoomId   INT            NOT NULL CONSTRAINT FK_WN_QuotationRoomSchedule_Room REFERENCES dbo.WN_QuotationRooms (Id),
+        RowNo             INT            NOT NULL,
+        PeriodStart       DATE           NOT NULL,
+        PeriodEnd         DATE           NOT NULL,
+        MonthFraction     DECIMAL(9, 6)  NOT NULL,
+        MonthlyRent       DECIMAL(18, 2) NOT NULL,
+        ServiceCharge     DECIMAL(18, 2) NOT NULL,
+        RoomRent          DECIMAL(18, 2) NOT NULL,
+        DiscountType      NVARCHAR(20)   NOT NULL,
+        DiscountValue     DECIMAL(18, 4) NOT NULL,
+        DiscountAmount    DECIMAL(18, 2) NOT NULL,
+        OfferDiscount     DECIMAL(18, 2) NULL,
+        RentAfterDiscount DECIMAL(18, 2) NOT NULL,
+        Tax               DECIMAL(18, 2) NOT NULL,
+        SecurityDeposit   DECIMAL(18, 2) NULL,
+        Total             DECIMAL(18, 2) NOT NULL,
+        CONSTRAINT UQ_WN_QuotationRoomSchedule_Row UNIQUE (QuotationRoomId, RowNo),
+        CONSTRAINT CK_WN_QuotationRoomSchedule_DiscountType CHECK (DiscountType IN (N'Percentage', N'Amount'))
+    );
+
+IF COL_LENGTH(N'dbo.WN_Quotations', N'DiscountMode') IS NULL
+    ALTER TABLE dbo.WN_Quotations ADD DiscountMode NVARCHAR(10) NULL CONSTRAINT CK_WN_Quotations_DiscountMode CHECK (DiscountMode IN (N'PerRoom', N'Total'));
+
+-- After: all 1
+SELECT CASE WHEN OBJECT_ID(N'dbo.WN_QuotationRooms', N'U') IS NOT NULL THEN 1 ELSE 0 END         AS Has_WN_QuotationRooms,
+       CASE WHEN OBJECT_ID(N'dbo.WN_QuotationRoomSchedule', N'U') IS NOT NULL THEN 1 ELSE 0 END  AS Has_WN_QuotationRoomSchedule,
+       CASE WHEN COL_LENGTH(N'dbo.WN_Quotations', N'DiscountMode') IS NOT NULL THEN 1 ELSE 0 END AS Has_DiscountMode;

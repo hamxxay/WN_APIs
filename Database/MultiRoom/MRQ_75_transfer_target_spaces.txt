@@ -1,0 +1,50 @@
+-- =====================================================================================================================
+-- MRQ_75 dbo.WN_Booking_GetAvailableTargetSpaces: the "target space free?" test reads dbo.WN_BookingRooms, so every room of a multi-room booking counts
+-- (multi-room stage 7, ruling S7-R2; the stage 6 inventory listed this procedure). For a single-room booking the function returns
+-- that booking's own SpaceId, StartOn and EndOn, so the result is exactly what it is today. The comparisons are kept as they are
+-- (only bk.SpaceId / StartOn / EndOn become br.SpaceId / StartDate / EndDate). Nothing else in the procedure changes.
+-- The booking's own rooms stay excluded (@ExcludeBookingId); the API drops them from a room transfer's list.
+-- Base: the current definition on SAC400 (OBJECT_DEFINITION, read 2026-12-14), blank lines removed. Existing SET XACT_ABORT /
+-- RAISERROR lines are kept as they are.
+-- Needs MRQ_04 (+ MRQ_74). Live may differ from test: this file replaces the whole procedure, so compare live's text with this base first.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+-- Undo: before running, save SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Booking_GetAvailableTargetSpaces')) and run that text back.
+-- =====================================================================================================================
+-- =========================================================================================
+-- Stored Procedure: dbo.WN_Booking_GetAvailableTargetSpaces
+-- Returns available target spaces in a location for the remaining booking term
+-- =========================================================================================
+CREATE OR ALTER PROCEDURE dbo.WN_Booking_GetAvailableTargetSpaces
+    @LocationId         INT,
+    @EffectiveDate      DATE,
+    @EndDate            DATE,
+    @ExcludeBookingId   INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT
+        s.Id AS SpaceId,
+        s.Name AS SpaceName,
+        s.Code AS SpaceCode,
+        s.LocationId,
+        l.Name AS LocationName,
+        CAST(ISNULL(s.Capacity, 1) AS INT) AS Capacity,
+        ISNULL(s.Price, 0.00) AS MonthlyRate,
+        ISNULL(s.MaxDiscountPercent, 10.00) AS MaxDiscountPercent
+    FROM dbo.WN_Spaces s WITH (NOLOCK)
+    JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
+    WHERE s.LocationId = @LocationId
+      AND ISNULL(s.IsActive, 1) = 1
+      AND NOT EXISTS (
+          SELECT 1 FROM dbo.WN_Bookings bk WITH (NOLOCK)
+          JOIN dbo.WN_BookingRooms(@EffectiveDate) br ON br.BookingId = bk.Id
+          WHERE br.SpaceId = s.Id
+            AND ISNULL(bk.IsDeleted, 0) = 0
+            AND bk.BookingStatusId IN (1, 2, 5, 33)
+            AND bk.Id <> @ExcludeBookingId
+            AND CAST(@EffectiveDate AS DATETIME2) < br.EndDate
+            AND CAST(@EndDate AS DATETIME2) > br.StartDate
+      )
+    ORDER BY s.Name ASC;
+END;

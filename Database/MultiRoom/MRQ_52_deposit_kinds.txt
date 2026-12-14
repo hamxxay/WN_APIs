@@ -1,0 +1,78 @@
+-- =====================================================================================================================
+-- MRQ_52 Deposit request kinds (stage 5, end one room). Table changes to the SDA_01 tables only; no procedure is changed here.
+--   1. dbo.WN_SecurityDepositAdjustments:
+--        + Kind NVARCHAR(20) NULL CHECK (Kind IN ('RoomEndAdjust','Refund')). NULL = today's invoice adjustment (unchanged).
+--        + BookingRoomEndId INT NULL (the WN_BookingRoomEnds row that raised the request).
+--        InvoiceId and TopUpDueOn become NULL-able (a Refund has no invoice, a room-end request has no top-up).
+--        UX_WN_SDA_OpenPerInvoice is recreated with "AND InvoiceId IS NOT NULL" (same rows as today: every row today has an invoice).
+--   2. dbo.WN_SecurityDepositMovements:
+--        InvoiceId becomes NULL-able (a 'Refund' movement has no invoice).
+--        CK_WN_SDM_Type becomes MovementType IN ('Adjustment','TopUpRestore','Refund').
+-- Existing rows are not changed: every existing request keeps Kind = NULL and behaves exactly as today.
+-- Needs SDA_01 (Database/SecurityDeposit/SDA_01_adjust_deposit_against_invoice.txt). If the first grid shows
+--   Has_SDA_Adjustments = 0 or Has_SDA_Movements = 0, STOP and run SDA_01 first (this script would fail on the missing table).
+-- Run order: MRQ_51, MRQ_52, then MRQ_53 .. MRQ_57.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch (no GO). Safe to run again.
+-- The first grid shows what exists now (save it as your record); the last grid shows the result (all 1).
+-- To undo (only while no row has Kind set / InvoiceId NULL / a 'Refund' movement):
+--   DROP INDEX UX_WN_SDA_OpenPerInvoice ON dbo.WN_SecurityDepositAdjustments;
+--   ALTER TABLE dbo.WN_SecurityDepositAdjustments ALTER COLUMN InvoiceId INT NOT NULL;
+--   ALTER TABLE dbo.WN_SecurityDepositAdjustments ALTER COLUMN TopUpDueOn DATE NOT NULL;
+--   CREATE UNIQUE INDEX UX_WN_SDA_OpenPerInvoice ON dbo.WN_SecurityDepositAdjustments (InvoiceId) WHERE Status IN ('Pending','Approved');
+--   ALTER TABLE dbo.WN_SecurityDepositAdjustments DROP CONSTRAINT CK_WN_SDA_Kind;
+--   ALTER TABLE dbo.WN_SecurityDepositAdjustments DROP COLUMN Kind, BookingRoomEndId;
+--   ALTER TABLE dbo.WN_SecurityDepositMovements ALTER COLUMN InvoiceId INT NOT NULL;
+--   ALTER TABLE dbo.WN_SecurityDepositMovements DROP CONSTRAINT CK_WN_SDM_Type;
+--   ALTER TABLE dbo.WN_SecurityDepositMovements ADD CONSTRAINT CK_WN_SDM_Type CHECK (MovementType IN ('Adjustment','TopUpRestore'));
+-- =====================================================================================================================
+-- Before (save this grid): 1 = already there / already done
+SELECT CASE WHEN OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments', N'U') IS NOT NULL THEN 1 ELSE 0 END AS Has_SDA_Adjustments,
+       CASE WHEN OBJECT_ID(N'dbo.WN_SecurityDepositMovements', N'U') IS NOT NULL THEN 1 ELSE 0 END AS Has_SDA_Movements,
+       CASE WHEN COL_LENGTH(N'dbo.WN_SecurityDepositAdjustments', N'Kind') IS NOT NULL THEN 1 ELSE 0 END AS Has_Kind,
+       CASE WHEN COL_LENGTH(N'dbo.WN_SecurityDepositAdjustments', N'BookingRoomEndId') IS NOT NULL THEN 1 ELSE 0 END AS Has_BookingRoomEndId,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND name = N'InvoiceId' AND is_nullable = 1) THEN 1 ELSE 0 END AS SDA_InvoiceId_Nullable,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND name = N'TopUpDueOn' AND is_nullable = 1) THEN 1 ELSE 0 END AS SDA_TopUpDueOn_Nullable,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND name = N'UX_WN_SDA_OpenPerInvoice' AND filter_definition LIKE N'%InvoiceId%IS NOT NULL%') THEN 1 ELSE 0 END AS UX_OpenPerInvoice_New,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositMovements') AND name = N'InvoiceId' AND is_nullable = 1) THEN 1 ELSE 0 END AS SDM_InvoiceId_Nullable,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(N'dbo.WN_SecurityDepositMovements') AND name = N'CK_WN_SDM_Type' AND definition LIKE N'%Refund%') THEN 1 ELSE 0 END AS SDM_Type_Has_Refund;
+
+-- 1. dbo.WN_SecurityDepositAdjustments
+IF COL_LENGTH(N'dbo.WN_SecurityDepositAdjustments', N'Kind') IS NULL
+    ALTER TABLE dbo.WN_SecurityDepositAdjustments ADD Kind NVARCHAR(20) NULL CONSTRAINT CK_WN_SDA_Kind CHECK (Kind IN ('RoomEndAdjust', 'Refund'));
+
+IF COL_LENGTH(N'dbo.WN_SecurityDepositAdjustments', N'BookingRoomEndId') IS NULL
+    ALTER TABLE dbo.WN_SecurityDepositAdjustments ADD BookingRoomEndId INT NULL;
+
+IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND name = N'InvoiceId' AND is_nullable = 0)
+BEGIN
+    IF EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND name = N'UX_WN_SDA_OpenPerInvoice')
+        DROP INDEX UX_WN_SDA_OpenPerInvoice ON dbo.WN_SecurityDepositAdjustments;
+    ALTER TABLE dbo.WN_SecurityDepositAdjustments ALTER COLUMN InvoiceId INT NULL;
+END
+IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND name = N'TopUpDueOn' AND is_nullable = 0)
+    ALTER TABLE dbo.WN_SecurityDepositAdjustments ALTER COLUMN TopUpDueOn DATE NULL;
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND name = N'UX_WN_SDA_OpenPerInvoice')
+    CREATE UNIQUE INDEX UX_WN_SDA_OpenPerInvoice ON dbo.WN_SecurityDepositAdjustments (InvoiceId) WHERE Status IN ('Pending', 'Approved') AND InvoiceId IS NOT NULL;
+
+-- 2. dbo.WN_SecurityDepositMovements
+IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositMovements') AND name = N'InvoiceId' AND is_nullable = 0)
+    ALTER TABLE dbo.WN_SecurityDepositMovements ALTER COLUMN InvoiceId INT NULL;
+
+IF EXISTS (SELECT 1 FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(N'dbo.WN_SecurityDepositMovements') AND name = N'CK_WN_SDM_Type' AND definition NOT LIKE N'%Refund%')
+    ALTER TABLE dbo.WN_SecurityDepositMovements DROP CONSTRAINT CK_WN_SDM_Type;
+
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(N'dbo.WN_SecurityDepositMovements') AND name = N'CK_WN_SDM_Type')
+    ALTER TABLE dbo.WN_SecurityDepositMovements ADD CONSTRAINT CK_WN_SDM_Type CHECK (MovementType IN ('Adjustment', 'TopUpRestore', 'Refund'));
+
+-- After: all 1
+SELECT CASE WHEN OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments', N'U') IS NOT NULL THEN 1 ELSE 0 END AS Has_SDA_Adjustments,
+       CASE WHEN OBJECT_ID(N'dbo.WN_SecurityDepositMovements', N'U') IS NOT NULL THEN 1 ELSE 0 END AS Has_SDA_Movements,
+       CASE WHEN COL_LENGTH(N'dbo.WN_SecurityDepositAdjustments', N'Kind') IS NOT NULL THEN 1 ELSE 0 END AS Has_Kind,
+       CASE WHEN COL_LENGTH(N'dbo.WN_SecurityDepositAdjustments', N'BookingRoomEndId') IS NOT NULL THEN 1 ELSE 0 END AS Has_BookingRoomEndId,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND name = N'InvoiceId' AND is_nullable = 1) THEN 1 ELSE 0 END AS SDA_InvoiceId_Nullable,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND name = N'TopUpDueOn' AND is_nullable = 1) THEN 1 ELSE 0 END AS SDA_TopUpDueOn_Nullable,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND name = N'UX_WN_SDA_OpenPerInvoice' AND filter_definition LIKE N'%InvoiceId%IS NOT NULL%') THEN 1 ELSE 0 END AS UX_OpenPerInvoice_New,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositMovements') AND name = N'InvoiceId' AND is_nullable = 1) THEN 1 ELSE 0 END AS SDM_InvoiceId_Nullable,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(N'dbo.WN_SecurityDepositMovements') AND name = N'CK_WN_SDM_Type' AND definition LIKE N'%Refund%') THEN 1 ELSE 0 END AS SDM_Type_Has_Refund;

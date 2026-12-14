@@ -1,0 +1,47 @@
+-- =====================================================================================================================
+-- MRQ_65_02: dbo.WN_Attendance_GetRooms (Procedure) - category and location come from the detail room's space (COALESCE(bd.SpaceId, b.SpaceId)).
+-- Multi-room booking stage 6, Task 7 (the rest). Every changed line carries -- MRQ_6.
+-- Single-room bookings: the room columns are NULL on every existing detail row, so COALESCE gives b.SpaceId; rows stay one per detail. All rooms are at one location, so LocationId is the same either way.
+-- Base: the current definition on SAC400 (sys.sql_modules, read 2026-12-14), blank lines removed (DBeaver); header made CREATE OR ALTER. Existing comments kept.
+-- Run order: MRQ_03 first (needs WN_BookingDetails.SpaceId). Needs no other MRQ file.
+-- BEFORE YOU RUN: save the current text as the undo copy:
+--   SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Attendance_GetRooms'))
+-- Test database (SAC400) first, then live. Run the whole file as ONE batch. Live may differ from test: this file replaces the whole
+-- procedure, so compare live's text with this base first.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_Attendance_GetRooms]
+(
+	 @CustomerId int
+	,@From date = NULL
+	,@To date = NULL
+)
+AS
+BEGIN
+	-- ATT_01: the customer's booked rooms (every booking, also ended / cancelled ones, not rejected or no show) whose
+	-- dates overlap @From .. @To (NULL = no limit), with the space category and the location of the booked space.
+	-- SpaceCode / SpaceName come from the booking detail, as the fingerprint enrolment matches room machines with them.
+	SET NOCOUNT ON;
+	SELECT
+		 bd.Id AS BookingDetailId
+		,b.Id AS BookingId
+		,bd.SpaceName
+		,bd.SpaceCode
+		,COALESCE(sc.Code, bd.SpaceCategory) AS CategoryCode
+		,s.LocationId
+		,CAST(bd.StartDateTime AS date) AS StartDate
+		,CAST(bd.EndDateTime AS date) AS EndDate
+	FROM dbo.WN_Customers c WITH (NOLOCK) JOIN
+		dbo.WN_Bookings b WITH (NOLOCK) ON (NULLIF(b.CustomerCode, N'') IS NOT NULL AND b.CustomerCode=c.Code)
+			OR (NULLIF(b.CustomerCode, N'') IS NULL AND b.UserId=c.UserId) JOIN
+		dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.BookingGuid=b.IdGUID AND bd.IsDeleted=0 LEFT JOIN
+		dbo.WN_Spaces s WITH (NOLOCK) ON s.Id=COALESCE(bd.SpaceId, b.SpaceId) /* MRQ_6: the room's own space (extra rooms of a multi-room booking) */ LEFT JOIN
+		dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id=s.SpaceTypeId LEFT JOIN
+		dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id=st.CategoryId
+	WHERE c.Id=@CustomerId
+		AND ISNULL(b.IsDeleted, 0)=0
+		AND b.BookingStatusId NOT IN (3, 6) -- rejected / no show: never occupied
+		AND (bd.FeeType IS NULL OR bd.FeeType LIKE N'%Rent%' OR (bd.SpaceId IS NOT NULL AND b.DiscountMode IS NOT NULL))
+		AND (@From IS NULL OR bd.EndDateTime IS NULL OR bd.EndDateTime >= @From)
+		AND (@To IS NULL OR bd.StartDateTime IS NULL OR bd.StartDateTime < DATEADD(DAY, 1, @To))
+	ORDER BY bd.StartDateTime, bd.Id;
+END;

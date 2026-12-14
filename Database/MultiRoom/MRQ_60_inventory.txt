@@ -1,0 +1,190 @@
+-- MRQ_60 (stage 6, Task 1): inventory check. READ-ONLY: SELECTs only, changes nothing.
+-- Run on SAC400, then live. Save every grid to Database/MultiRoom/MRQ_60_output_<db>.txt.
+-- Grid 1  Stage 3 readiness (every row must have Ready = 1 before stage 6 SQL is run)
+-- Grid 2  Every module whose text contains WN_Bookings and .SpaceId, with its plan class (UNLISTED = not in the plan)
+-- Grid 3  Multi-room bookings on this database (DiscountMode IS NOT NULL); empty with a note until MRQ_03 has run
+-- Grid 3 reads the MRQ_03 columns through EXEC so the script still compiles on a database where MRQ_03 has not run yet.
+SELECT Item, Kind, Ready
+FROM (
+    SELECT N'dbo.WN_BookingRooms (MRQ_04)' AS Item, N'function' AS Kind,
+           CASE WHEN OBJECT_ID(N'dbo.WN_BookingRooms', N'IF') IS NOT NULL THEN 1 ELSE 0 END AS Ready, 1 AS Ord
+    UNION ALL SELECT N'WN_BookingDetails.SpaceId', N'column', CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'SpaceId') IS NOT NULL THEN 1 ELSE 0 END, 2
+    UNION ALL SELECT N'WN_BookingDetails.Seats', N'column', CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'Seats') IS NOT NULL THEN 1 ELSE 0 END, 2
+    UNION ALL SELECT N'WN_BookingDetails.MonthlyRent', N'column', CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'MonthlyRent') IS NOT NULL THEN 1 ELSE 0 END, 2
+    UNION ALL SELECT N'WN_BookingDetails.DiscountType', N'column', CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'DiscountType') IS NOT NULL THEN 1 ELSE 0 END, 2
+    UNION ALL SELECT N'WN_BookingDetails.DiscountValue', N'column', CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'DiscountValue') IS NOT NULL THEN 1 ELSE 0 END, 2
+    UNION ALL SELECT N'WN_BookingDetails.RoomStatus', N'column', CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'RoomStatus') IS NOT NULL THEN 1 ELSE 0 END, 2
+    UNION ALL SELECT N'WN_BookingDetails.RoomEndDate', N'column', CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'RoomEndDate') IS NOT NULL THEN 1 ELSE 0 END, 2
+    UNION ALL SELECT N'WN_Bookings.DiscountMode', N'column', CASE WHEN COL_LENGTH(N'dbo.WN_Bookings', N'DiscountMode') IS NOT NULL THEN 1 ELSE 0 END, 2
+    UNION ALL SELECT N'WN_Bookings.DiscountPercent', N'column', CASE WHEN COL_LENGTH(N'dbo.WN_Bookings', N'DiscountPercent') IS NOT NULL THEN 1 ELSE 0 END, 2
+    UNION ALL
+    SELECT p.Name, N'procedure reads WN_BookingRooms (MRQ_06-MRQ_13)',
+           CASE WHEN OBJECT_DEFINITION(OBJECT_ID(N'dbo.' + p.Name)) LIKE N'%WN[_]BookingRooms%' THEN 1 ELSE 0 END, 3
+    FROM (VALUES (N'WN_Bookings_Insert'), (N'WN_Bookings_InsertSmart'), (N'WN_Bookings_GetSmartAvailable'),
+                 (N'WN_Bookings_GetAvailableSpaces'), (N'WN_Bookings_GetAvailableSpacesForReassignment'),
+                 (N'WN_Spaces_GetAvailable'), (N'WN_Bookings_Update'), (N'WN_Bookings_Reassign')) AS p(Name)
+) AS g
+ORDER BY g.Ord, g.Item;
+SELECT o.name AS ObjectName, o.type_desc AS ObjectType, o.modify_date AS ModifyDate,
+       COALESCE(pc.PlanClass, N'UNLISTED') AS PlanClass
+FROM sys.sql_modules AS m
+JOIN sys.objects AS o ON o.object_id = m.object_id
+LEFT JOIN (VALUES
+        (N'WN_Dash_LiveBookings', N'Move-3'),
+        (N'WN_Dash_SpaceStates', N'Move-3'),
+        (N'WN_Dash_OverviewSpaces', N'Move-3'),
+        (N'WN_Spaces_GetList', N'Move-3'),
+        (N'WN_Spaces_GetAvailabilityCounts', N'Move-3'),
+        (N'WN_SpaceConfig_GetSpaceStatus', N'Move-3'),
+        (N'WN_SpaceConfig_DeleteSpaces', N'Move-3'),
+        (N'WN_Bookings_GetCalendar', N'Move-3'),
+        (N'WN_RoleDashboard_GetLocationComparison', N'Move-3'),
+        (N'WN_Reports_GetForecast', N'Move-3'),
+        (N'WN_Dash_SpaceInventory', N'Move-3'),
+        (N'WN_Dash_SpaceTypeDetails', N'Move-3'),
+        (N'WN_Dash_SpaceTypeSummary', N'Move-3'),
+        (N'WN_Ceo_RoomReport', N'Move-5'),
+        (N'WN_Ceo_Seats', N'Move-5'),
+        (N'WN_Ceo_Discounts', N'Move-5'),
+        (N'WN_Ceo_Records_Spaces', N'Move-5'),
+        (N'WN_Ceo_Dashboard', N'Move-6'),
+        (N'WN_Ceo_Breakdown', N'Move-6'),
+        (N'WN_SalesMgr_Dashboard', N'Move-6'),
+        (N'WN_Announcements_Create', N'Move-7'),
+        (N'WN_Attendance_GetRooms', N'Move-7'),
+        (N'WN_Customers_GetOverview', N'Move-7'),
+        (N'WN_BookingEmployees_Get', N'Move-7'),
+        (N'WN_RecordScope_GetEntityLocations', N'Keep-L'),
+        (N'WN_RecordScope_GetPaymentIdsInLocations', N'Keep-L'),
+        (N'WN_Customers_CheckLocationAccess', N'Keep-L'),
+        (N'WN_Customers_GetKycList', N'Keep-L'),
+        (N'WN_Customers_GetListFiltered', N'Keep-L'),
+        (N'WN_Agreements_GetList', N'Keep-L'),
+        (N'WN_Payments_GetMyList', N'Keep-L'),
+        (N'WN_Challan_Search', N'Keep-L'),
+        (N'WN_Invoices_GetList', N'Keep-L'),
+        (N'WN_Invoices_GetApprovalQueue', N'Keep-L'),
+        (N'WN_Invoices_GetPendingApprovalLocationSummary', N'Keep-L'),
+        (N'WN_Invoices_GetSummary', N'Keep-L'),
+        (N'WN_GetInvoicesList', N'Keep-L'),
+        (N'WN_GetInvoicesListFiltered', N'Keep-L'),
+        (N'WN_CustomInvoice_GetBookings', N'Keep-L'),
+        (N'WN_CustomInvoice_GetList', N'Keep-L'),
+        (N'WN_CustomersVendors_SyncOnInvoice', N'Keep-L'),
+        (N'WN_FeeReceipts_GetById', N'Keep-L'),
+        (N'WN_FeeReceipts_GetList', N'Keep-L'),
+        (N'WN_FeeReceipts_GetUnpaidInvoices', N'Keep-L'),
+        (N'WN_FeeReceipts_Insert', N'Keep-L'),
+        (N'WN_FeeReceipts_PostVoucher', N'Keep-L'),
+        (N'WN_FeeReceipts_Void', N'Keep-L'),
+        (N'WN_OneBill_ClaimInvoice', N'Keep-L'),
+        (N'WN_OneBill_GetPending', N'Keep-L'),
+        (N'WN_Dash_OverviewBookings', N'Keep-L'),
+        (N'WN_Dash_OverviewInvoices', N'Keep-L'),
+        (N'WN_Ceo_Received', N'Keep-L'),
+        (N'WN_Ceo_Records_Invoices', N'Keep-L'),
+        (N'WN_Ceo_Records_Receipts', N'Keep-L'),
+        (N'WN_Ceo_Records_Bookings', N'Keep-L'),
+        (N'WN_Ceo_Records_Sales', N'Keep-L'),
+        (N'WN_Ceo_Records_Leases', N'Keep-L'),
+        (N'WN_SalesMgr_Breakdown', N'Keep-L'),
+        (N'WN_SalesMgr_Records_Bookings', N'Keep-L'),
+        (N'WN_SalesMgr_Records_Leases', N'Keep-L'),
+        (N'WN_RoleDashboard_GetSales', N'Keep-L'),
+        (N'WN_RoleDashboard_GetTeam', N'Keep-L'),
+        (N'WN_Reports_GetWeeklyExtras', N'Keep-L'),
+        (N'WN_Dashboard_GetCustomerBalances', N'Keep-L'),
+        (N'WN_vw_BookingSummary', N'Keep-L'),
+        (N'WN_BookingDetails_GetByBooking', N'Keep-L'),
+        (N'WN_BookingDetails_GetList', N'Keep-L'),
+        (N'WN_Bookings_GetByGuid', N'Keep-L'),
+        (N'WN_Bookings_GetByChallan', N'Keep-L'),
+        (N'WN_Bookings_GetListByUserId', N'Keep-L'),
+        (N'WN_Users_GetHistory', N'Keep-L'),
+        (N'WN_Booking_Create', N'Unused'),
+        (N'WN_CreateBookingWithAutoAssignment', N'Unused'),
+        (N'WN_Booking_CheckOverlap', N'Unused'),
+        (N'WN_GetAvailableSpaces', N'Unused'),
+        (N'WN_Booking_GetAvailableSpaces', N'Unused'),
+        (N'WN_Booking_AssignClosestSpace', N'Unused'),
+        (N'WN_Spaces_GetAvailableByType', N'Unused'),
+        (N'WN_Spaces_GetVacant', N'Unused'),
+        (N'WN_Bookings_GetBySpaceGuid', N'Unused'),
+        (N'WN_Bookings_Insert', N'S3'),
+        (N'WN_Bookings_InsertSmart', N'S3'),
+        (N'WN_Bookings_GetSmartAvailable', N'S3'),
+        (N'WN_Bookings_GetAvailableSpaces', N'S3'),
+        (N'WN_Bookings_GetAvailableSpacesForReassignment', N'S3'),
+        (N'WN_Spaces_GetAvailable', N'S3'),
+        (N'WN_Bookings_Update', N'S3'),
+        (N'WN_Bookings_Reassign', N'S3'),
+        (N'WN_Bookings_UpdateSecurityDeposit', N'S3'),
+        (N'WN_Invoice_CreateRecurring', N'S4'),
+        (N'WN_Invoice_CreateRecurring_Test', N'S4'),
+        (N'WN_RecurringInvoice_GenerateMonthlyInvoices', N'S4'),
+        (N'WN_Invoices_Insert', N'S4'),
+        (N'WN_Billing_GetDueBookings', N'S4'),
+        (N'WN_CustomInvoice_Insert', N'S4'),
+        (N'WN_GetBookingInvoiceDetails', N'S4'),
+        (N'WN_GetInvoiceDetailsById', N'S4'),
+        (N'WN_GetInvoiceEmailData', N'S4'),
+        (N'WN_GetStatementInvoicePdfData', N'S4'),
+        (N'WN_GetCustomerSTInvoiceByPublicId', N'S4'),
+        (N'WN_AccessCards_PopulateAllBookings', N'S5'),
+        (N'WN_HIK_Sync_Booking_Get', N'S5'),
+        (N'WN_HIK_Sync_Booking_GetNext', N'S5'),
+        (N'WN_AccessOfficer_Lookup', N'S5'),
+        (N'WN_AttendantCapacityRequest_List', N'S5'),
+        (N'WN_Booking_TransferPreview', N'S7'),
+        (N'WN_Booking_TransferSpace', N'S7'),
+        (N'WN_MeetingRooms_BookFree', N'Never'),
+        (N'WN_MeetingRooms_GetEntitlement', N'Never'),
+        (N'WN_MeetingRooms_GetMyFree', N'Never'),
+        (N'WN_MeetingRooms_GetRooms', N'Never'),
+        (N'WN_Bookings_InsertFreeMeetingRoom', N'Never'),
+        (N'WN_BookingMeetingRoomEntitlements_GetActive', N'Never'),
+        -- added by Task 1 (found UNLISTED on SAC400 and classified Rule L: location or label only)
+        (N'WN_Attendance_GetCustomers', N'Keep-L'),
+        (N'WN_Booking_GetActiveForTransfer', N'Keep-L'),
+        (N'WN_Booking_GetTransferBookingSummary', N'Keep-L'),
+        (N'WN_Ceo_Records_Quotations', N'Keep-L'),
+        (N'WN_Challan_SearchScoped', N'Keep-L'),
+        (N'WN_Customers_SearchScoped', N'Keep-L'),
+        (N'WN_Dashboard_NewBookings', N'Keep-L'),
+        (N'WN_FeeReceipt_MonthPlan', N'Keep-L'),
+        (N'WN_FeeReceipts_GetInvoiceHeads', N'Keep-L'),
+        (N'WN_Memberships_GetListScoped', N'Keep-L'),
+        (N'WN_NoticePeriods_GetCustomerList', N'Keep-L'),
+        (N'WN_NoticePeriods_GetStaffList', N'Keep-L'),
+        (N'WN_NoticePeriods_Issue', N'Keep-L'),
+        (N'WN_NoticePeriods_Submit', N'Keep-L'),
+        (N'WN_NoticeSettlement_GetPreCheck', N'Keep-L'),
+        (N'WN_NoticeSettlement_Save', N'Keep-L'),
+        (N'WN_OneTimeDiscounts_Cancel', N'Keep-L'),
+        (N'WN_OneTimeDiscounts_GetByBooking', N'Keep-L'),
+        (N'WN_OneTimeDiscounts_Preview', N'Keep-L'),
+        (N'WN_PartnerOffers_GetForCustomer', N'Keep-L'),
+        (N'WN_Payments_GetListFiltered', N'Keep-L'),
+        (N'WN_SalesMgr_Records_Quotations', N'Keep-L'),
+        (N'WN_SecurityDeposit_CustomerDetailScoped', N'Keep-L'),
+        (N'WN_SecurityDeposit_CustomerLookupScoped', N'Keep-L'),
+        (N'WN_SecurityDeposit_CustomerReportScoped', N'Keep-L'),
+        (N'WN_TransferRequest_Create', N'Keep-L'),
+        (N'WN_TransferRequest_ListSending', N'Keep-L')
+) AS pc(Name, PlanClass) ON pc.Name = o.name
+WHERE m.definition LIKE N'%WN[_]Bookings%' AND m.definition LIKE N'%.SpaceId%'
+ORDER BY CASE WHEN pc.PlanClass IS NULL THEN 0 ELSE 1 END, pc.PlanClass, o.name;
+IF COL_LENGTH(N'dbo.WN_Bookings', N'DiscountMode') IS NOT NULL AND COL_LENGTH(N'dbo.WN_BookingDetails', N'RoomStatus') IS NOT NULL
+    EXEC (N'SELECT b.Id AS BookingId, s.LocationId, b.BookingStatusId AS StatusId, st.Code AS StatusCode,
+       (SELECT COUNT(*) FROM dbo.WN_BookingDetails d WHERE d.BookingGuid = b.IdGUID AND d.SpaceId IS NOT NULL) AS DetailRooms,
+       (SELECT COUNT(*) FROM dbo.WN_BookingDetails d WHERE d.BookingGuid = b.IdGUID AND d.SpaceId IS NOT NULL AND d.RoomStatus = ''Ended'') AS EndedRooms
+FROM dbo.WN_Bookings b
+LEFT JOIN dbo.WN_Spaces s ON s.Id = b.SpaceId
+LEFT JOIN dbo.WN_BookingStatuses st ON st.Id = b.BookingStatusId
+WHERE b.DiscountMode IS NOT NULL
+ORDER BY b.Id');
+ELSE
+    SELECT CAST(NULL AS INT) AS BookingId, CAST(NULL AS INT) AS LocationId, CAST(NULL AS INT) AS StatusId,
+           CAST(NULL AS NVARCHAR(50)) AS StatusCode, CAST(NULL AS INT) AS DetailRooms, CAST(NULL AS INT) AS EndedRooms,
+           N'MRQ_03 has not run on this database (DiscountMode / RoomStatus missing)' AS Note
+    WHERE 1 = 0 OR 1 = 1;

@@ -1,0 +1,42 @@
+-- =====================================================================================================================
+-- MRQ_61 dbo.WN_BookingRoomLines(@AsOf): the reporting view of rooms (inline table function). One row per room of a booking.
+--   Reads dbo.WN_BookingRooms(@AsOf) (MRQ_04, the one place that lists a booking's rooms) and adds per-room money and seats
+--   from the detail row. A single-room booking keeps MRQ_04's fallback row (b.SpaceId, b.StartOn, b.EndOn) with NULL room money
+--   and IsDetailRoom = 0, so every report that moves to this function computes exactly what it did before (Rule I).
+--   Columns: BookingId, BookingDetailId, SpaceId, IsActive (from MRQ_04), RoomStartOn, RoomEndOn, IsDetailRoom,
+--            RoomSeats, RoomMonthlyRent, RoomNetMonthly, RoomShare (the room's share of the booking's rent, 1 when no detail room), RoomCount.
+--   RoomNetMonthly: Total mode = rent less the booking's DiscountPercent; PerRoom 'Percentage' / 'Amount' = rent less the room's own discount; else rent.
+--   Nothing is filtered by @AsOf here (it only decides IsActive); callers keep filtering WN_Bookings status / IsDeleted as today.
+-- Needs MRQ_03 and MRQ_04. Run order: MRQ_61 before the rest of stage 6 (MRQ_62 onward).
+-- New function, nothing existing is changed.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+-- Undo: DROP FUNCTION dbo.WN_BookingRoomLines;   (the function is new, so there is no earlier text to save. If it exists already,
+--       first save SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_BookingRoomLines')) as the undo copy.)
+-- Check: run MRQ_61_check.txt afterwards.
+-- =====================================================================================================================
+CREATE OR ALTER FUNCTION dbo.WN_BookingRoomLines (@AsOf DATE)
+RETURNS TABLE
+AS
+RETURN
+    SELECT br.BookingId AS BookingId,
+           br.BookingDetailId AS BookingDetailId,
+           br.SpaceId AS SpaceId,
+           br.IsActive AS IsActive,
+           br.StartDate AS RoomStartOn,
+           br.EndDate AS RoomEndOn,
+           CAST(CASE WHEN d.Id IS NOT NULL THEN 1 ELSE 0 END AS BIT) AS IsDetailRoom,
+           CAST(d.Seats AS INT) AS RoomSeats,
+           CAST(d.MonthlyRent AS DECIMAL(18,2)) AS RoomMonthlyRent,
+           CAST(CASE WHEN d.Id IS NULL THEN NULL
+                     WHEN b.DiscountMode = 'Total' THEN ROUND(d.MonthlyRent * (1 - ISNULL(b.DiscountPercent, 0) / 100), 2)
+                     WHEN d.DiscountType = 'Percentage' THEN ROUND(d.MonthlyRent * (1 - ISNULL(d.DiscountValue, 0) / 100), 2)
+                     WHEN d.DiscountType = 'Amount' THEN d.MonthlyRent - CASE WHEN ISNULL(d.DiscountValue, 0) < d.MonthlyRent THEN ISNULL(d.DiscountValue, 0) ELSE d.MonthlyRent END
+                     ELSE d.MonthlyRent END AS DECIMAL(18,2)) AS RoomNetMonthly,
+           CAST(CASE WHEN d.Id IS NULL THEN 1
+                     WHEN SUM(ISNULL(d.MonthlyRent, 0)) OVER (PARTITION BY br.BookingId) = 0 THEN 0
+                     ELSE ISNULL(d.MonthlyRent, 0) / SUM(ISNULL(d.MonthlyRent, 0)) OVER (PARTITION BY br.BookingId) END AS DECIMAL(9,6)) AS RoomShare,
+           CAST(COUNT(*) OVER (PARTITION BY br.BookingId) AS INT) AS RoomCount
+    FROM dbo.WN_BookingRooms(@AsOf) br
+    JOIN dbo.WN_Bookings b ON b.Id = br.BookingId
+    LEFT JOIN dbo.WN_BookingDetails d ON d.Id = br.BookingDetailId AND d.SpaceId IS NOT NULL AND d.IsDeleted = 0 AND b.DiscountMode IS NOT NULL; -- a booking is multi-room only when DiscountMode IS NOT NULL; ordinary single-room bookings may have a detail with a SpaceId, they keep NULL room money (Rule I)

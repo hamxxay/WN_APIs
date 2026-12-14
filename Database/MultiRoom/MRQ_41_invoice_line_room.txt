@@ -1,0 +1,21 @@
+-- =====================================================================================================================
+-- MRQ_41 Multi-room invoices: dbo.WN_InvoiceLines.BookingDetailId (new, INT NULL) records the room (WN_BookingDetails.Id) of each
+-- rent line of a multi-room booking's invoice. NULL on every other line, so existing invoices and single-room invoices are unchanged.
+-- No FK and no index (an FK would block detail moves; lookups go by InvoiceId). Safe to run again: the step checks first.
+-- Needs the stage 3 scripts (MRQ_03: dbo.WN_BookingRoomSchedule). Run MRQ_42 after this one.
+-- The API works WITHOUT this script (single-room invoices as before; multi-room invoices are refused until MRQ_41 and MRQ_42 have run).
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file (select all, Execute): ONE batch (no GO).
+-- The first grid shows what exists now (save it as your record); the last grid shows the result (all 1).
+-- To undo (after MRQ_42 is put back to its saved text): ALTER TABLE dbo.WN_InvoiceLines DROP COLUMN BookingDetailId;
+-- =====================================================================================================================
+-- Before (save this grid): 1 = already there
+SELECT CASE WHEN COL_LENGTH(N'dbo.WN_InvoiceLines', N'BookingDetailId') IS NOT NULL THEN 1 ELSE 0 END AS Has_InvoiceLines_BookingDetailId,
+       CASE WHEN OBJECT_ID(N'dbo.WN_BookingRoomSchedule', N'U') IS NOT NULL THEN 1 ELSE 0 END        AS Has_WN_BookingRoomSchedule;
+
+IF COL_LENGTH(N'dbo.WN_InvoiceLines', N'BookingDetailId') IS NULL
+    ALTER TABLE dbo.WN_InvoiceLines ADD BookingDetailId INT NULL;
+
+-- After: all 1
+SELECT CASE WHEN COL_LENGTH(N'dbo.WN_InvoiceLines', N'BookingDetailId') IS NOT NULL THEN 1 ELSE 0 END AS Has_InvoiceLines_BookingDetailId,
+       CASE WHEN OBJECT_ID(N'dbo.WN_BookingRoomSchedule', N'U') IS NOT NULL THEN 1 ELSE 0 END        AS Has_WN_BookingRoomSchedule;

@@ -1,0 +1,50 @@
+-- =====================================================================================================================
+-- MRQ_51 dbo.WN_BookingRoomEnds: one row per "end one room" of a multi-room booking (stage 5).
+--   State: Scheduled (stopped, doors not yet blocked) -> Done (completed on the end date) | Cancelled.
+--   One live end per room: UX_WN_BookingRoomEnds_Live (BookingDetailId) WHERE State IN ('Scheduled','Done').
+--   DepositAction: Keep | Adjust | Refund. Adjust / Refund raise a WN_SecurityDepositAdjustments request (MRQ_52, MRQ_55).
+-- Needs MRQ_03 (WN_BookingDetails room columns). New table only, nothing existing is changed.
+-- Run order: MRQ_51, MRQ_52, MRQ_53, MRQ_54, MRQ_55, MRQ_56, MRQ_57 (after MRQ_03 and MRQ_04).
+-- The API works WITHOUT this script (End room is refused with "Ending one room is not set up yet").
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch (no GO). Safe to run again.
+-- The first grid shows what exists now (save it as your record); the last grid shows the result (all 1).
+-- To undo: DROP TABLE dbo.WN_BookingRoomEnds;
+-- =====================================================================================================================
+-- Before (save this grid): 1 = already there
+SELECT CASE WHEN OBJECT_ID(N'dbo.WN_BookingRoomEnds', N'U') IS NOT NULL THEN 1 ELSE 0 END AS Has_WN_BookingRoomEnds,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_BookingRoomEnds') AND name = N'UX_WN_BookingRoomEnds_Live') THEN 1 ELSE 0 END AS Has_UX_Live,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_BookingRoomEnds') AND name = N'IX_WN_BookingRoomEnds_State') THEN 1 ELSE 0 END AS Has_IX_State;
+
+IF OBJECT_ID(N'dbo.WN_BookingRoomEnds', N'U') IS NULL
+CREATE TABLE dbo.WN_BookingRoomEnds (
+    Id                   INT IDENTITY(1, 1) NOT NULL CONSTRAINT PK_WN_BookingRoomEnds PRIMARY KEY,
+    BookingId            INT            NOT NULL CONSTRAINT FK_WN_BookingRoomEnds_Booking REFERENCES dbo.WN_Bookings (Id),
+    BookingDetailId      INT            NOT NULL CONSTRAINT FK_WN_BookingRoomEnds_Detail REFERENCES dbo.WN_BookingDetails (Id),
+    EndDate              DATE           NOT NULL,
+    Reason               NVARCHAR(500)  NULL,
+    DepositAction        VARCHAR(10)    NOT NULL CONSTRAINT CK_WN_BookingRoomEnds_DepositAction CHECK (DepositAction IN ('Keep', 'Adjust', 'Refund')),
+    DepositAmount        DECIMAL(18, 2) NOT NULL CONSTRAINT DF_WN_BookingRoomEnds_DepositAmount DEFAULT (0),
+    DepositInvoiceId     INT            NULL,
+    DepositAdjustmentId  INT            NULL,
+    State                VARCHAR(12)    NOT NULL CONSTRAINT CK_WN_BookingRoomEnds_State CHECK (State IN ('Scheduled', 'Done', 'Cancelled')),
+    ScheduleSnapshotJson NVARCHAR(MAX)  NULL,
+    InvoiceResultJson    NVARCHAR(MAX)  NULL,
+    DoorResultJson       NVARCHAR(MAX)  NULL,
+    CreatedBy            INT            NULL,
+    CreatedOn            DATETIME2(0)   NOT NULL,
+    DoneOn               DATETIME2(0)   NULL,
+    CancelledOn          DATETIME2(0)   NULL,
+    CancelledByUserId    INT            NULL
+);
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_BookingRoomEnds') AND name = N'UX_WN_BookingRoomEnds_Live')
+CREATE UNIQUE INDEX UX_WN_BookingRoomEnds_Live ON dbo.WN_BookingRoomEnds (BookingDetailId) WHERE State IN ('Scheduled', 'Done');
+
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_BookingRoomEnds') AND name = N'IX_WN_BookingRoomEnds_State')
+CREATE INDEX IX_WN_BookingRoomEnds_State ON dbo.WN_BookingRoomEnds (State, EndDate);
+
+-- After: all 1
+SELECT CASE WHEN OBJECT_ID(N'dbo.WN_BookingRoomEnds', N'U') IS NOT NULL THEN 1 ELSE 0 END AS Has_WN_BookingRoomEnds,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_BookingRoomEnds') AND name = N'UX_WN_BookingRoomEnds_Live') THEN 1 ELSE 0 END AS Has_UX_Live,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_BookingRoomEnds') AND name = N'IX_WN_BookingRoomEnds_State') THEN 1 ELSE 0 END AS Has_IX_State;

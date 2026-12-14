@@ -1,0 +1,121 @@
+-- =====================================================================================================================
+-- CQ_01 Rent schedule (month-by-month table on quotations and bookings). One transaction (if anything fails nothing is
+-- changed; safe to run again: every step checks first).
+--   1. dbo.WN_QuotationSchedule (new): one row per month of a quotation (period, rent, service charge, discount, deposit, tax, total).
+--   2. dbo.WN_BookingSchedule (new): the same per month of a booking, plus the invoice that billed the month (InvoiceId).
+--   3. dbo.WN_BookingScheduleChanges (new): a sales executive's requested change of a booking's table, waiting for / decided by the sales manager.
+--   4. CK_WN_Quotations_ApprovalStatus also allows 'NotSubmitted' (this is QAPR_03 part 1; every quotation a sales executive
+--      makes now starts NotSubmitted until it is sent to the sales manager).
+-- Needs QAPR_01 (WN_Quotations.ApprovalStatus). No stored procedure is changed, nothing existing is dropped or rewritten.
+-- The API works WITHOUT this script (quotations behave as before; the schedule preview / booking schedule calls answer 503
+-- "Rent schedule is not set up on this server yet."). It notices the script within a minute of it being run, no restart needed.
+--
+-- BEFORE YOU RUN: test database first, then live. Run the whole file in SSMS / DBeaver (select all, Execute): ONE batch (no GO).
+-- The first result grid shows what exists now (save it as your record); the last grids show the result.
+-- To undo: DROP TABLE dbo.WN_BookingScheduleChanges; DROP TABLE dbo.WN_BookingSchedule; DROP TABLE dbo.WN_QuotationSchedule;
+--          (the widened approval check can stay).
+-- =====================================================================================================================
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+
+IF OBJECT_ID(N'dbo.WN_Quotations', N'U') IS NULL OR OBJECT_ID(N'dbo.WN_Bookings', N'U') IS NULL OR OBJECT_ID(N'dbo.WN_Users', N'U') IS NULL
+    THROW 50080, N'CQ_01: dbo.WN_Quotations / WN_Bookings / WN_Users is missing: wrong database? Nothing was changed.', 1;
+IF COL_LENGTH(N'dbo.WN_Quotations', N'ApprovalStatus') IS NULL
+    THROW 50081, N'CQ_01: QAPR_01 has not run on this database (WN_Quotations.ApprovalStatus is missing). Run QAPR_01 first. Nothing was changed.', 1;
+
+-- Before (save this grid): 1 = already there
+SELECT CASE WHEN OBJECT_ID(N'dbo.WN_QuotationSchedule', N'U') IS NOT NULL THEN 1 ELSE 0 END       AS Has_WN_QuotationSchedule,
+       CASE WHEN OBJECT_ID(N'dbo.WN_BookingSchedule', N'U') IS NOT NULL THEN 1 ELSE 0 END         AS Has_WN_BookingSchedule,
+       CASE WHEN OBJECT_ID(N'dbo.WN_BookingScheduleChanges', N'U') IS NOT NULL THEN 1 ELSE 0 END  AS Has_WN_BookingScheduleChanges,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_WN_Quotations_ApprovalStatus'
+                         AND parent_object_id = OBJECT_ID(N'dbo.WN_Quotations') AND definition LIKE N'%NotSubmitted%') THEN 1 ELSE 0 END AS ApprovalCheck_allows_NotSubmitted;
+
+-- APPLY START
+BEGIN TRANSACTION;
+
+-- 1. The quotation's table
+IF OBJECT_ID(N'dbo.WN_QuotationSchedule', N'U') IS NULL
+    EXEC(N'CREATE TABLE dbo.WN_QuotationSchedule (
+        Id                INT IDENTITY(1, 1) NOT NULL CONSTRAINT PK_WN_QuotationSchedule PRIMARY KEY,
+        QuotationId       INT            NOT NULL CONSTRAINT FK_WN_QuotationSchedule_Quotation REFERENCES dbo.WN_Quotations (Id),
+        RowNo             INT            NOT NULL,
+        PeriodStart       DATE           NOT NULL,
+        PeriodEnd         DATE           NOT NULL,
+        MonthFraction     DECIMAL(9, 6)  NOT NULL,
+        MonthlyRent       DECIMAL(18, 2) NOT NULL,
+        ServiceCharge     DECIMAL(18, 2) NOT NULL,
+        RoomRent          DECIMAL(18, 2) NOT NULL,
+        DiscountType      NVARCHAR(20)   NOT NULL,
+        DiscountValue     DECIMAL(18, 4) NOT NULL,
+        DiscountAmount    DECIMAL(18, 2) NOT NULL,
+        RentAfterDiscount DECIMAL(18, 2) NOT NULL,
+        Tax               DECIMAL(18, 2) NOT NULL,
+        SecurityDeposit   DECIMAL(18, 2) NULL,
+        Total             DECIMAL(18, 2) NOT NULL,
+        CONSTRAINT UQ_WN_QuotationSchedule_Row UNIQUE (QuotationId, RowNo),
+        CONSTRAINT CK_WN_QuotationSchedule_DiscountType CHECK (DiscountType IN (N''Percentage'', N''Amount''))
+    );');
+
+-- 2. The booking's table (InvoiceId = the invoice that billed the month; NULL = not billed yet)
+IF OBJECT_ID(N'dbo.WN_BookingSchedule', N'U') IS NULL
+    EXEC(N'CREATE TABLE dbo.WN_BookingSchedule (
+        Id                INT IDENTITY(1, 1) NOT NULL CONSTRAINT PK_WN_BookingSchedule PRIMARY KEY,
+        BookingId         INT            NOT NULL CONSTRAINT FK_WN_BookingSchedule_Booking REFERENCES dbo.WN_Bookings (Id),
+        RowNo             INT            NOT NULL,
+        PeriodStart       DATE           NOT NULL,
+        PeriodEnd         DATE           NOT NULL,
+        MonthFraction     DECIMAL(9, 6)  NOT NULL,
+        MonthlyRent       DECIMAL(18, 2) NOT NULL,
+        ServiceCharge     DECIMAL(18, 2) NOT NULL,
+        RoomRent          DECIMAL(18, 2) NOT NULL,
+        DiscountType      NVARCHAR(20)   NOT NULL,
+        DiscountValue     DECIMAL(18, 4) NOT NULL,
+        DiscountAmount    DECIMAL(18, 2) NOT NULL,
+        RentAfterDiscount DECIMAL(18, 2) NOT NULL,
+        Tax               DECIMAL(18, 2) NOT NULL,
+        SecurityDeposit   DECIMAL(18, 2) NULL,
+        Total             DECIMAL(18, 2) NOT NULL,
+        InvoiceId         INT            NULL CONSTRAINT FK_WN_BookingSchedule_Invoice REFERENCES dbo.WN_Invoices (Id),
+        CONSTRAINT UQ_WN_BookingSchedule_Row UNIQUE (BookingId, RowNo),
+        CONSTRAINT CK_WN_BookingSchedule_DiscountType CHECK (DiscountType IN (N''Percentage'', N''Amount''))
+    );');
+
+-- 3. Requested changes to a booking's table (executive asks, sales manager decides)
+IF OBJECT_ID(N'dbo.WN_BookingScheduleChanges', N'U') IS NULL
+    EXEC(N'CREATE TABLE dbo.WN_BookingScheduleChanges (
+        Id            INT IDENTITY(1, 1) NOT NULL CONSTRAINT PK_WN_BookingScheduleChanges PRIMARY KEY,
+        BookingId     INT            NOT NULL CONSTRAINT FK_WN_BookingScheduleChanges_Booking REFERENCES dbo.WN_Bookings (Id),
+        RequestedById INT            NULL,
+        RequestedAt   DATETIME2      NOT NULL CONSTRAINT DF_WN_BookingScheduleChanges_At DEFAULT (SYSUTCDATETIME()),
+        Status        VARCHAR(20)    NOT NULL CONSTRAINT DF_WN_BookingScheduleChanges_Status DEFAULT (''Pending''),
+        RowsJson      NVARCHAR(MAX)  NOT NULL,
+        DecidedById   INT            NULL,
+        DecidedAt     DATETIME2      NULL,
+        Note          NVARCHAR(1000) NULL,
+        CONSTRAINT CK_WN_BookingScheduleChanges_Status CHECK (Status IN (''Pending'', ''Approved'', ''SentBack''))
+    );');
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_BookingScheduleChanges') AND name = N'IX_WN_BookingScheduleChanges_Booking')
+    EXEC(N'CREATE INDEX IX_WN_BookingScheduleChanges_Booking ON dbo.WN_BookingScheduleChanges (BookingId, Status);');
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_BookingSchedule') AND name = N'IX_WN_BookingSchedule_Invoice')
+    EXEC(N'CREATE INDEX IX_WN_BookingSchedule_Invoice ON dbo.WN_BookingSchedule (InvoiceId) WHERE InvoiceId IS NOT NULL;');
+
+-- 4. The allowed approval states: + NotSubmitted (QAPR_03 part 1)
+IF EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_WN_Quotations_ApprovalStatus' AND parent_object_id = OBJECT_ID(N'dbo.WN_Quotations')
+           AND definition NOT LIKE N'%NotSubmitted%')
+    ALTER TABLE dbo.WN_Quotations DROP CONSTRAINT CK_WN_Quotations_ApprovalStatus;
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_WN_Quotations_ApprovalStatus' AND parent_object_id = OBJECT_ID(N'dbo.WN_Quotations'))
+    EXEC(N'ALTER TABLE dbo.WN_Quotations WITH CHECK ADD CONSTRAINT CK_WN_Quotations_ApprovalStatus
+           CHECK (ApprovalStatus IS NULL OR ApprovalStatus IN (N''PendingManager'', N''Approved'', N''SentBack'', N''NotSubmitted''));');
+
+COMMIT TRANSACTION;
+-- APPLY END
+
+-- After: every value should be 1
+SELECT CASE WHEN OBJECT_ID(N'dbo.WN_QuotationSchedule', N'U') IS NOT NULL THEN 1 ELSE 0 END       AS WN_QuotationSchedule_exists,
+       CASE WHEN OBJECT_ID(N'dbo.WN_BookingSchedule', N'U') IS NOT NULL THEN 1 ELSE 0 END         AS WN_BookingSchedule_exists,
+       CASE WHEN OBJECT_ID(N'dbo.WN_BookingScheduleChanges', N'U') IS NOT NULL THEN 1 ELSE 0 END  AS WN_BookingScheduleChanges_exists,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_WN_Quotations_ApprovalStatus'
+                         AND parent_object_id = OBJECT_ID(N'dbo.WN_Quotations') AND definition LIKE N'%NotSubmitted%') THEN 1 ELSE 0 END AS ApprovalCheck_allows_NotSubmitted;
+SELECT name, definition FROM sys.check_constraints WHERE name = N'CK_WN_Quotations_ApprovalStatus';

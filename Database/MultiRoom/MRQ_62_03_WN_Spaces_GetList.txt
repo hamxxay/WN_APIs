@@ -1,0 +1,68 @@
+-- =====================================================================================================================
+-- MRQ_62_03: dbo.WN_Spaces_GetList (Procedure) - Status Booked and BookedTill test every room of a live booking (CMS Spaces list).
+-- Multi-room booking stage 6, Task 3 (occupancy and space status). Reads dbo.WN_BookingRoomLines(<today>) (MRQ_61), one row per room
+-- of a booking, so rooms 2..n of a multi-room booking count too. Status and deleted filters stay on WN_Bookings.
+-- Single-room bookings: the line has SpaceId = b.SpaceId and RoomEndOn = b.EndOn, so the EXISTS and MAX(...) see the same rows and values.
+-- Base: the current definition on SAC400 (sys.sql_modules, read 2026-12-14), blank lines removed (DBeaver). Every changed line carries -- MRQ_6.
+-- Run order: MRQ_03, MRQ_04, then MRQ_61 (creates dbo.WN_BookingRoomLines; this file needs it), then the MRQ_62 files in any order.
+-- BEFORE YOU RUN: save the current text as the undo copy:
+--   SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Spaces_GetList'))
+-- Test database (SAC400) first, then live. Run the whole file as ONE batch. Live may differ from test: this file replaces the whole
+-- procedure, so compare live's text with this base first.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_Spaces_GetList]
+    @Page        INT           = 1,
+    @Limit       INT           = 20,
+    @Search      NVARCHAR(255) = NULL,
+    @LocationId  INT           = NULL,
+    @SpaceTypeId INT           = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Offset INT = (@Page - 1) * @Limit;
+    SELECT
+        s.Id, s.IdGUID AS PublicId, s.Code, s.Name, s.Description,
+        s.LocationId, l.Name AS LocationName,
+        s.FloorId, f.Name AS FloorName, f.FloorNumber,
+        s.SpaceTypeId, st.Name AS SpaceTypeName,
+        sc.Code AS CategoryCode, sc.Label AS CategoryLabel,
+        s.Capacity, s.ImageUrl, s.IsActive,
+        CASE
+            WHEN s.IsActive = 0 THEN 'Inactive'
+            WHEN EXISTS (
+                SELECT 1 FROM dbo.WN_Bookings b WITH (NOLOCK)
+                JOIN dbo.WN_BookingRoomLines(CAST(SYSDATETIME() AS DATE)) rl ON rl.BookingId = b.Id  -- MRQ_6: every room of the booking (WN_BookingRoomLines; a single-room booking gives its own SpaceId / StartOn / EndOn)
+                WHERE rl.SpaceId = s.Id  -- MRQ_6: the room's space (was b.SpaceId)
+                  AND b.BookingStatusId IN (1, 2, 5, 33)
+                  AND rl.RoomEndOn >= SYSDATETIME()  -- MRQ_6: the room's end (was b.EndOn)
+                  AND (b.IsDeleted IS NULL OR b.IsDeleted = 0)
+            ) THEN 'Booked'
+            ELSE 'Available'
+        END AS Status,
+        (
+            SELECT MAX(rl.RoomEndOn)  -- MRQ_6: the room's end (was MAX(b.EndOn))
+            FROM dbo.WN_Bookings b WITH (NOLOCK)
+            JOIN dbo.WN_BookingRoomLines(CAST(SYSDATETIME() AS DATE)) rl ON rl.BookingId = b.Id  -- MRQ_6: every room of the booking (WN_BookingRoomLines; a single-room booking gives its own SpaceId / StartOn / EndOn)
+            WHERE rl.SpaceId = s.Id  -- MRQ_6: the room's space (was b.SpaceId)
+              AND b.BookingStatusId IN (1, 2, 5, 33)
+              AND rl.RoomEndOn >= SYSDATETIME()  -- MRQ_6: the room's end (was b.EndOn)
+              AND (b.IsDeleted IS NULL OR b.IsDeleted = 0)
+        ) AS BookedTill,
+        s.Price, s.BillingPeriodId, bp.Code AS BillingPeriodCode, bp.Label AS BillingPeriodLabel,
+        s.Price AS SeatPrice, s.Price AS RoomPrice,
+        s.Amenities,
+        COUNT(*) OVER() AS TotalCount
+    FROM  dbo.WN_Spaces          s  WITH (NOLOCK)
+    JOIN  dbo.WN_Locations       l  WITH (NOLOCK) ON l.Id  = s.LocationId
+    JOIN  dbo.WN_SpaceTypes      st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
+    JOIN  dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId
+    LEFT JOIN dbo.WN_Floors      f  WITH (NOLOCK) ON f.Id  = s.FloorId
+    LEFT JOIN dbo.WN_BillingPeriods bp WITH (NOLOCK) ON bp.Id = s.BillingPeriodId
+    WHERE (@Search IS NULL
+            OR s.Name LIKE '%' + @Search + '%'
+            OR s.Code LIKE '%' + @Search + '%')
+      AND (@LocationId  IS NULL OR s.LocationId  = @LocationId)
+      AND (@SpaceTypeId IS NULL OR s.SpaceTypeId = @SpaceTypeId)
+    ORDER BY s.Id DESC
+    OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
+END

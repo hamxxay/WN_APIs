@@ -1,0 +1,41 @@
+-- =====================================================================================================================
+-- MRQ_57 dbo.WN_SDA_NoticeDeposit: notice-period settlement deposit, now less what room ends released (stage 5).
+--   Released = SUM(Amount) (negative) of the booking's 'Refund' movements and of the 'Adjustment' movements of requests with
+--   Kind = 'RoomEndAdjust'. No top-up ever restores these, so the exit settlement must not hand them back again.
+--   DepositHeld = Contract - UnpaidTopUps + Released, floored at 0. New last column of result set [0]: DepositReleased.
+--   A booking with no room-end request (every booking today) has Released = 0: same DepositHeld as today.
+-- Base: SDA_01 text (the SDA objects are not on SAC400 yet).
+-- Needs SDA_01 and MRQ_52. Run order: MRQ_51, MRQ_52, MRQ_53 .. MRQ_57.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+-- WARNING: this file replaces the WHOLE procedure. Live may differ from SDA_01 / SAC400: first save
+--   SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_SDA_NoticeDeposit')) as the undo copy.
+-- Undo: run the saved copy (or the WN_SDA_NoticeDeposit part of SDA_01).
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE dbo.WN_SDA_NoticeDeposit @NoticeId INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @BookingId INT, @ExitDate DATE;
+    SELECT @BookingId = BookingId, @ExitDate = ExitDate FROM dbo.WN_NoticePeriods WITH (NOLOCK) WHERE Id = @NoticeId;
+    IF @BookingId IS NULL RAISERROR('Notice record not found.', 16, 2);
+    -- the deposit WN_NoticeSettlement_GetPreCheck reports (contract deposit), less what is still owed back by unpaid top-ups
+    DECLARE @Contract DECIMAL(18,2) = ISNULL((SELECT TOP 1 sd.Amount FROM dbo.WN_SecurityDeposits sd WITH (NOLOCK) WHERE sd.BookingId = @BookingId AND sd.StatusId = 1 ORDER BY sd.Id DESC),
+                                             ISNULL((SELECT SecurityDepositPaid FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @BookingId), 0));
+    DECLARE @PaidId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Paid' ORDER BY Id), 2);
+    DECLARE @CancelledId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);
+    DECLARE @Unpaid DECIMAL(18,2) = ISNULL((SELECT SUM(ROUND(i.GrandTotal - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2))
+                                              FROM dbo.WN_SecurityDepositAdjustments a JOIN dbo.WN_Invoices i ON i.Id = a.TopUpInvoiceId
+                                             WHERE a.BookingId = @BookingId AND a.Status = 'Approved' AND i.StatusId NOT IN (2, 5, 40, @PaidId, @CancelledId)), 0);
+    -- released by room ends (negative): refunds, and room-end adjustments (which have no top-up)
+    DECLARE @Released DECIMAL(18,2) = ISNULL((SELECT SUM(m.Amount)
+                                                FROM dbo.WN_SecurityDepositMovements m LEFT JOIN dbo.WN_SecurityDepositAdjustments a ON a.Id = m.AdjustmentId
+                                               WHERE m.BookingId = @BookingId
+                                                 AND (m.MovementType = 'Refund' OR (m.MovementType = 'Adjustment' AND a.Kind = 'RoomEndAdjust'))), 0);
+    SELECT @NoticeId AS NoticeId, @BookingId AS BookingId, @ExitDate AS NoticeEndDate, @Contract AS DepositOnRecord,
+           @Unpaid AS UnpaidTopUps, CASE WHEN @Contract - @Unpaid + @Released < 0 THEN 0 ELSE @Contract - @Unpaid + @Released END AS DepositHeld,
+           @Released AS DepositReleased;
+    SELECT i.Id AS InvoiceId, i.InvoiceNumber, i.DueOn, i.GrandTotal, i.PaidTotal, ROUND(i.GrandTotal - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) AS BalanceDue, a.InvoiceNumber AS ForInvoiceNumber
+      FROM dbo.WN_SecurityDepositAdjustments a JOIN dbo.WN_Invoices i ON i.Id = a.TopUpInvoiceId
+     WHERE a.BookingId = @BookingId AND a.Status = 'Approved' AND i.StatusId NOT IN (2, 5, 40, @PaidId, @CancelledId);
+END
