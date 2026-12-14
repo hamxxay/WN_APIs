@@ -787,6 +787,10 @@ namespace WorkNest.Application.Services
             bool total = mode == MultiRoomQuotation.Total;
             var rooms = request.Rooms!;
             if (MultiRoomQuotation.ValidateRooms(rooms) is string roomsError) throw new ArgumentException(roomsError);
+            // Total mode: the combined table's months are a % for every room (an amount would come off each room).
+            if (total && request.Schedule != null && request.Schedule.Any(r => !string.Equals(r.DiscountType?.Trim(), RentSchedule.Percentage, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(r.DiscountType?.Trim(), "Percent", StringComparison.OrdinalIgnoreCase)))
+                throw new ArgumentException("On a multi-room quotation with a discount on the total, enter each month's discount as a %.");
             if (!await RoomsSetUpAsync() || !await ScheduleSetUpAsync())
                 throw new InvalidOperationException("Multi-room quotations are not set up yet (script MRQ_01).");
             SecurityDepositRules.EnsureValidMonths(request.SecurityDepositMonths);
@@ -927,7 +931,9 @@ namespace WorkNest.Application.Services
             }).ToList();
             try
             {
-                await _schedules!.ReplaceQuotationRowsAsync(quotationId, RentSchedule.ToStored(combined), null);
+                // The header's amounts are the table's totals (a month edit in Total mode makes them differ from the % x the contract), as after a table edit.
+                await _schedules!.ReplaceQuotationRowsAsync(quotationId, RentSchedule.ToStored(combined),
+                    new QuotationScheduleHeader(t.MonthlyRent, t.DiscountAmount, t.SecurityDeposit, t.Total, offerSnapshot));
                 await _rooms!.SaveAsync(quotationId, mode, writes);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
