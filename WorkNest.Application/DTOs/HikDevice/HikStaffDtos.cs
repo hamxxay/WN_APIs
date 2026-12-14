@@ -72,10 +72,9 @@ namespace WorkNest.Application.DTOs.HikDevice
         public bool IsEnabled { get; set; }
     }
 
+    /// <summary>Staff enrolment: <see cref="HikEnrollRequest.CaptureDeviceId"/> (one of the staff member's online machines) is required.</summary>
     public class HikStaffEnrollRequest : HikEnrollRequest
     {
-        /// <summary>Machine to capture on — one of the staff member's online machines.</summary>
-        public int CaptureDeviceId { get; set; }
     }
 
     public class HikStaffResultDto

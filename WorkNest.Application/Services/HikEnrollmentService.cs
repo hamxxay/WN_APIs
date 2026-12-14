@@ -235,8 +235,56 @@ namespace WorkNest.Application.Services
         {
             var ctx = (await _db.GetHikAttendantContextsDbAsync(bookingDetailId, null)).FirstOrDefault();
             if (ctx == null) return new HikRoomMachineStatusDto { Checked = false };
-            var (_, roomDevices) = await ResolveBookingMachinesAsync(ctx);
+            var (devices, roomDevices) = await ResolveBookingMachinesAsync(ctx);
+            if (roomDevices.Count == 0 && ctx.IsSharedSpace) return EntranceMachineStatus(devices);
             return RoomMachineStatus(roomDevices, ctx.SpaceName);
+        }
+
+        /// <summary>
+        /// Shared space without a room machine: enrolment captures on an entrance machine (pure; unit-tested). OK with the
+        /// default capture machine (first online by name) and the online entrances to choose from; else why it can't start.
+        /// </summary>
+        public static HikRoomMachineStatusDto EntranceMachineStatus(IReadOnlyCollection<HikDeviceConnection> entrances)
+        {
+            var online = OnlineByName(entrances);
+            var capture = online.FirstOrDefault() ?? entrances.OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+            return new HikRoomMachineStatusDto
+            {
+                Checked = true,
+                EntranceOnly = true,
+                DeviceId = capture?.Id,
+                Name = capture?.Name,
+                Online = capture?.Online == true,
+                CanEnrol = capture?.Online == true,
+                Reason = capture == null ? NoEntranceMessage : capture.Online ? null : EntrancesOfflineMessage(entrances),
+                EntranceMachines = online.Select(d => new HikMachineOptionDto { Id = d.Id, Name = d.Name }).ToList()
+            };
+        }
+
+        private const string NoEntranceMessage = "No entrance machine is set up for this location, so people on a shared space can't be enrolled yet.";
+        internal const string ChooseEntranceMessage = "Choose an online entrance machine to capture on.";
+
+        private static List<HikDeviceConnection> OnlineByName(IEnumerable<HikDeviceConnection> devices) =>
+            devices.Where(d => d.Online).OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ThenBy(d => d.Id).ToList();
+
+        private static string EntrancesOfflineMessage(IEnumerable<HikDeviceConnection> entrances) =>
+            $"The entrance machines ({string.Join(", ", entrances.Select(d => d.Name).OrderBy(n => n, StringComparer.OrdinalIgnoreCase))}) are offline — " +
+            "enrollment can't be captured until one of them is back online.";
+
+        /// <summary>
+        /// Shared space: the entrance to capture on — the requested one (must be one of the booking's online entrances), else the
+        /// first online one by name. Returns the machine, or the failure message.
+        /// </summary>
+        internal static (HikDeviceConnection? Capture, string? Error) PickEntranceCapture(IReadOnlyCollection<HikDeviceConnection> entrances, int? captureDeviceId)
+        {
+            if (entrances.Count == 0) return (null, NoEntranceMessage);
+            var online = OnlineByName(entrances);
+            if (captureDeviceId is int id && id > 0)
+            {
+                var chosen = online.FirstOrDefault(d => d.Id == id);
+                return chosen != null ? (chosen, null) : (null, ChooseEntranceMessage);
+            }
+            return online.Count > 0 ? (online[0], null) : (null, EntrancesOfflineMessage(entrances));
         }
 
         /// <summary>Status of the capture machine among the room's machines (pure; unit-tested).</summary>
@@ -252,6 +300,7 @@ namespace WorkNest.Application.Services
             return new HikRoomMachineStatusDto
             {
                 Checked = true,
+                DeviceId = capture.Id,
                 Name = capture.Name,
                 Online = capture.Online,
                 CanEnrol = capture.Online,
@@ -393,6 +442,8 @@ namespace WorkNest.Application.Services
             public string EntranceBegin { get; set; } = string.Empty;
             public string EntranceEnd { get; set; } = string.Empty;
             public bool EntranceEnabled { get; set; }
+            /// <summary>Shared space without a room machine: every machine is an entrance and the capture is on one of them.</summary>
+            public bool EntranceOnly { get; set; }
             /// <summary>Capture machine also has older queued ops → queue this change after them (WN-032).</summary>
             public bool RequeueCapture { get; set; }
 
@@ -431,17 +482,33 @@ namespace WorkNest.Application.Services
             // Machines: the booked room's machine(s) + every Entrance machine. Capture happens only on
             // the room's machine — never on any other machine.
             var (devices, roomDevices) = await ResolveBookingMachinesAsync(prep.Context);
-            if (roomDevices.Count == 0)
+            // A shared space has no room machine of its own: its people are put on the location's entrance machines only
+            // (entrance validity window / suspension rules) and the credential is captured on one of them.
+            prep.EntranceOnly = roomDevices.Count == 0 && prep.Context.IsSharedSpace;
+            if (prep.EntranceOnly)
             {
-                prep.Failed = Fail(prep, $"No machine is linked to {prep.Context.SpaceName ?? "the booked room"}. Set the room machine's Code to the room number.");
-                return prep;
+                var (capture, error) = PickEntranceCapture(devices, request?.CaptureDeviceId);
+                if (capture == null)
+                {
+                    prep.Failed = Fail(prep, error);
+                    return prep;
+                }
+                prep.Capture = capture;
             }
-
-            prep.Capture = roomDevices.FirstOrDefault(d => d.Online) ?? roomDevices.FirstOrDefault();
-            if (prep.Capture == null || !prep.Capture.Online)
+            else
             {
-                prep.Failed = Fail(prep, $"{prep.Capture?.Name ?? "The booked room's machine"} is offline — enrollment can't be captured until it is back online.");
-                return prep;
+                if (roomDevices.Count == 0)
+                {
+                    prep.Failed = Fail(prep, $"No machine is linked to {prep.Context.SpaceName ?? "the booked room"}. Set the room machine's Code to the room number.");
+                    return prep;
+                }
+
+                prep.Capture = roomDevices.FirstOrDefault(d => d.Online) ?? roomDevices.FirstOrDefault();
+                if (prep.Capture == null || !prep.Capture.Online)
+                {
+                    prep.Failed = Fail(prep, $"{prep.Capture?.Name ?? "The booked room's machine"} is offline — enrollment can't be captured until it is back online.");
+                    return prep;
+                }
             }
 
             // Entrance machines: one record across all of the person's active bookings —
@@ -502,6 +569,8 @@ namespace WorkNest.Application.Services
             var (_, room) = await ResolveBookingMachinesAsync(ctx);
             if (room.Count == 0)
             {
+                // A shared space has no room machine: its people use the entrance machines, which already hold them.
+                if (ctx.IsSharedSpace) { result.Ok = true; return result; }
                 result.Warning = $"No machine is linked to {ctx.SpaceName ?? "the booked room"}. Set the room machine's Code to the room number.";
                 return result;
             }
@@ -560,7 +629,7 @@ namespace WorkNest.Application.Services
             if (!onCapture.Ok)
             {
                 return Fail(prep, onCapture.Unreachable
-                    ? $"{prep.Capture!.Name} (the booked room's machine) went offline before the enrollment could be saved. Please try again."
+                    ? $"{prep.Capture!.Name} ({(prep.EntranceOnly ? "the entrance machine" : "the booked room's machine")}) went offline before the enrollment could be saved. Please try again."
                     : $"Could not register the user on {prep.Capture!.Name}: {onCapture.Error}");
             }
 
@@ -736,8 +805,8 @@ namespace WorkNest.Application.Services
             return (begin, end);
         }
 
-        internal const string TimeoutMessage = "Nobody scanned at the room machine in time. Stand at the machine and press Add again.";
-        internal const string DeviceErrorMessage = "The room machine did not respond. Try again in a minute, or ask the front desk.";
+        internal const string TimeoutMessage = "Nobody scanned at the machine in time. Stand at the machine and press Add again.";
+        internal const string DeviceErrorMessage = "The machine did not respond. Try again in a minute, or ask the front desk.";
 
         /// <summary>Plain English for the machine's raw codes ("captureTimeout", "Device Error"); anything else is kept.</summary>
         internal static string? PlainEnrollError(string? error)

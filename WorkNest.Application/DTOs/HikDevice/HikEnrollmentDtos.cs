@@ -66,6 +66,13 @@ namespace WorkNest.Application.DTOs.HikDevice
         /// <summary>Card only: a typed card number. When set, the card is attached directly instead of
         /// waiting for a tap on the room machine's reader.</summary>
         public string? CardNo { get; set; }
+
+        /// <summary>
+        /// Machine to capture on. Staff: one of the staff member's online machines (required). Attendants of a shared space
+        /// with no room machine: one of the booking's online entrance machines (optional; default = the first online one by
+        /// name). Ignored for a room that has its own machine (capture is always on the room machine).
+        /// </summary>
+        public int? CaptureDeviceId { get; set; }
     }
 
     public class HikEnrollDeviceResultDto
@@ -116,6 +123,16 @@ namespace WorkNest.Application.DTOs.HikDevice
         /// <summary>Booked space code — matched against WN_HIK_Devices.Code to find the room's machine.</summary>
         public string? SpaceCode { get; set; }
         public string? SpaceName { get; set; }
+        /// <summary>WN_BookingDetails.SpaceCategory as shown in the CMS (e.g. "Shared Space", "SharedSpace", "Private Office").</summary>
+        public string? SpaceCategory { get; set; }
+        /// <summary>WN_SpaceTypes.Name of the booked space (e.g. "Shared Space", "Co-Working Space").</summary>
+        public string? SpaceTypeName { get; set; }
+        /// <summary>WN_SpaceCategories.Label of the space type's category (e.g. "Shared Space").</summary>
+        public string? SpaceTypeCategory { get; set; }
+        /// <summary>A shared space (category or space type naming "Shared"): it has no room machine of its own, so its people
+        /// are enrolled on the location's entrance machines only.</summary>
+        public bool IsSharedSpace =>
+            new[] { SpaceCategory, SpaceTypeName, SpaceTypeCategory }.Any(v => v != null && v.Contains("Shared", StringComparison.OrdinalIgnoreCase));
         /// <summary>The booking's IdGUID: details sharing it are rooms of one booking.</summary>
         public Guid? BookingGuid { get; set; }
         /// <summary>WN_AccessStatus.IsEnabled — the Access Status tick in Step 3.</summary>
@@ -155,6 +172,20 @@ namespace WorkNest.Application.DTOs.HikDevice
         public bool CanEnrol { get; set; }
         /// <summary>Why enrolment can't start (null when it can, or when not checked).</summary>
         public string? Reason { get; set; }
+        /// <summary>The capture machine's id (null: no machine).</summary>
+        public int? DeviceId { get; set; }
+        /// <summary>Shared space without a room machine: people are enrolled on the location's entrance machines only, and
+        /// the capture machine may be chosen among <see cref="EntranceMachines"/> (request CaptureDeviceId).</summary>
+        public bool EntranceOnly { get; set; }
+        /// <summary>EntranceOnly: the online entrance machines to capture on, by name (empty otherwise).</summary>
+        public List<HikMachineOptionDto> EntranceMachines { get; set; } = new();
+    }
+
+    /// <summary>A machine to pick (id + name).</summary>
+    public class HikMachineOptionDto
+    {
+        public int Id { get; set; }
+        public string Name { get; set; } = string.Empty;
     }
 
     /// <summary>
