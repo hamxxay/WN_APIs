@@ -35,7 +35,7 @@ namespace WorkNest.Infrastructure.Repositories
 
         private static object? N(object? v) => v is DBNull ? null : v;
 
-        private static IDictionary<string, object?> ToDict(SqlDataReader r)
+        private static IDictionary<string, object?> ToDict(System.Data.Common.DbDataReader r)
         {
             var d = new Dictionary<string, object?>(r.FieldCount, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < r.FieldCount; i++)
@@ -541,6 +541,26 @@ namespace WorkNest.Infrastructure.Repositories
                 "WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId) AND Id = (SELECT MIN(d.Id) FROM dbo.WN_BookingDetails d WHERE d.BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId));")
             : ConvertSyncSql;
 
+        /// <summary>
+        /// The first row of the convert procedure's first result set; but MRQ_05 can answer a later error row (BookingId NULL, ErrorMessage set,
+        /// the transaction rolled back) AFTER the success row WN_Bookings_Insert returned. Every later result set is read, and such an error row
+        /// replaces the success row, so a rolled-back conversion never reports its booking id.
+        /// </summary>
+        public static async Task<Dictionary<string, object?>> ReadConvertResultAsync(System.Data.Common.DbDataReader r)
+        {
+            var result = new Dictionary<string, object?>();
+            if (await r.ReadAsync())
+                result = new Dictionary<string, object?>(ToDict(r), StringComparer.OrdinalIgnoreCase);
+            while (await r.NextResultAsync())
+            {
+                if (!await r.ReadAsync()) continue;
+                var later = new Dictionary<string, object?>(ToDict(r), StringComparer.OrdinalIgnoreCase);
+                if (later.TryGetValue("ErrorMessage", out var err) && err != null && !string.IsNullOrWhiteSpace(err.ToString()))
+                    return later;
+            }
+            return result;
+        }
+
         public async Task<IDictionary<string, object?>> ConvertQuotationToBookingAsync(
             int quotationId,
             int? createdById)
@@ -554,9 +574,7 @@ namespace WorkNest.Infrastructure.Repositories
             cmd.Parameters.AddWithValue("@CreatedById", (object?)createdById ?? DBNull.Value);
 
             await using var r = await cmd.ExecuteReaderAsync();
-            var result = new Dictionary<string, object?>();
-            if (await r.ReadAsync())
-                result = new Dictionary<string, object?>(ToDict(r), StringComparer.OrdinalIgnoreCase);
+            var result = await ReadConvertResultAsync(r);
             await r.CloseAsync();
 
             if (result.TryGetValue("BookingId", out var bIdObj) && bIdObj != null && Convert.ToInt32(bIdObj) > 0 && quotation != null)

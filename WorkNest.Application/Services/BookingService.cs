@@ -17,8 +17,9 @@ namespace WorkNest.Application.Services
         private readonly IBusinessClock _clock;
         private readonly IOffersRepository? _offers;
         private readonly IBookingEndRepository? _ends;   // End booking: scheduledEndDate on the details ("Ending on" badge)
+        private readonly IBookingRoomsRepository? _rooms;   // several-room bookings (MRQ_03 to MRQ_14); null = every booking is single-room
         public BookingService(IDbRepository db, IEmailService email, IPdfService pdf, IOrderStatusService orderStatus, IBusinessClock clock, IOffersRepository? offers = null,
-            IBookingEndRepository? ends = null) { _db = db; _email = email; _pdf = pdf; _orderStatus = orderStatus; _clock = clock; _offers = offers; _ends = ends; }
+            IBookingEndRepository? ends = null, IBookingRoomsRepository? rooms = null) { _db = db; _email = email; _pdf = pdf; _orderStatus = orderStatus; _clock = clock; _offers = offers; _ends = ends; _rooms = rooms; }
 
         /// <summary>The offer snapshot of these bookings (empty when there is none, the script has not run, or offers are not wired).</summary>
         private async Task<IReadOnlyDictionary<int, OfferSnapshot>> OfferSnapshotsOfAsync(IEnumerable<int> bookingIds)
@@ -736,6 +737,7 @@ namespace WorkNest.Application.Services
 
         public async Task<ApiResponse> ReassignBookingAsync(int id, ReassignBookingRequest request, string userEmail)
         {
+            if (_rooms != null && await _rooms.IsMultiRoomAsync(id)) return ApiResponse.Fail(MultiRoomBooking.MoveRoomMessage);
             var userRow = await _db.GetUserByEmailAsync(userEmail);
             var actorId = userRow?.TryGetValue("Id", out var uid) == true ? Convert.ToInt32(uid) : (int?)null;
             var newPricingId = await ResolvePricingIdAsync(request.NewSpaceId);
