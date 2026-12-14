@@ -10,6 +10,7 @@ namespace WorkNest.Application.Helpers
     {
         public const string NotSetUpMessage = "Bookings with several rooms are not set up yet (database scripts MRQ_03 to MRQ_14). Ask your administrator to run them.";
         public const string MoveRoomMessage = "This booking has several rooms. Moving it to another space is not available yet.";
+        public const string ExtendMessage = "This booking has several rooms. Extending it is not available yet.";
         public const string ScheduleEditMessage = "This booking has several rooms. Its rent table can't be changed yet.";
 
         public static string TargetHeldMessage(string? spaceName) =>

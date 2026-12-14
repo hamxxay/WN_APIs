@@ -66,7 +66,23 @@ namespace WorkNest.Application.Services
         }
 
         public async Task<IEnumerable<object>> GetMyBookingsAsync(string userEmail) =>
-            (await GetMyBookingRowsAsync(userEmail)).Rows.Cast<object>();
+            (await GetMyBookingRowsAsync(userEmail, withRooms: true)).Rows.Cast<object>();
+
+        /// <summary>The rooms of these several-room bookings; none (every booking single-room) when they can't be read (rooms must never break the list).</summary>
+        private async Task<IReadOnlyDictionary<int, BookingRoomsInfo>?> RoomsOfAsync(IReadOnlyCollection<int> bookingIds)
+        {
+            if (_rooms == null || bookingIds.Count == 0) return null;
+            try { return await _rooms.GetRoomsOfBookingsAsync(bookingIds); }
+            catch (Exception ex) { Console.WriteLine($"[BookingRooms] rooms of {bookingIds.Count} booking(s) could not be read: {ex.Message}"); return null; }
+        }
+
+        /// <summary>The rooms of one several-room booking; null (single-room) when they can't be read (rooms must never break the details).</summary>
+        private async Task<BookingRoomsInfo?> RoomsOfAsync(int bookingId)
+        {
+            if (_rooms == null) return null;
+            try { return await _rooms.GetRoomsAsync(bookingId); }
+            catch (Exception ex) { Console.WriteLine($"[BookingRooms] rooms of booking {bookingId} could not be read: {ex.Message}"); return null; }
+        }
 
         /// <summary>Open door-access suspensions of these bookings; none when they can't be read (a notice must never break the list).</summary>
         private async Task<IDictionary<int, BookingAccessSuspensionInfo>> SuspensionsOfAsync(IEnumerable<int> bookingIds)
@@ -80,7 +96,7 @@ namespace WorkNest.Application.Services
         /// AccessSuspendedReason (plain text for the customer), AccessSuspendedInvoiceId / AccessSuspendedInvoiceNumber
         /// (the unpaid invoice to open). Rejected / cancelled bookings never carry the notice.
         /// </summary>
-        private async Task<(List<IDictionary<string, object?>> Rows, IDictionary<int, BookingAccessSuspensionInfo> Suspensions)> GetMyBookingRowsAsync(string userEmail)
+        private async Task<(List<IDictionary<string, object?>> Rows, IDictionary<int, BookingAccessSuspensionInfo> Suspensions)> GetMyBookingRowsAsync(string userEmail, bool withRooms)
         {
             var rows = (await _db.GetMyBookingsAsync(userEmail)).ToList();
 
@@ -104,7 +120,7 @@ namespace WorkNest.Application.Services
             }
 
             // Several-room bookings: one query for all the rows; a single-room row gets no key.
-            var roomsOf = _rooms == null || ids.Count == 0 ? null : await _rooms.GetRoomsOfBookingsAsync(ids);
+            var roomsOf = withRooms ? await RoomsOfAsync(ids) : null;   // My Bills does not show rooms, so it does not read them
             var suspensions = await SuspensionsOfAsync(ids);
             for (int i = 0; i < rows.Count; i++)
             {
@@ -137,7 +153,7 @@ namespace WorkNest.Application.Services
             var today = _clock.Today;
             var now = _clock.Now;
             var invoiceRows = await _db.GetMyInvoicesDbAsync(userEmail);
-            var (bookingRows, suspensions) = await GetMyBookingRowsAsync(userEmail);
+            var (bookingRows, suspensions) = await GetMyBookingRowsAsync(userEmail, withRooms: false);
             var bills = new List<MyBillDto>();
 
             foreach (var r in invoiceRows)
@@ -915,7 +931,7 @@ namespace WorkNest.Application.Services
                 result.BookingKind = kind;
 
             // Several-room booking: the rooms and the discount mode (omitted from the JSON for a single-room booking).
-            var roomInfo = _rooms == null ? null : await _rooms.GetRoomsAsync(result.BookingId);
+            var roomInfo = await RoomsOfAsync(result.BookingId);
             if (roomInfo != null)
             {
                 result.DiscountMode = roomInfo.DiscountMode;

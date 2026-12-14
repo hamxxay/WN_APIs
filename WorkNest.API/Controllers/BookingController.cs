@@ -26,11 +26,13 @@ namespace WorkNest.API.Controllers
         private readonly IBookingService _bookings;
         private readonly IDbRepository _db;
         private readonly IPdfService _pdf;
-        public BookingController(IBookingService bookings, IDbRepository db, IPdfService pdf)
+        private readonly IBookingRoomsRepository? _rooms;   // several-room bookings: extend is refused (WN_Bookings_Extend is not known to check the other rooms)
+        public BookingController(IBookingService bookings, IDbRepository db, IPdfService pdf, IBookingRoomsRepository? rooms = null)
         {
             _bookings = bookings;
             _db = db;
             _pdf = pdf;
+            _rooms = rooms;
         }
 
         // Staff = admin / super admin / sales executive / receptionist; customers (role "general") are not staff.
@@ -311,6 +313,7 @@ namespace WorkNest.API.Controllers
             var remarks = string.IsNullOrWhiteSpace(request.Remarks) ? null : request.Remarks.Trim();
             if (remarks == null || remarks.Length < 3) return BadRequest(ApiResponse.Fail("Enter a reason for the extension."));
             if (remarks.Length > 500) remarks = remarks[..500];
+            if (_rooms != null && await _rooms.IsMultiRoomAsync(id)) return BadRequest(ApiResponse.Fail(MultiRoomBooking.ExtendMessage));
 
             var user = User.FindFirst(System.Security.Claims.ClaimTypes.Email)?.Value ?? User.Identity?.Name ?? "unknown";
             var (ok, error) = await _db.ExtendBookingDbAsync(id, newEnd.Date, user, remarks);

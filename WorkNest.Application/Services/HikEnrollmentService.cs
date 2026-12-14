@@ -351,6 +351,13 @@ namespace WorkNest.Application.Services
             return max;
         }
 
+        /// <summary>Whether this detail is a room of a several-room booking; false (single-room) when the check fails, so it never fails an enrolment.</summary>
+        private async Task<bool> IsMultiRoomDetailSafeAsync(int bookingDetailId)
+        {
+            try { return await _rooms!.IsMultiRoomDetailAsync(bookingDetailId); }
+            catch (Exception ex) { _logger.LogWarning(ex, "Multi-room check failed for booking detail {Detail}; enrolling on this room only", bookingDetailId); return false; }
+        }
+
         /// <summary>
         /// The booking's machines: the booked room's machine(s) (matched by Code) + every Entrance machine.
         /// </summary>
@@ -446,7 +453,10 @@ namespace WorkNest.Application.Services
 
             // Multi-room booking: the person's other rooms of the same booking add their room machines. Capture stays on
             // this room's machine; the sibling machines are registered after capture and get the credential copied.
-            if (_rooms != null && prep.Context.BookingGuid != null && await _rooms.IsMultiRoomDetailAsync(bookingDetailId))
+            // Gated in memory first (a single-room booking has no other detail, so it never reads the rooms); a failed check counts as single-room.
+            if (_rooms != null && prep.Context.BookingGuid != null
+                && allBookings.Any(b => b.BookingGuid == prep.Context.BookingGuid && b.BookingDetailId != bookingDetailId)
+                && await IsMultiRoomDetailSafeAsync(bookingDetailId))
             {
                 var known = devices.Select(d => d.Id).ToHashSet();
                 foreach (var sibling in allBookings.Where(b => b.BookingGuid == prep.Context.BookingGuid && b.BookingDetailId != bookingDetailId))
