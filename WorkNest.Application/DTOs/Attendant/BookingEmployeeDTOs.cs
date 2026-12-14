@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace WorkNest.Application.DTOs.Attendant
 {
@@ -66,6 +67,22 @@ namespace WorkNest.Application.DTOs.Attendant
         public string? EnrollBlockedReason { get; set; }
         public List<BookingEmployeeDto> Employees { get; set; } = new();
         public List<SavedEmployeeDto> SavedEmployees { get; set; } = new();
+        /// <summary>Several-room booking with 2+ active rooms: the room (BookingDetailId) this list is for; else left out.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? RoomId { get; set; }
+        /// <summary>Several-room booking with 2+ active rooms: its active rooms in detail Id order (pick one with ?room=); else left out.</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<BookingEmployeeRoomDto>? Rooms { get; set; }
+    }
+
+    /// <summary>One active room of a several-room booking (GET employees, rooms).</summary>
+    public class BookingEmployeeRoomDto
+    {
+        public int BookingDetailId { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public int Seats { get; set; }
+        /// <summary>Seats used on this room, counted like <see cref="BookingEmployeesDto.Used"/>.</summary>
+        public int Used { get; set; }
     }
 
     public class BookingEmployeeDto
