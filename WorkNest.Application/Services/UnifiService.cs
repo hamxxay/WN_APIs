@@ -1614,6 +1614,34 @@ namespace WorkNest.Application.Services
                 tot[m] = (t.Down + (D(P(r, "tx_bytes")) ?? 0), t.Up + (D(P(r, "rx_bytes")) ?? 0));
             }
 
+            // UniFi Network 11 answers the daily report with no rows; its traffic API has the per-client usage instead.
+            var v2Info = new Dictionary<string, JsonElement>();
+            if (tot.Count == 0)
+            {
+                try
+                {
+                    var traffic = await Cached($"traffic-{key}", TimeSpan.FromMinutes(15), () =>
+                        Net($"/v2/api/site/default/traffic?start={startMs}&end={endMs}&includeUnidentified=true"));
+                    foreach (var c in Arr(P(traffic, "client_usage_by_app")))
+                    {
+                        var client = P(c, "client");
+                        var m = NormMac(Str(P(client, "mac")));
+                        if (m == "") continue;
+                        double down = 0, up = 0;
+                        // From the client's side here: received = downloaded.
+                        foreach (var app in Arr(P(c, "usage_by_app")))
+                        {
+                            down += D(P(app, "bytes_received")) ?? 0;
+                            up += D(P(app, "bytes_transmitted")) ?? 0;
+                        }
+                        if (!tot.TryGetValue(m, out var t)) { t = (0, 0); order.Add(m); }
+                        tot[m] = (t.Down + down, t.Up + up);
+                        if (client is { } ci && ci.ValueKind == JsonValueKind.Object) v2Info.TryAdd(m, ci);
+                    }
+                }
+                catch (Exception ex) { _logger.LogWarning("[unifi] traffic usage unavailable: {Error}", ex.Message); }
+            }
+
             var liveByMac = new Dictionary<string, JsonElement>();
             foreach (var c in live) liveByMac.TryAdd(NormMac(Str(P(c, "mac"))), c);
             var knownByMac = new Dictionary<string, JsonElement>();
@@ -1630,6 +1658,7 @@ namespace WorkNest.Application.Services
                     var online = liveByMac.TryGetValue(x.Mac, out var liveInfo);
                     var info = online ? liveInfo
                         : knownByMac.TryGetValue(x.Mac, out var knownInfo) ? knownInfo
+                        : v2Info.TryGetValue(x.Mac, out var trafficInfo) ? trafficInfo
                         : JsonSerializer.SerializeToElement(new { mac = x.Mac });
                     var kind = ClientKind(info);
                     var wired = Truthy(P(info, "is_wired"));
