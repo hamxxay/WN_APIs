@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Collections.Generic;
+using System.Linq;
 using WorkNest.Application.DTOs.Quotation;
 
 namespace WorkNest.Application.Helpers
@@ -22,5 +24,39 @@ namespace WorkNest.Application.Helpers
             "", "Total", Money(t.MonthlyRent), t.DiscountAmount + t.OfferDiscount > 0m ? Money(t.DiscountAmount + t.OfferDiscount) : "-",
             Money(t.RentAfterDiscount), t.SecurityDeposit > 0m ? Money(t.SecurityDeposit) : "-", t.Tax > 0m ? Money(t.Tax) : "-", Money(t.Total)
         };
+
+        /// <summary>One year of a multi-room rent table: each room's monthly rent after discount, and the combined monthly total.</summary>
+        public sealed record RoomYear(int Year, IReadOnlyList<string> RoomRents, string MonthlyTotal);
+
+        public static string RoomName(QuotationRoomDto room) => room.SpaceName ?? room.SpaceCode ?? "Room";
+
+        /// <summary>
+        /// Rent by year: the combined rows in blocks of 12 (by RowNo). Each year shows a full month without an offer (same rule as
+        /// RentSchedule.MonthlyFeeOf), so a short first month is never a year's rent. A later block with no full month is dropped.
+        /// </summary>
+        public static IReadOnlyList<RoomYear> ByYear(IReadOnlyList<QuotationRoomDto> rooms, RentScheduleDto combined)
+        {
+            var ordered = rooms.OrderBy(r => r.SortOrder).ToList();
+            var rows = combined.Rows.OrderBy(r => r.RowNo).ToList();
+            var result = new List<RoomYear>();
+            for (int b = 0; b * 12 < rows.Count; b++)
+            {
+                var block = rows.Skip(b * 12).Take(12).ToList();
+                var row = block.FirstOrDefault(r => r.MonthFraction >= 1m && (r.OfferDiscount ?? 0m) <= 0m)
+                    ?? block.FirstOrDefault(r => r.MonthFraction >= 1m);
+                if (row == null)
+                {
+                    if (b > 0) continue;
+                    row = block[0];
+                }
+                var rents = ordered.Select(room =>
+                {
+                    var rr = room.Schedule?.Rows.FirstOrDefault(x => x.RowNo == row.RowNo);
+                    return rr == null ? "-" : Money(rr.RentAfterDiscount);
+                }).ToList();
+                result.Add(new RoomYear(result.Count + 1, rents, Money(row.RentAfterDiscount)));
+            }
+            return result;
+        }
     }
 }

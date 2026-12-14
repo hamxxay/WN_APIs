@@ -68,15 +68,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
         {
             const string accent = "#0f766e", rule = "#e2e8f0";
             var ordered = rooms.OrderBy(r => r.SortOrder).ToList();
-            var rows = combined.Rows.OrderBy(r => r.RowNo).ToList();
-            int years = (rows.Count + 11) / 12;
-
-            // The room's monthly rent after discount in the schedule row at this index ("-" when the room has no table).
-            string RoomRent(QuotationRoomDto room, int index)
-            {
-                var rr = room.Schedule?.Rows.OrderBy(r => r.RowNo).Skip(index).FirstOrDefault();
-                return rr == null ? "-" : Money(rr.RentAfterDiscount);
-            }
+            var yearRows = RentScheduleCells.ByYear(rooms, combined);
 
             void Cell(Func<IContainer> newCell, string text, bool right, bool head, bool bold, string bg)
             {
@@ -100,15 +92,15 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                     table.Header(h =>
                     {
                         Cell(h.Cell, "Year", false, true, true, accent);
-                        foreach (var room in ordered) Cell(h.Cell, room.SpaceName ?? room.SpaceCode ?? "Room", true, true, true, accent);
+                        foreach (var room in ordered) Cell(h.Cell, RentScheduleCells.RoomName(room), true, true, true, accent);
                         Cell(h.Cell, "Monthly total", true, true, true, accent);
                     });
-                    for (int y = 0; y < years; y++)
+                    for (int y = 0; y < yearRows.Count; y++)
                     {
                         string bg = y % 2 == 0 ? "#ffffff" : "#f8fafc";
-                        Cell(table.Cell, $"Year {y + 1}", false, false, false, bg);
-                        foreach (var room in ordered) Cell(table.Cell, RoomRent(room, y * 12), true, false, false, bg);
-                        Cell(table.Cell, Money(rows[y * 12].RentAfterDiscount), true, false, true, bg);
+                        Cell(table.Cell, $"Year {yearRows[y].Year}", false, false, false, bg);
+                        foreach (var rent in yearRows[y].RoomRents) Cell(table.Cell, rent, true, false, false, bg);
+                        Cell(table.Cell, yearRows[y].MonthlyTotal, true, false, true, bg);
                     }
                 });
             }
@@ -117,12 +109,11 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                 container.Column(col =>
                 {
                     col.Spacing(6);
-                    for (int y = 0; y < years; y++)
+                    foreach (var yr in yearRows)
                     {
-                        int year = y;
                         col.Item().Column(block =>
                         {
-                            block.Item().Text($"Year {year + 1}").Bold().FontSize(fontSize + 1).FontColor("#0f172a");
+                            block.Item().Text($"Year {yr.Year}").Bold().FontSize(fontSize + 1).FontColor("#0f172a");
                             block.Item().Table(table =>
                             {
                                 table.ColumnsDefinition(cols => { cols.RelativeColumn(4f); cols.RelativeColumn(2f); });
@@ -132,15 +123,15 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                                     Cell(h.Cell, "Monthly rent", true, true, true, accent);
                                 });
                                 bool alt = false;
-                                foreach (var room in ordered)
+                                for (int i = 0; i < ordered.Count; i++)
                                 {
                                     string bg = alt ? "#f8fafc" : "#ffffff";
-                                    Cell(table.Cell, room.SpaceName ?? room.SpaceCode ?? "Room", false, false, false, bg);
-                                    Cell(table.Cell, RoomRent(room, year * 12), true, false, false, bg);
+                                    Cell(table.Cell, RentScheduleCells.RoomName(ordered[i]), false, false, false, bg);
+                                    Cell(table.Cell, yr.RoomRents[i], true, false, false, bg);
                                     alt = !alt;
                                 }
                                 Cell(table.Cell, "Monthly total", false, false, true, "#f0fdfa");
-                                Cell(table.Cell, Money(rows[year * 12].RentAfterDiscount), true, false, true, "#f0fdfa");
+                                Cell(table.Cell, yr.MonthlyTotal, true, false, true, "#f0fdfa");
                             });
                         });
                     }
