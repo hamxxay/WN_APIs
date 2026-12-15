@@ -78,6 +78,15 @@ namespace WorkNest.Application.DTOs.Booking
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DiscountMode { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public decimal? DiscountPercent { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<BookingRoomDto>? Rooms { get; set; }
+        /// <summary>
+        /// Combined invoices (CMB 3.1), staff only, worked out when read; all omitted before the combined-invoice scripts ran and for customers.
+        /// CombinedWith (booking numbers) and CombinedFrom (the first month) when the monthly invoice will be combined; otherwise NotCombinedReason.
+        /// CombinedInvoiceMessage: one sentence for staff.
+        /// </summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<int>? CombinedWith { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public DateTime? CombinedFrom { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? NotCombinedReason { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? CombinedInvoiceMessage { get; set; }
         // Offer snapshot (script OFFER_01_offers); all null without an offer. Amounts are for ONE full month.
         public int? OfferId { get; set; }
         public string? OfferName { get; set; }

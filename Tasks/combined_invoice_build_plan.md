@@ -486,6 +486,25 @@ When the booking combines, the answer names the combined invoice. Today `generat
 
 **Done when:** converting a second quotation for a test customer returns "will be combined with #… from …", or the right reason.
 
+> **Status 2026-12-15: done on SAC400, with two changes from the text above.**
+> - **Where the answer goes.** `api/quotation/{id}/convert` no longer converts: a booking is made only when the signed agreement comes back, and that path returns the agreement, not the conversion's result. It also dates the booking on the agreement after converting. So the answer is added to the two staff paths that make the booking, `POST api/agreements/{id}/upload-signed` and `POST api/agreements/{id}/mark-signed`. It is worked out **after** the booking was dated, and it sits next to `data` and `message`: `combinedWith` and `combinedFrom`, or `notCombinedReason`, plus `combinedInvoiceMessage`. `QuotationService` is unchanged. Customer e-signing does not get it, because the reasons are for staff. A failure is logged and the booking stands.
+> - **A forecast, not this month's rule.** At booking time the new booking has no first invoice, so the bill rules (2.1) would always say no. `CombinedInvoiceRules.Forecast` (pure) looks ahead:
+>   - each booking's next month is its next unbilled month, or, before its first invoice, the month after its first-invoice period (`GetFirstPeriodAsync`);
+>   - the 2.1 rules apply: customer, location, running, day pass, rent table, cycle, withholding tax, receivable;
+>   - two bookings combine from the later of their next months, if both still run then;
+>   - a booking with a rent table bills one row per bill, so their months move in step. (A first version also required quarterly periods to line up; on SAC400 that wrongly kept 592 and 598 apart, so it was removed.)
+>
+>   What only the bill can know (a deposit month, a pending one-time discount, a different tax rate) can still make one month separate. `CombinedInvoiceForecaster` reads the inputs and changes nothing. More than three reasons are cut to three plus "N more …".
+> - **Booking page:** `GET api/booking/{id}` (staff only) carries the same four fields, worked out when read. They are left out of the JSON for customers and before the scripts have run.
+> - **Unit tests:** 20 new (`CombinedInvoiceForecastTests`); 192 pass, and the 6 that fail are the known stale ones.
+> - **`CMB_51_forecast_check` on SAC400: ALL PASS 16/16.**
+>   - 592 → "will be combined with #598 from April 2027", and 598 → with #592 from April 2027.
+>   - Today's bill rules give 598 alone. Once 592's March is billed, they give 592 + 598 for April, as forecast.
+>   - 595 (no first invoice) is judged from March 2027, the month after its first-invoice period.
+>   - The switch off and the customer option give their reasons, and the booking details carry the same answer.
+>   - Nothing else changed.
+> - **Not tested here:** a real conversion. It makes a booking, its schedule, deposit and invoices, which cannot be cleanly removed from SAC400. The agreement answer is a two-line wrapper around the same forecaster and `PutInto` (unit-tested). Phase 5 converts a real quotation.
+
 ### 3.2 PDF
 - **New:** `dbo.WN_InvoiceBookings_GetByInvoice` (`CMB_45`). It returns the shares with booking number, space name, period and amounts.
 - **Both** PDF builders must read it:

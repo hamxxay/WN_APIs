@@ -19,8 +19,10 @@ namespace WorkNest.Application.Services
         private readonly IBookingEndRepository? _ends;   // End booking: scheduledEndDate on the details ("Ending on" badge)
         private readonly IBookingRoomsRepository? _rooms;   // several-room bookings (MRQ_03 to MRQ_14); null = every booking is single-room
         private readonly IBookingScheduleService? _schedules;   // a several-room booking's first billing period (the confirmation's figures)
+        private readonly WorkNest.Application.Services.CombinedInvoices.ICombinedInvoiceForecaster? _combined;   // combined invoices (CMB 3.1)
         public BookingService(IDbRepository db, IEmailService email, IPdfService pdf, IOrderStatusService orderStatus, IBusinessClock clock, IOffersRepository? offers = null,
-            IBookingEndRepository? ends = null, IBookingRoomsRepository? rooms = null, IBookingScheduleService? schedules = null) { _schedules = schedules; _db = db; _email = email; _pdf = pdf; _orderStatus = orderStatus; _clock = clock; _offers = offers; _ends = ends; _rooms = rooms; }
+            IBookingEndRepository? ends = null, IBookingRoomsRepository? rooms = null, IBookingScheduleService? schedules = null,
+            WorkNest.Application.Services.CombinedInvoices.ICombinedInvoiceForecaster? combined = null) { _combined = combined; _schedules = schedules; _db = db; _email = email; _pdf = pdf; _orderStatus = orderStatus; _clock = clock; _offers = offers; _ends = ends; _rooms = rooms; }
 
         /// <summary>The offer snapshot of these bookings (empty when there is none, the script has not run, or offers are not wired).</summary>
         private async Task<IReadOnlyDictionary<int, OfferSnapshot>> OfferSnapshotsOfAsync(IEnumerable<int> bookingIds)
@@ -1003,6 +1005,23 @@ namespace WorkNest.Application.Services
                 result.SupportChargeAmount = f.ServiceCharge;
                 result.TaxAmount = f.Tax;
                 result.TotalPayable = f.GrandTotal;
+            }
+
+            // Combined invoices (CMB 3.1), staff only (no e-mail = staff): will the monthly invoice be combined, with whom and from when.
+            // Worked out now, so the booking page always shows the current answer; a failure leaves the fields out.
+            if (userEmail == null && _combined != null)
+            {
+                try
+                {
+                    var forecast = await _combined.ForecastAsync(result.BookingId);
+                    if (forecast != null)
+                    {
+                        if (forecast.WillCombine) { result.CombinedWith = forecast.CombinedWith.ToList(); result.CombinedFrom = forecast.CombinedFrom; }
+                        else result.NotCombinedReason = forecast.NotCombinedReason;
+                        result.CombinedInvoiceMessage = forecast.Message;
+                    }
+                }
+                catch (Exception) { /* only an answer: the booking page works without it */ }
             }
 
             return ApiResponse.Ok(result);
