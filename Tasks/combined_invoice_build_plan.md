@@ -705,6 +705,14 @@ Same change in `BookingRoomEndService` when the invoice it removes is combined.
 `WN_CustomInvoice_GetReplaceable` leaves out combined invoices, and `WN_CustomInvoice_Insert` refuses one with a message.
 - **Done when:** a combined invoice cannot be chosen for replacement.
 
+> **Status 2026-12-15: done on SAC400 (script CMB_63).**
+> - `WN_CustomInvoice_GetReplaceable` was already done in phase 1 (CMB_30).
+> - `CMB_63_custom_invoice_replace.txt` adds one block to `WN_CustomInvoice_Insert`, right after "not found": replacing a combined invoice is refused with "Invoice X is one invoice for bookings #598, #592, so a custom invoice cannot replace it.", before anything is written. It comes before the "does not belong to this booking" check, so the other booking gets the same reason. Undo copy: `_undo_20261215/WN_CustomInvoice_Insert.txt`.
+> - **`CMB_64_custom_invoice_check.txt` on SAC400: ALL PASS 6/6, all rolled back.**
+>   - Not combined: replaced as before.
+>   - Combined: refused for either booking, and not offered in the list.
+>   - Nothing was kept. Integrity is identical to the baseline.
+
 ### 4.5 Security deposit adjustment
 The deposit adjustment procedures (MRQ_53 to MRQ_56 text) cap a booking's deposit used on a combined invoice at that booking's share balance.
 - **Done when:** the cap applies on SAC400.

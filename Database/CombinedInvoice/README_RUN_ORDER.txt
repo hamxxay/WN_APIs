@@ -51,6 +51,10 @@ Order
                             objects. Built from the SAC400 texts after CMB_57: on live, compare each with the live text first.
                             Undo: run _undo_20261215\<procedure>_before_CMB_61.txt for each with CREATE changed to CREATE OR ALTER,
                             then DROP FUNCTION dbo.WN_CombinedInvoiceBlockNote.
+  CMB_63_custom_invoice_replace.txt  A custom invoice cannot replace a combined invoice (step 4.4): WN_CustomInvoice_Insert refuses
+                            one, naming it and its bookings, before anything is written (CMB_30 already leaves them out of the
+                            list). Needs CMB_01. Built from the SAC400 text: on live, compare it with the live text first.
+                            Undo: run _undo_20261215\WN_CustomInvoice_Insert.txt with CREATE changed to CREATE OR ALTER.
 
 Checks (they change nothing or roll everything back, except CMB_47 to CMB_62: see below)
   CMB_35_repository_check\    A C# console check of the combined-invoice repository (step 2.2). See the README inside it.
@@ -99,6 +103,8 @@ Checks (they change nothing or roll everything back, except CMB_47 to CMB_62: se
   CMB_62_transfer_messages_check\  A C# console test of the transfer and customer-change refusals (step 4.3, after CMB_61). SAC400 ONLY:
                               it COMMITS for a few seconds per case (an invoice; all removed); each procedure runs inside a
                               transaction that is always rolled back. Expect ALL PASS 51/51.
+  CMB_64_custom_invoice_check.txt  Tests the custom invoice replacement with a combined invoice (step 4.4, after CMB_63). Rolled
+                              back. Expect ALL PASS 6/6.
   CMB_INVENTORY.txt           Lists every database object and C# place that reads invoices by booking.
 
 Undo

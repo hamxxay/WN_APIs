@@ -1,0 +1,99 @@
+-- =====================================================================================================================
+-- CMB_64 Combined invoice step 4.4 check: a custom invoice cannot replace a combined invoice. EVERYTHING IS ROLLED BACK.
+--   Invoice 598 (INV-2026-00598, booking 598, approved, unpaid) is replaceable today. Each test runs in its own transaction that is
+--   always rolled back; in B to D the invoice is made combined inside it (share rows for bookings 598 and 592, as CMB_38 does).
+--     A  no share rows: the custom invoice replacing 598 is made, and 598 is cancelled (as before CMB_63);
+--     B  combined: replacing it for booking 598 is refused, naming the invoice and both bookings; nothing is made;
+--     C  combined: replacing it for booking 592 (not the invoice's header booking) is refused the same way, not "does not belong";
+--     D  combined: WN_CustomInvoice_GetReplaceable does not offer it (CMB_30); without the share rows it does.
+--   Written for SAC400 data of 15 December 2026 (bookings 592 and 598 of WN00003, user 17, spaces 115 and 113, location 1).
+--
+-- RUN: SAC400 only (never live), after CMB_63. Run the whole file as ONE batch, with QUOTED_IDENTIFIER ON (sqlcmd -I). The procedure's
+--   own result sets come first; the last grid is the result: every row must say PASS, and the "after" row must show nothing kept.
+-- =====================================================================================================================
+SET NOCOUNT ON;
+
+DECLARE @R TABLE (Seq INT IDENTITY(1, 1), Test NVARCHAR(200), Expected NVARCHAR(400), Got NVARCHAR(2000));
+DECLARE @Inv INT = 598, @Msg NVARCHAR(2048), @Made INT;
+DECLARE @MaxInv INT = (SELECT MAX(Id) FROM dbo.WN_Invoices), @MaxVoucher INT = (SELECT MAX(Id) FROM dbo.Vouchers);
+DECLARE @Before NVARCHAR(200) = (SELECT CONCAT(StatusId, '|', ISNULL(ApprovalStatus, N''), '|', CAST(PaidTotal AS DECIMAL(18, 2))) FROM dbo.WN_Invoices WHERE Id = @Inv);
+DECLARE @Expect NVARCHAR(400) = N'Invoice INV-2026-00598 is one invoice for bookings #598, #592, so a custom invoice cannot replace it.';
+DECLARE @Lines dbo.TT_WN_CustomInvoiceLedgerLine;
+INSERT INTO @Lines ([LineNo], AccountId, Debit, Credit, Narration) VALUES (1, 1, 1000, 0, N'CMB_64 test'), (2, 2, 0, 1000, N'CMB_64 test');
+CREATE TABLE #G (InvoiceId INT, InvoiceNumber NVARCHAR(50), IssuedOn DATE, PeriodStart DATETIME, PeriodEnd DATETIME, GrandTotal DECIMAL(18, 4), InvoiceTypeId INT);
+
+-- A. Not combined: replaced, as before.
+BEGIN TRANSACTION;
+BEGIN TRY
+    EXEC dbo.WN_CustomInvoice_Insert @UserId = 17, @BookingId = 598, @LocationId = 1, @IssuedOn = '2026-12-15', @DueOn = '2026-12-31',
+        @PeriodFrom = NULL, @PeriodTo = NULL, @RoomRentExclTax = 1000, @ServiceCharges = 0, @TaxPercent = 0, @TaxOnServiceCharges = 0,
+        @SecurityDepositAmount = 0, @GrandTotal = 1000, @CustomReason = N'CMB_64 test', @CreatedById = 2, @VoucherDate = '2026-12-15',
+        @VoucherDescription = N'CMB_64 test', @CustomerLedgerDebit = 1000, @CustomerLedgerNarration = N'CMB_64 test',
+        @ReplaceInvoiceId = @Inv, @SpaceId = 113, @Lines = @Lines;
+    SET @Made = (SELECT COUNT(*) FROM dbo.WN_Invoices WHERE Id > @MaxInv);
+    INSERT INTO @R (Test, Expected, Got)
+    VALUES (N'A not combined: the custom invoice is made and 598 is cancelled', N'made 1, 598 cancelled',
+            CONCAT(N'made ', @Made, N', 598 ', CASE WHEN (SELECT StatusId FROM dbo.WN_Invoices WHERE Id = @Inv) = (SELECT TOP 1 Id FROM dbo.OrderStatus WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id) THEN N'cancelled' ELSE N'not cancelled' END));
+END TRY
+BEGIN CATCH
+    INSERT INTO @R (Test, Expected, Got) VALUES (N'A not combined: the custom invoice is made and 598 is cancelled', N'made 1, 598 cancelled', ERROR_MESSAGE());
+END CATCH;
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+
+-- B. Combined: refused for its own booking.
+BEGIN TRANSACTION;
+INSERT INTO dbo.WN_InvoiceBookings (InvoiceId, BookingId, SortOrder, PeriodStart, PeriodEnd, Rent, Discount, ServiceCharge, RoomRentExclTax, Tax, Total)
+VALUES (@Inv, 598, 1, '2026-12-15', '2026-12-31', 100000, 0, 0, 100000, 0, 100000), (@Inv, 592, 2, '2026-12-15', '2026-12-31', 50000, 0, 0, 50000, 0, 50000);
+SET @Msg = N'no error';
+BEGIN TRY
+    EXEC dbo.WN_CustomInvoice_Insert @UserId = 17, @BookingId = 598, @LocationId = 1, @IssuedOn = '2026-12-15', @DueOn = '2026-12-31',
+        @PeriodFrom = NULL, @PeriodTo = NULL, @RoomRentExclTax = 1000, @ServiceCharges = 0, @TaxPercent = 0, @TaxOnServiceCharges = 0,
+        @SecurityDepositAmount = 0, @GrandTotal = 1000, @CustomReason = N'CMB_64 test', @CreatedById = 2, @VoucherDate = '2026-12-15',
+        @VoucherDescription = N'CMB_64 test', @CustomerLedgerDebit = 1000, @CustomerLedgerNarration = N'CMB_64 test',
+        @ReplaceInvoiceId = @Inv, @SpaceId = 113, @Lines = @Lines;
+END TRY
+BEGIN CATCH
+    SET @Msg = ERROR_MESSAGE();
+END CATCH;
+INSERT INTO @R (Test, Expected, Got) VALUES (N'B combined, for booking 598: refused, naming it', @Expect, @Msg);
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+
+-- C. Combined: refused for the other booking on it, with the same reason.
+BEGIN TRANSACTION;
+INSERT INTO dbo.WN_InvoiceBookings (InvoiceId, BookingId, SortOrder, PeriodStart, PeriodEnd, Rent, Discount, ServiceCharge, RoomRentExclTax, Tax, Total)
+VALUES (@Inv, 598, 1, '2026-12-15', '2026-12-31', 100000, 0, 0, 100000, 0, 100000), (@Inv, 592, 2, '2026-12-15', '2026-12-31', 50000, 0, 0, 50000, 0, 50000);
+SET @Msg = N'no error';
+BEGIN TRY
+    EXEC dbo.WN_CustomInvoice_Insert @UserId = 17, @BookingId = 592, @LocationId = 1, @IssuedOn = '2026-12-15', @DueOn = '2026-12-31',
+        @PeriodFrom = NULL, @PeriodTo = NULL, @RoomRentExclTax = 1000, @ServiceCharges = 0, @TaxPercent = 0, @TaxOnServiceCharges = 0,
+        @SecurityDepositAmount = 0, @GrandTotal = 1000, @CustomReason = N'CMB_64 test', @CreatedById = 2, @VoucherDate = '2026-12-15',
+        @VoucherDescription = N'CMB_64 test', @CustomerLedgerDebit = 1000, @CustomerLedgerNarration = N'CMB_64 test',
+        @ReplaceInvoiceId = @Inv, @SpaceId = 115, @Lines = @Lines;
+END TRY
+BEGIN CATCH
+    SET @Msg = ERROR_MESSAGE();
+END CATCH;
+INSERT INTO @R (Test, Expected, Got) VALUES (N'C combined, for booking 592: refused the same way', @Expect, @Msg);
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+
+-- D. The list a custom invoice may replace.
+INSERT INTO #G EXEC dbo.WN_CustomInvoice_GetReplaceable @BookingId = 598;
+INSERT INTO @R (Test, Expected, Got) VALUES (N'D not combined: 598 is offered for replacement', N'1', (SELECT CAST(COUNT(*) AS NVARCHAR(10)) FROM #G WHERE InvoiceId = @Inv));
+DELETE FROM #G;
+BEGIN TRANSACTION;
+INSERT INTO dbo.WN_InvoiceBookings (InvoiceId, BookingId, SortOrder, PeriodStart, PeriodEnd, Rent, Discount, ServiceCharge, RoomRentExclTax, Tax, Total)
+VALUES (@Inv, 598, 1, '2026-12-15', '2026-12-31', 100000, 0, 0, 100000, 0, 100000), (@Inv, 592, 2, '2026-12-15', '2026-12-31', 50000, 0, 0, 50000, 0, 50000);
+INSERT INTO #G EXEC dbo.WN_CustomInvoice_GetReplaceable @BookingId = 598;
+INSERT INTO @R (Test, Expected, Got) VALUES (N'D combined: 598 is not offered (CMB_30)', N'0', (SELECT CAST(COUNT(*) AS NVARCHAR(10)) FROM #G WHERE InvoiceId = @Inv));
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+
+-- After: nothing kept.
+INSERT INTO @R (Test, Expected, Got)
+VALUES (N'after: no invoice, voucher or share row kept; 598 unchanged', CONCAT(N'0|0|0|', @Before),
+        CONCAT((SELECT COUNT(*) FROM dbo.WN_Invoices WHERE Id > @MaxInv), N'|', (SELECT COUNT(*) FROM dbo.Vouchers WHERE Id > @MaxVoucher), N'|',
+               (SELECT COUNT(*) FROM dbo.WN_InvoiceBookings), N'|',
+               (SELECT CONCAT(StatusId, '|', ISNULL(ApprovalStatus, N''), '|', CAST(PaidTotal AS DECIMAL(18, 2))) FROM dbo.WN_Invoices WHERE Id = @Inv)));
+DROP TABLE #G;
+
+SELECT Seq, CASE WHEN Expected = Got THEN 'PASS' ELSE 'FAIL' END AS Result, Test, Expected, Got FROM @R ORDER BY Seq;
+SELECT CASE WHEN EXISTS (SELECT 1 FROM @R WHERE Expected <> Got OR Got IS NULL) THEN 'FAILURES' ELSE 'ALL PASS' END AS Overall, COUNT(*) AS Tests FROM @R;

@@ -1,0 +1,520 @@
+-- =====================================================================================================================
+-- CMB_63 dbo.WN_CustomInvoice_Insert: a custom invoice cannot replace a combined invoice (combined invoice step 4.4).
+--   A combined invoice belongs to several bookings; a custom invoice is for one booking. CMB_30 already leaves combined invoices out of
+--   the list a custom invoice may replace (WN_CustomInvoice_GetReplaceable). This is the same rule where the replacement is made, for
+--   a request that names one anyway: it is refused with "Invoice INV-REC-C592-20270401 is one invoice for bookings #592, #598, so a
+--   custom invoice cannot replace it." before anything is written. One block, marked CMB_63, right after "not found". Nothing else
+--   changes: every other custom invoice, with or without a replacement, is made exactly as before.
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_CustomInvoice_Insert.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_CustomInvoice_Insert'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file with QUOTED_IDENTIFIER ON and ANSI_NULLS ON (sqlcmd -I,
+--   or SSMS / DBeaver by default). GO separates the grids from the procedure. It is safe to run again.
+-- Undo: run _undo_20261215/WN_CustomInvoice_Insert.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+-- Before
+SELECT o.name AS [object], o.modify_date, CASE WHEN OBJECT_DEFINITION(o.object_id) LIKE N'%CMB_63%' THEN 'refuses a combined invoice' ELSE 'as before' END AS [replace check] FROM sys.objects o WHERE o.name = N'WN_CustomInvoice_Insert';
+GO
+CREATE OR ALTER PROCEDURE [dbo].[WN_CustomInvoice_Insert]
+    @UserId                  INT,
+    @BookingId               INT = NULL,
+    @LocationId              INT,
+    @IssuedOn                DATE,
+    @DueOn                   DATE,
+    @PeriodFrom              DATE,
+    @PeriodTo                DATE,
+    @RoomRentExclTax         DECIMAL(18,4),
+    @ServiceCharges          DECIMAL(18,4),
+    @TaxPercent              DECIMAL(9,4),
+    @TaxOnServiceCharges     DECIMAL(18,4),
+    @SecurityDepositAmount   DECIMAL(18,4),
+    @GrandTotal              DECIMAL(18,4),
+    @CustomReason            NVARCHAR(500),
+    @CreatedById             INT,
+    @VoucherDate             DATE,
+    @VoucherDescription      NVARCHAR(500),
+    @CustomerLedgerDebit     DECIMAL(18,4),
+    @CustomerLedgerNarration NVARCHAR(500),
+    @ReplaceInvoiceId        INT = NULL,
+    @SpaceId                 INT = NULL,
+    @Lines                   dbo.TT_WN_CustomInvoiceLedgerLine READONLY
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @Msg NVARCHAR(2048);
+    DECLARE @UnPaidId    INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Un Paid' ORDER BY Id), 1);
+    DECLARE @OverdueId   INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Challan Expire' ORDER BY Id), 4);
+    DECLARE @CancelledId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);
+    SET @CustomReason = NULLIF(LTRIM(RTRIM(@CustomReason)), N'');
+    SET @VoucherDescription = NULLIF(LTRIM(RTRIM(@VoucherDescription)), N'');
+    SET @CustomerLedgerNarration = NULLIF(LTRIM(RTRIM(@CustomerLedgerNarration)), N'');
+    SET @RoomRentExclTax = ISNULL(@RoomRentExclTax, 0);
+    SET @ServiceCharges = ISNULL(@ServiceCharges, 0);
+    SET @TaxOnServiceCharges = ISNULL(@TaxOnServiceCharges, 0);
+    SET @SecurityDepositAmount = ISNULL(@SecurityDepositAmount, 0);
+    -- The posted lines in order (Seq 1..n is the line number in messages).
+    DECLARE @L TABLE (Seq INT IDENTITY(1,1) PRIMARY KEY, [LineNo] INT NULL, AccountId INT NULL, Debit DECIMAL(18,4) NOT NULL, Credit DECIMAL(18,4) NOT NULL, Narration NVARCHAR(500) NULL);
+    INSERT INTO @L ([LineNo], AccountId, Debit, Credit, Narration)
+    SELECT [LineNo], AccountId, ISNULL(Debit, 0), ISNULL(Credit, 0), NULLIF(LTRIM(RTRIM(Narration)), N'')
+      FROM @Lines
+     ORDER BY [LineNo];
+    -- 1. Rules (the API checks the same ones first)
+    IF @CustomReason IS NULL
+        BEGIN SET @Msg = N'Enter the reason for this custom invoice.'; THROW 51000, @Msg, 1; END
+    IF @UserId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.WN_Users WITH (NOLOCK) WHERE Id = @UserId)
+        BEGIN SET @Msg = N'The customer was not found.'; THROW 51000, @Msg, 1; END
+    IF @IssuedOn IS NULL OR @DueOn IS NULL
+        BEGIN SET @Msg = N'Enter the issue date and the due date.'; THROW 51000, @Msg, 1; END
+    IF @DueOn < @IssuedOn
+        BEGIN SET @Msg = N'The due date cannot be before the issue date.'; THROW 51000, @Msg, 1; END
+    IF (@PeriodFrom IS NULL AND @PeriodTo IS NOT NULL) OR (@PeriodFrom IS NOT NULL AND @PeriodTo IS NULL)
+        BEGIN SET @Msg = N'Enter both period dates, or leave both empty.'; THROW 51000, @Msg, 1; END
+    IF @PeriodFrom > @PeriodTo
+        BEGIN SET @Msg = N'The period start cannot be after the period end.'; THROW 51000, @Msg, 1; END
+    IF @RoomRentExclTax < 0 OR @ServiceCharges < 0 OR @TaxOnServiceCharges < 0 OR @SecurityDepositAmount < 0
+        BEGIN SET @Msg = N'The invoice amounts cannot be negative.'; THROW 51000, @Msg, 1; END
+    IF @SecurityDepositAmount <> ROUND(@SecurityDepositAmount, 2)
+        BEGIN SET @Msg = N'The security deposit can have at most 2 decimals.'; THROW 51000, @Msg, 1; END
+    IF @GrandTotal IS NULL OR @GrandTotal <= 0
+        BEGIN SET @Msg = N'The invoice total must be more than zero.'; THROW 51000, @Msg, 1; END
+    IF @GrandTotal <> @RoomRentExclTax + @ServiceCharges + @TaxOnServiceCharges + @SecurityDepositAmount
+        BEGIN SET @Msg = CONCAT(N'The invoice total (', FORMAT(@GrandTotal, 'N2', 'en-US'), N') must equal rent + service charges + tax + security deposit (', FORMAT(@RoomRentExclTax + @ServiceCharges + @TaxOnServiceCharges + @SecurityDepositAmount, 'N2', 'en-US'), N').'); THROW 51000, @Msg, 1; END
+    IF @TaxOnServiceCharges > 0 AND @ServiceCharges = 0 AND @RoomRentExclTax = 0
+        BEGIN SET @Msg = N'Tax needs a service charge or rent amount to be charged on.'; THROW 51000, @Msg, 1; END
+    IF @TaxOnServiceCharges > CASE WHEN @ServiceCharges > 0 THEN @ServiceCharges ELSE @RoomRentExclTax END
+        BEGIN SET @Msg = N'The tax cannot be more than the amount it is charged on.'; THROW 51000, @Msg, 1; END
+    IF @TaxPercent IS NOT NULL AND (@TaxPercent < 0 OR @TaxPercent > 100)
+        BEGIN SET @Msg = N'The tax percentage must be between 0 and 100.'; THROW 51000, @Msg, 1; END
+    IF @VoucherDate IS NULL
+        BEGIN SET @Msg = N'Enter the voucher date.'; THROW 51000, @Msg, 1; END
+    IF @CustomerLedgerDebit IS NULL OR @CustomerLedgerDebit <= 0
+        BEGIN SET @Msg = N'The customer ledger debit must be more than zero.'; THROW 51000, @Msg, 1; END
+    DECLARE @LineCount INT, @TotalDebit DECIMAL(18,4), @TotalCredit DECIMAL(18,4), @BadLine INT = NULL;
+    SELECT @LineCount = COUNT(*), @TotalDebit = ISNULL(SUM(Debit), 0), @TotalCredit = ISNULL(SUM(Credit), 0) FROM @L;
+    IF @LineCount < 2 OR @LineCount > 5
+        BEGIN SET @Msg = N'The voucher needs 2 to 5 ledger lines.'; THROW 51000, @Msg, 1; END
+    SELECT TOP 1 @BadLine = Seq FROM @L WHERE AccountId IS NULL OR AccountId <= 0 ORDER BY Seq;
+    IF @BadLine IS NOT NULL
+        BEGIN SET @Msg = CONCAT(N'Ledger line ', @BadLine, N': choose a GL account.'); THROW 51000, @Msg, 1; END
+    SELECT TOP 1 @BadLine = Seq FROM @L WHERE Debit < 0 OR Credit < 0 OR (Debit > 0 AND Credit > 0) OR (Debit = 0 AND Credit = 0) ORDER BY Seq;
+    IF @BadLine IS NOT NULL
+        BEGIN SET @Msg = CONCAT(N'Ledger line ', @BadLine, N' must have either a debit or a credit (one of them, more than zero).'); THROW 51000, @Msg, 1; END
+    IF @TotalDebit <> @TotalCredit
+        BEGIN SET @Msg = CONCAT(N'Total debits (', FORMAT(@TotalDebit, 'N2', 'en-US'), N') must equal total credits (', FORMAT(@TotalCredit, 'N2', 'en-US'), N').'); THROW 51000, @Msg, 1; END
+    SELECT TOP 1 @BadLine = l.Seq FROM @L l WHERE NOT EXISTS (SELECT 1 FROM dbo.AccountsCOA a WITH (NOLOCK) WHERE a.Id = l.AccountId) ORDER BY l.Seq;
+    IF @BadLine IS NOT NULL
+        BEGIN SET @Msg = CONCAT(N'Ledger line ', @BadLine, N': the GL account was not found.'); THROW 51000, @Msg, 1; END
+    -- 2. Booking, location, company / branch
+    IF @ReplaceInvoiceId IS NOT NULL AND @BookingId IS NULL
+        BEGIN SET @Msg = N'Choose the booking of the invoice to replace.'; THROW 51000, @Msg, 1; END
+    IF @BookingId IS NOT NULL
+    BEGIN
+        DECLARE @BkFound BIT = 0, @BkUserId INT = NULL, @BkCode NVARCHAR(50) = NULL, @BkLocationId INT = NULL;
+        SELECT TOP 1 @BkFound = 1, @BkUserId = b.UserId, @BkCode = NULLIF(LTRIM(RTRIM(b.CustomerCode)), N''),
+               @BkLocationId = COALESCE(s.LocationId, f.LocationId)
+          FROM dbo.WN_Bookings b WITH (NOLOCK)
+          LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+          LEFT JOIN dbo.WN_Floors f WITH (NOLOCK) ON f.Id = b.FloorId
+         WHERE b.Id = @BookingId AND ISNULL(b.IsDeleted, 0) = 0;
+        IF @BkFound = 0
+            BEGIN SET @Msg = N'The booking was not found.'; THROW 51000, @Msg, 1; END
+        IF NOT (ISNULL(@BkUserId, 0) = @UserId
+                OR (@BkCode IS NOT NULL AND @BkCode IN (SELECT c.Code FROM dbo.WN_Customers c WITH (NOLOCK) WHERE c.UserId = @UserId)))
+            BEGIN SET @Msg = N'The booking does not belong to this customer.'; THROW 51000, @Msg, 1; END
+        IF @LocationId IS NULL SET @LocationId = @BkLocationId;
+        ELSE IF @BkLocationId IS NOT NULL AND @LocationId <> @BkLocationId
+            BEGIN SET @Msg = N'The location must be the location of the booking.'; THROW 51000, @Msg, 1; END
+    END
+    -- 2b. Space (optional): must exist, belong to the location, and match the booking's space when the booking has one.
+    IF @SpaceId IS NOT NULL
+    BEGIN
+        DECLARE @SpFound BIT = 0, @SpLocationId INT = NULL;
+        SELECT TOP 1 @SpFound = 1, @SpLocationId = s.LocationId
+          FROM dbo.WN_Spaces s WITH (NOLOCK)
+         WHERE s.Id = @SpaceId;
+        IF @SpFound = 0
+            BEGIN SET @Msg = N'The space was not found.'; THROW 51000, @Msg, 1; END
+        IF @LocationId IS NULL SET @LocationId = @SpLocationId;
+        ELSE IF @SpLocationId IS NOT NULL AND @LocationId <> @SpLocationId
+            BEGIN SET @Msg = N'The space does not belong to the chosen location.'; THROW 51000, @Msg, 1; END
+        IF @BookingId IS NOT NULL
+        BEGIN
+            DECLARE @BkSpaceId INT = (SELECT TOP 1 SpaceId FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @BookingId);
+            IF @BkSpaceId IS NOT NULL AND @BkSpaceId <> @SpaceId
+                BEGIN SET @Msg = N'The space must be the space of the booking.'; THROW 51000, @Msg, 1; END
+        END
+    END
+    ELSE IF @BookingId IS NOT NULL
+        SELECT TOP 1 @SpaceId = SpaceId FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @BookingId;
+    IF @LocationId IS NULL
+        BEGIN SET @Msg = N'Choose the location.'; THROW 51000, @Msg, 1; END
+    DECLARE @CompanyId INT = NULL, @BranchId INT = NULL;
+    SELECT TOP 1 @CompanyId = CompanyId, @BranchId = BranchId FROM dbo.WN_Locations WITH (NOLOCK) WHERE Id = @LocationId;
+    IF @CompanyId IS NULL OR @BranchId IS NULL
+        BEGIN SET @Msg = N'The location was not found, or it has no company or branch for the accounts.'; THROW 51000, @Msg, 1; END
+    -- 3. Header accounts from the posted lines where they map naturally
+    DECLARE @OnDate DATE = @IssuedOn;
+    DECLARE @DefAr INT = NULL, @DefRent INT = NULL, @DefServ INT = NULL, @DefTax INT = NULL, @DefSec INT = NULL;
+    IF @BookingId IS NOT NULL
+        SELECT TOP 1
+               @DefAr   = COALESCE(NULLIF(st.AccountReceivableId, 0), NULLIF(s.AccountReceivableId, 0)),
+               @DefRent = COALESCE(NULLIF(st.RentAccountId, 0), NULLIF(s.RentAccountId, 0)),
+               @DefServ = COALESCE(NULLIF(st.ServicesIncomeId, 0), NULLIF(s.ServicesIncomeId, 0)),
+               @DefTax  = COALESCE(NULLIF(st.SalesTaxId, 0), NULLIF(s.SalesTaxId, 0)),
+               @DefSec  = COALESCE(NULLIF(st.SecurityReceivedId, 0), NULLIF(s.SecurityReceivedId, 0))
+          FROM dbo.WN_Bookings b WITH (NOLOCK)
+          LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+          LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
+         WHERE b.Id = @BookingId;
+    SELECT @DefAr   = COALESCE(@DefAr,   MAX(CASE WHEN m.ChargeTypeId = 1 THEN NULLIF(m.AccountReceivableId, 0) END)),
+           @DefRent = COALESCE(@DefRent, MAX(CASE WHEN m.ChargeTypeId = 1 THEN NULLIF(m.RentAccountId, 0) END)),
+           @DefSec  = COALESCE(@DefSec,  MAX(CASE WHEN m.ChargeTypeId = 2 THEN NULLIF(m.SecurityReceivedId, 0) END)),
+           @DefTax  = COALESCE(@DefTax,  MAX(CASE WHEN m.ChargeTypeId = 3 THEN NULLIF(m.SalesTaxId, 0) END)),
+           @DefServ = COALESCE(@DefServ, MAX(CASE WHEN m.ChargeTypeId = 4 THEN NULLIF(m.ServicesIncomeId, 0) END))
+      FROM dbo.WN_ChargeTypeAccountMapping m WITH (NOLOCK)
+     WHERE m.LocationId = @LocationId
+       AND m.EffectiveFrom <= @OnDate
+       AND (m.EffectiveTo IS NULL OR m.EffectiveTo >= @OnDate);
+    DECLARE @ArLine INT = NULL, @RentLine INT = NULL, @ServLine INT = NULL, @TaxLine INT = NULL, @SecLine INT = NULL;
+    SELECT TOP 1 @ArLine = Seq FROM @L WHERE Debit > 0 AND AccountId = @DefAr ORDER BY Seq;
+    IF @ArLine IS NULL SELECT TOP 1 @ArLine = Seq FROM @L WHERE Debit > 0 AND Debit = @CustomerLedgerDebit ORDER BY Seq;
+    IF @ArLine IS NULL SELECT TOP 1 @ArLine = Seq FROM @L WHERE Debit > 0 AND Debit = @GrandTotal ORDER BY Seq;
+    IF @ArLine IS NULL SELECT TOP 1 @ArLine = Seq FROM @L WHERE Debit > 0 ORDER BY Debit DESC, Seq;
+    SELECT TOP 1 @RentLine = Seq FROM @L WHERE Credit > 0 AND AccountId = @DefRent ORDER BY Seq;
+    IF @RentLine IS NULL AND @RoomRentExclTax > 0 SELECT TOP 1 @RentLine = Seq FROM @L WHERE Credit = @RoomRentExclTax ORDER BY Seq;
+    SELECT TOP 1 @ServLine = Seq FROM @L WHERE Credit > 0 AND AccountId = @DefServ AND Seq <> ISNULL(@RentLine, 0) ORDER BY Seq;
+    IF @ServLine IS NULL AND @ServiceCharges > 0 SELECT TOP 1 @ServLine = Seq FROM @L WHERE Credit = @ServiceCharges AND Seq <> ISNULL(@RentLine, 0) ORDER BY Seq;
+    SELECT TOP 1 @TaxLine = Seq FROM @L WHERE Credit > 0 AND AccountId = @DefTax AND Seq NOT IN (ISNULL(@RentLine, 0), ISNULL(@ServLine, 0)) ORDER BY Seq;
+    IF @TaxLine IS NULL AND @TaxOnServiceCharges > 0 SELECT TOP 1 @TaxLine = Seq FROM @L WHERE Credit = @TaxOnServiceCharges AND Seq NOT IN (ISNULL(@RentLine, 0), ISNULL(@ServLine, 0)) ORDER BY Seq;
+    SELECT TOP 1 @SecLine = Seq FROM @L WHERE Credit > 0 AND AccountId = @DefSec AND Seq NOT IN (ISNULL(@RentLine, 0), ISNULL(@ServLine, 0), ISNULL(@TaxLine, 0)) ORDER BY Seq;
+    IF @SecLine IS NULL AND @SecurityDepositAmount > 0 SELECT TOP 1 @SecLine = Seq FROM @L WHERE Credit = @SecurityDepositAmount AND Seq NOT IN (ISNULL(@RentLine, 0), ISNULL(@ServLine, 0), ISNULL(@TaxLine, 0)) ORDER BY Seq;
+    DECLARE @ArAcc INT = (SELECT AccountId FROM @L WHERE Seq = @ArLine);
+    DECLARE @RentAcc INT = (SELECT AccountId FROM @L WHERE Seq = @RentLine);
+    DECLARE @ServAcc INT = (SELECT AccountId FROM @L WHERE Seq = @ServLine);
+    DECLARE @TaxAcc INT = (SELECT AccountId FROM @L WHERE Seq = @TaxLine);
+    DECLARE @SecAcc INT = (SELECT AccountId FROM @L WHERE Seq = @SecLine);
+    -- 4. Post
+    DECLARE @InvoiceId INT = NULL, @InvoiceNumber NVARCHAR(50) = NULL, @PublicId UNIQUEIDENTIFIER = NEWID();
+    DECLARE @VoucherId INT = NULL, @VoucherCode VARCHAR(50) = NULL, @CustomerVendorId INT = NULL, @CustomerCode NVARCHAR(50) = NULL;
+    DECLARE @OldNumber NVARCHAR(50) = NULL, @OldBookingId INT = NULL, @OldPublicId UNIQUEIDENTIFIER = NULL, @OldStatusId INT = NULL,
+            @OldPaid DECIMAL(18,4) = NULL, @OldVoucherId INT = NULL, @RevVoucherId INT = NULL, @RevVoucherCode VARCHAR(50) = NULL,
+            @OldClNet DECIMAL(18,4) = NULL, @OldClVendorId INT = NULL, @OldClAccountId INT = NULL, @OldClCompanyId INT = NULL, @OldClBranchId INT = NULL;
+    DECLARE @CustomerLedgerText NVARCHAR(500) = NULL, @ReversalText NVARCHAR(500) = NULL;
+    BEGIN TRY
+        BEGIN TRANSACTION;
+        -- (a) The invoice to replace: locked, same booking, not cancelled and unpaid.
+        IF @ReplaceInvoiceId IS NOT NULL
+        BEGIN
+            SELECT @OldNumber = InvoiceNumber, @OldBookingId = BookingId, @OldPublicId = PublicId, @OldStatusId = StatusId,
+                   @OldPaid = PaidTotal, @OldVoucherId = VoucherId
+              FROM dbo.WN_Invoices WITH (UPDLOCK, HOLDLOCK)
+             WHERE Id = @ReplaceInvoiceId;
+            IF @OldNumber IS NULL
+                BEGIN SET @Msg = N'The invoice to replace was not found.'; THROW 51000, @Msg, 1; END
+            -- CMB_63 (combined invoice step 4.4): a combined invoice belongs to several bookings, so a custom invoice cannot replace it.
+            IF EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = @ReplaceInvoiceId)
+            BEGIN
+                SET @Msg = CONCAT(N'Invoice ', @OldNumber, N' is one invoice for bookings ',
+                    STUFF((SELECT N', #' + CAST(ib.BookingId AS NVARCHAR(12)) FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK)
+                           WHERE ib.InvoiceId = @ReplaceInvoiceId ORDER BY ib.SortOrder, ib.BookingId FOR XML PATH(N''), TYPE).value(N'.', N'NVARCHAR(MAX)'), 1, 2, N''),
+                    N', so a custom invoice cannot replace it.');
+                THROW 51000, @Msg, 1;
+            END
+            IF @OldBookingId IS NULL OR @OldBookingId <> @BookingId
+                BEGIN SET @Msg = CONCAT(N'Invoice ', @OldNumber, N' does not belong to this booking, so it cannot be replaced.'); THROW 51000, @Msg, 1; END
+            IF @OldStatusId IN (5, @CancelledId)
+                BEGIN SET @Msg = CONCAT(N'Invoice ', @OldNumber, N' is already cancelled.'); THROW 51000, @Msg, 1; END
+            IF ISNULL(@OldPaid, 0) > 0
+               OR @OldStatusId NOT IN (1, 4, @UnPaidId, @OverdueId)
+               OR EXISTS (SELECT 1 FROM dbo.WN_FeeReceipts fr WITH (NOLOCK) WHERE fr.InvoiceIdGUID = @OldPublicId AND fr.Status = 1)
+                BEGIN SET @Msg = CONCAT(N'Invoice ', @OldNumber, N' is not unpaid (it has a payment or a fee receipt), so it cannot be replaced.'); THROW 51000, @Msg, 1; END
+        END
+        -- (b) The invoice: same number rule as WN_Invoices_Insert.
+        DECLARE @NextId INT;
+        SELECT @NextId = ISNULL(MAX(Id), 0) + 1 FROM dbo.WN_Invoices WITH (UPDLOCK, HOLDLOCK);
+        SET @InvoiceNumber = 'INV-' + CAST(YEAR(CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0))) AS VARCHAR(4)) + '-' + RIGHT('00000' + CAST(@NextId AS VARCHAR(10)), 5);
+        DECLARE @Notes NVARCHAR(MAX) = CONCAT(N'Custom invoice: ', @CustomReason,
+            CASE WHEN @TaxPercent IS NOT NULL THEN CONCAT(N' | Tax rate: ', CONVERT(NVARCHAR(20), CAST(@TaxPercent AS DECIMAL(9,2))), N' percent') ELSE N'' END,
+            CASE WHEN @ReplaceInvoiceId IS NOT NULL THEN CONCAT(N' | Replaces ', @OldNumber) ELSE N'' END);
+        INSERT INTO dbo.WN_Invoices (
+            PublicId, InvoiceNumber, UserId, BookingId, LocationId, IssuedOn, DueOn,
+            SubTotal, DiscountTotal, TaxTotal, GrandTotal, PaidTotal, CurrencyCode, StatusId, Notes, CreatedOn, CreatedById,
+            InvoiceTypeId, SecurityDepositAmount, AccountsCoaId, BillingPeriodStart, BillingPeriodEnd,
+            AccountReceivableId, RentAccountId, ServicesIncomeId, SalesTaxId, SecurityReceivedId,
+            RoomRentExclTax, ServiceCharges, TaxOnServiceCharges, WHTRate, WHTAmount, VoucherId, IsCustom, CustomReason
+        )
+        VALUES (
+            @PublicId, @InvoiceNumber, @UserId, @BookingId, @LocationId, @IssuedOn, @DueOn,
+            @RoomRentExclTax + @ServiceCharges, 0, @TaxOnServiceCharges, @GrandTotal, 0, N'PKR', @UnPaidId, @Notes, SYSDATETIME(), @CreatedById,
+            7, @SecurityDepositAmount, @RentAcc, @PeriodFrom, @PeriodTo,
+            @ArAcc, @RentAcc, @ServAcc, @TaxAcc, @SecAcc,
+            @RoomRentExclTax, @ServiceCharges, @TaxOnServiceCharges, 0, 0, NULL, 1, @CustomReason
+        );
+        SET @InvoiceId = SCOPE_IDENTITY();
+
+        DECLARE @AutoApprove NVARCHAR(50) = (SELECT TOP 1 SettingValue FROM dbo.WN_BillingSettings WITH (NOLOCK) WHERE SettingKey = 'CustomInvoiceAutoApprove');
+        DECLARE @ApprovalStatus NVARCHAR(50) = CASE WHEN LOWER(ISNULL(@AutoApprove, 'false')) = 'true' THEN 'Approved' ELSE 'PendingApproval' END;
+
+        UPDATE dbo.WN_Invoices
+        SET ApprovalStatus = @ApprovalStatus
+        WHERE Id = @InvoiceId;
+        -- Lines for the invoice PDF / statement (the tax sits on the service line, else on the rent line).
+        IF @RoomRentExclTax > 0
+            INSERT INTO dbo.WN_InvoiceLines (InvoiceId, ChargeTypeId, Description, Quantity, UnitPrice, DiscountAmount, TaxRate, AccountId, SortOrder)
+            VALUES (@InvoiceId, 1, N'Rent', 1, @RoomRentExclTax, 0,
+                    CASE WHEN @ServiceCharges = 0 AND @TaxOnServiceCharges > 0 THEN ROUND(@TaxOnServiceCharges / @RoomRentExclTax, 4) ELSE 0 END,
+                    @RentAcc, 1);
+        IF @ServiceCharges > 0
+            INSERT INTO dbo.WN_InvoiceLines (InvoiceId, ChargeTypeId, Description, Quantity, UnitPrice, DiscountAmount, TaxRate, AccountId, SortOrder)
+            VALUES (@InvoiceId, 4, N'Service charges', 1, @ServiceCharges, 0,
+                    CASE WHEN @TaxOnServiceCharges > 0 THEN ROUND(@TaxOnServiceCharges / @ServiceCharges, 4) ELSE 0 END,
+                    @ServAcc, 2);
+        IF @SecurityDepositAmount > 0
+            INSERT INTO dbo.WN_InvoiceLines (InvoiceId, ChargeTypeId, Description, Quantity, UnitPrice, DiscountAmount, TaxRate, AccountId, SortOrder)
+            VALUES (@InvoiceId, 2, N'Security Deposit (Refundable)', 1, @SecurityDepositAmount, 0, 0, @SecAcc, 3);
+        -- (c) Customer / vendor record, then its id (same lookups as WN_Invoices_Insert).
+        IF OBJECT_ID('dbo.WN_CustomersVendors_SyncOnInvoice', 'P') IS NOT NULL
+            EXEC dbo.WN_CustomersVendors_SyncOnInvoice
+                @CustomerId  = NULL,
+                @UserId      = @UserId,
+                @BookingId   = @BookingId,
+                @CreatedById = @CreatedById;
+        IF @BookingId IS NOT NULL
+            SELECT TOP 1 @CustomerCode = NULLIF(LTRIM(RTRIM(CustomerCode)), N'') FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @BookingId;
+        IF @CustomerCode IS NULL
+            SELECT TOP 1 @CustomerCode = NULLIF(LTRIM(RTRIM(Code)), N'') FROM dbo.WN_Customers WITH (NOLOCK)
+             WHERE UserId = @UserId AND NULLIF(LTRIM(RTRIM(Code)), N'') IS NOT NULL ORDER BY Id;
+        IF @CustomerCode IS NOT NULL
+            SELECT TOP 1 @CustomerVendorId = Id FROM dbo.CustomersVendors WITH (NOLOCK) WHERE Code = @CustomerCode ORDER BY Id DESC;
+        IF @CustomerVendorId IS NULL
+            SELECT TOP 1 @CustomerVendorId = cv.Id
+              FROM dbo.CustomersVendors cv WITH (NOLOCK)
+              JOIN dbo.WN_Users u WITH (NOLOCK) ON cv.Email = u.Email
+             WHERE u.Id = @UserId AND cv.Email IS NOT NULL AND cv.Email <> ''
+             ORDER BY cv.Id DESC;
+        IF @CustomerVendorId IS NULL
+            BEGIN SET @Msg = N'This customer has no customer account in the accounts system (it needs an e-mail address or a customer code).'; THROW 51000, @Msg, 1; END
+        -- (d) The JV: dbo.Vouchers_Insert as WN_Invoices_Insert calls it, then one dbo.Ledgers_Insert per posted line.
+        DECLARE @VoucherTable TABLE (Id INT, Code VARCHAR(50));
+        DECLARE @VoucherShortGUID VARCHAR(50) = CONVERT(VARCHAR(50), NEWID());
+        INSERT INTO @VoucherTable (Id, Code)
+        EXEC dbo.Vouchers_Insert
+            @TypeId              = 1,
+            @TransDate           = @VoucherDate,
+            @TotalAmount         = @TotalDebit,
+            @CompanyId           = @CompanyId,
+            @CreatedById         = @CreatedById,
+            @ShortGUID           = @VoucherShortGUID,
+            @RefNo               = @InvoiceNumber,
+            @RefId               = @InvoiceId,
+            @BranchId            = @BranchId,
+            @FundMangId          = NULL,
+            @CreatedByBranchId   = @BranchId,
+            @CreatedByCompanyId  = @CompanyId;
+        SELECT TOP 1 @VoucherId = Id, @VoucherCode = Code FROM @VoucherTable;
+        IF @VoucherId IS NULL OR @VoucherId <= 0
+            BEGIN SET @Msg = CONCAT(N'The voucher could not be created for invoice ', @InvoiceNumber, N'.'); THROW 51000, @Msg, 1; END
+        UPDATE dbo.Vouchers SET Status = 1 WHERE Id = @VoucherId;
+        UPDATE dbo.WN_Invoices SET VoucherId = @VoucherId WHERE Id = @InvoiceId;
+        DECLARE @Seq INT = (SELECT MIN(Seq) FROM @L);
+        DECLARE @LAccountId INT, @LDebit DECIMAL(18,4), @LCredit DECIMAL(18,4), @LText VARCHAR(500);
+        WHILE @Seq IS NOT NULL
+        BEGIN
+            SELECT @LAccountId = AccountId, @LDebit = Debit, @LCredit = Credit,
+                   @LText = LEFT(COALESCE(Narration, @VoucherDescription, CONCAT(N'Custom invoice ', @InvoiceNumber)), 500)
+              FROM @L WHERE Seq = @Seq;
+            EXEC dbo.Ledgers_Insert
+                @VoucherId                   = @VoucherId,
+                @AccountId                   = @LAccountId,
+                @Description                 = @LText,
+                @ProjectId                   = NULL,
+                @Debit                       = @LDebit,
+                @Credit                      = @LCredit,
+                @VehicleId                   = NULL,
+                @ConstructionProjectActiveId = NULL;
+            SET @Seq = (SELECT MIN(Seq) FROM @L WHERE Seq > @Seq);
+        END
+        -- (e) Customer ledger debit, on the receivable account of the posted lines.
+        SET @CustomerLedgerText = LEFT(COALESCE(@CustomerLedgerNarration, CONCAT(N'Accounts Receivable - ', @InvoiceNumber)), 500);
+        DECLARE @CustLedgerShortGUID VARCHAR(50) = CONVERT(VARCHAR(50), NEWID());
+        EXEC dbo.CustomerLedger_Insert
+            @Description         = @CustomerLedgerText,
+            @Debit               = @CustomerLedgerDebit,
+            @Credit              = 0.0000,
+            @LedgerDate          = @VoucherDate,
+            @CustomerVendorId    = @CustomerVendorId,
+            @AccountId           = @ArAcc,
+            @Status              = 1,
+            @CreatedById         = @CreatedById,
+            @ShortGUID           = @CustLedgerShortGUID,
+            @CompanyId           = @CompanyId,
+            @RefNo               = @InvoiceNumber,
+            @RefId               = @InvoiceId,
+            @TypeId              = 1,
+            @CreatedByBranchId   = @BranchId,
+            @CreatedByCompanyId  = @CompanyId,
+            @BranchId            = @BranchId;
+        UPDATE dbo.CustomerLedger SET Status = 1 WHERE ShortGUID = @CustLedgerShortGUID;
+        -- (f) Replace: cancel the old invoice (row kept) and reverse its JV and customer ledger debit.
+        IF @ReplaceInvoiceId IS NOT NULL
+        BEGIN
+            UPDATE dbo.WN_Invoices
+               SET StatusId = @CancelledId,
+                   Notes = CONCAT(Notes, CASE WHEN NULLIF(Notes, N'') IS NULL THEN N'' ELSE N' | ' END, N'Cancelled: replaced by custom invoice ', @InvoiceNumber)
+             WHERE Id = @ReplaceInvoiceId;
+            SET @ReversalText = CONCAT(N'Reversal of ', @OldNumber, N', replaced by ', @InvoiceNumber);
+            IF @OldVoucherId IS NULL
+                SELECT TOP 1 @OldVoucherId = v.Id FROM dbo.Vouchers v WITH (NOLOCK)
+                 WHERE v.RefId = @ReplaceInvoiceId AND v.RefNo = @OldNumber AND v.TypeId IN (1, 2)
+                 ORDER BY v.Id;
+            IF @OldVoucherId IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.Ledgers WITH (NOLOCK) WHERE VoucherId = @OldVoucherId)
+            BEGIN
+                DECLARE @RevTotal DECIMAL(18,4), @RevCompanyId INT = NULL, @RevBranchId INT = NULL;
+                SELECT @RevTotal = SUM(ISNULL(Debit, 0)) FROM dbo.Ledgers WITH (NOLOCK) WHERE VoucherId = @OldVoucherId;
+                SELECT @RevCompanyId = CompanyId, @RevBranchId = BranchId FROM dbo.Vouchers WITH (NOLOCK) WHERE Id = @OldVoucherId;
+                SET @RevCompanyId = ISNULL(@RevCompanyId, @CompanyId);
+                SET @RevBranchId = ISNULL(@RevBranchId, @BranchId);
+                DELETE FROM @VoucherTable;
+                DECLARE @RevShortGUID VARCHAR(50) = CONVERT(VARCHAR(50), NEWID());
+                INSERT INTO @VoucherTable (Id, Code)
+                EXEC dbo.Vouchers_Insert
+                    @TypeId              = 1,
+                    @TransDate           = @VoucherDate,
+                    @TotalAmount         = @RevTotal,
+                    @CompanyId           = @RevCompanyId,
+                    @CreatedById         = @CreatedById,
+                    @ShortGUID           = @RevShortGUID,
+                    @RefNo               = @OldNumber,
+                    @RefId               = @ReplaceInvoiceId,
+                    @BranchId            = @RevBranchId,
+                    @FundMangId          = NULL,
+                    @CreatedByBranchId   = @RevBranchId,
+                    @CreatedByCompanyId  = @RevCompanyId;
+                SELECT TOP 1 @RevVoucherId = Id, @RevVoucherCode = Code FROM @VoucherTable;
+                IF @RevVoucherId IS NULL OR @RevVoucherId <= 0
+                    BEGIN SET @Msg = CONCAT(N'The reversal voucher could not be created for invoice ', @OldNumber, N'.'); THROW 51000, @Msg, 1; END
+                UPDATE dbo.Vouchers SET Status = 1 WHERE Id = @RevVoucherId;
+                DECLARE @OldLedgerId INT = (SELECT MIN(Id) FROM dbo.Ledgers WITH (NOLOCK) WHERE VoucherId = @OldVoucherId);
+                DECLARE @OAccountId INT, @OProjectId INT, @ODebit DECIMAL(18,4), @OCredit DECIMAL(18,4), @OVehicleId INT, @OConstructionId INT, @OText VARCHAR(500);
+                WHILE @OldLedgerId IS NOT NULL
+                BEGIN
+                    SELECT @OAccountId = AccountId, @OProjectId = ProjectId, @ODebit = ISNULL(Debit, 0), @OCredit = ISNULL(Credit, 0),
+                           @OVehicleId = VehicleId, @OConstructionId = ConstructionProjectActiveId,
+                           @OText = LEFT(CONCAT(@ReversalText, N' - ', Description), 500)
+                      FROM dbo.Ledgers WITH (NOLOCK) WHERE Id = @OldLedgerId;
+                    EXEC dbo.Ledgers_Insert
+                        @VoucherId                   = @RevVoucherId,
+                        @AccountId                   = @OAccountId,
+                        @Description                 = @OText,
+                        @ProjectId                   = @OProjectId,
+                        @Debit                       = @OCredit,
+                        @Credit                      = @ODebit,
+                        @VehicleId                   = @OVehicleId,
+                        @ConstructionProjectActiveId = @OConstructionId;
+                    SET @OldLedgerId = (SELECT MIN(Id) FROM dbo.Ledgers WITH (NOLOCK) WHERE VoucherId = @OldVoucherId AND Id > @OldLedgerId);
+                END
+            END
+            -- Customer ledger: credit what the old invoice still has as debit (its rows by RefId / RefNo).
+            SELECT @OldClNet = SUM(ISNULL(Debit, 0)) - SUM(ISNULL(Credit, 0))
+              FROM dbo.CustomerLedger WITH (NOLOCK)
+             WHERE RefId = @ReplaceInvoiceId AND RefNo = @OldNumber;
+            SELECT TOP 1 @OldClVendorId = CustomerVendorId, @OldClAccountId = AccountId, @OldClCompanyId = CompanyId, @OldClBranchId = BranchId
+              FROM dbo.CustomerLedger WITH (NOLOCK)
+             WHERE RefId = @ReplaceInvoiceId AND RefNo = @OldNumber AND ISNULL(Debit, 0) > 0
+             ORDER BY Id;
+            IF @OldClNet > 0
+            BEGIN
+                DECLARE @RevClShortGUID VARCHAR(50) = CONVERT(VARCHAR(50), NEWID());
+                SET @OldClCompanyId = ISNULL(@OldClCompanyId, @CompanyId);
+                SET @OldClBranchId = ISNULL(@OldClBranchId, @BranchId);
+                SET @OldClVendorId = ISNULL(@OldClVendorId, @CustomerVendorId);
+                EXEC dbo.CustomerLedger_Insert
+                    @Description         = @ReversalText,
+                    @Debit               = 0.0000,
+                    @Credit              = @OldClNet,
+                    @LedgerDate          = @VoucherDate,
+                    @CustomerVendorId    = @OldClVendorId,
+                    @AccountId           = @OldClAccountId,
+                    @Status              = 1,
+                    @CreatedById         = @CreatedById,
+                    @ShortGUID           = @RevClShortGUID,
+                    @CompanyId           = @OldClCompanyId,
+                    @RefNo               = @OldNumber,
+                    @RefId               = @ReplaceInvoiceId,
+                    @TypeId              = 1,
+                    @CreatedByBranchId   = @OldClBranchId,
+                    @CreatedByCompanyId  = @OldClCompanyId,
+                    @BranchId            = @OldClBranchId;
+                UPDATE dbo.CustomerLedger SET Status = 1 WHERE ShortGUID = @RevClShortGUID;
+            END
+        END
+        -- (g) Custom invoice details (replaced invoice, reversal voucher, voucher description, tax rate, chosen location).
+        INSERT INTO dbo.WN_CustomInvoices (InvoiceId, LocationId, SpaceId, ReplacedInvoiceId, ReversalVoucherId, VoucherDescription, TaxPercent, CreatedOn)
+        VALUES (@InvoiceId, @LocationId, @SpaceId, @ReplaceInvoiceId, @RevVoucherId, @VoucherDescription, @TaxPercent, SYSDATETIME());
+        -- (h) One audit row with everything that was posted (the table triggers also record each row change).
+        DECLARE @AuditUserId INT = COALESCE(CAST(SESSION_CONTEXT(N'AppUserId') AS INT), @CreatedById, -1);
+        DECLARE @AuditEmail NVARCHAR(256) = CAST(SESSION_CONTEXT(N'AppUserEmail') AS NVARCHAR(256));
+        DECLARE @AuditSource NVARCHAR(50) = CAST(SESSION_CONTEXT(N'SourceApp') AS NVARCHAR(50));
+        DECLARE @AuditJson NVARCHAR(MAX) = (
+            SELECT
+                JSON_QUERY((SELECT i.Id AS invoiceId, i.InvoiceNumber AS invoiceNumber, i.PublicId AS publicId, i.UserId AS userId,
+                                   i.BookingId AS bookingId, @LocationId AS locationId, @SpaceId AS spaceId, i.IssuedOn AS issuedOn, i.DueOn AS dueOn,
+                                   i.BillingPeriodStart AS periodFrom, i.BillingPeriodEnd AS periodTo, i.RoomRentExclTax AS rent,
+                                   i.ServiceCharges AS serviceCharges, i.TaxOnServiceCharges AS tax, @TaxPercent AS taxPercent,
+                                   i.SecurityDepositAmount AS securityDeposit, i.GrandTotal AS grandTotal, i.StatusId AS statusId,
+                                   i.InvoiceTypeId AS invoiceTypeId, i.IsCustom AS isCustom, i.CustomReason AS reason, i.CreatedById AS createdById,
+                                   i.AccountReceivableId AS accountReceivableId, i.RentAccountId AS rentAccountId, i.ServicesIncomeId AS servicesIncomeId,
+                                   i.SalesTaxId AS salesTaxId, i.SecurityReceivedId AS securityReceivedId
+                              FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = @InvoiceId
+                               FOR JSON PATH, WITHOUT_ARRAY_WRAPPER)) AS invoice,
+                JSON_QUERY((SELECT @VoucherId AS voucherId, @VoucherCode AS voucherCode, @VoucherDate AS [date], @VoucherDescription AS [description],
+                                   @TotalDebit AS totalAmount,
+                                   JSON_QUERY((SELECT l.Seq AS [lineNo], l.AccountId AS accountId, a.ShortDesc AS accountCode,
+                                                      LTRIM(RTRIM(a.Description)) AS accountName, l.Debit AS debit, l.Credit AS credit, l.Narration AS narration
+                                                 FROM @L l LEFT JOIN dbo.AccountsCOA a WITH (NOLOCK) ON a.Id = l.AccountId
+                                                ORDER BY l.Seq
+                                                  FOR JSON PATH)) AS lines
+                               FOR JSON PATH, WITHOUT_ARRAY_WRAPPER)) AS voucher,
+                JSON_QUERY((SELECT @CustomerVendorId AS customerVendorId, @ArAcc AS accountId, @CustomerLedgerDebit AS debit,
+                                   @CustomerLedgerText AS narration, @VoucherDate AS [date]
+                               FOR JSON PATH, WITHOUT_ARRAY_WRAPPER)) AS customerLedger,
+                JSON_QUERY(CASE WHEN @ReplaceInvoiceId IS NULL THEN NULL ELSE
+                           (SELECT @ReplaceInvoiceId AS invoiceId, @OldNumber AS invoiceNumber, @CancelledId AS statusId,
+                                   @OldVoucherId AS originalVoucherId, @RevVoucherId AS reversalVoucherId, @RevVoucherCode AS reversalVoucherCode,
+                                   @OldClNet AS customerLedgerCredit, @ReversalText AS narration
+                               FOR JSON PATH, WITHOUT_ARRAY_WRAPPER) END) AS replaced
+            FOR JSON PATH, WITHOUT_ARRAY_WRAPPER);
+        INSERT INTO dbo.WN_AuditLog (
+            EntityName, RecordId, Operation, OldValues, NewValues,
+            ErrorMessage, ErrorSeverity, StackTrace, ChangedByUserId, ChangedByUserEmail, ChangedAt, SourceApp
+        )
+        VALUES (
+            N'WN_CustomInvoice', CAST(@InvoiceId AS NVARCHAR(64)), 'I', NULL, @AuditJson,
+            NULL, NULL, NULL, @AuditUserId, @AuditEmail, SYSDATETIME(), @AuditSource
+        );
+        COMMIT TRANSACTION;
+        SELECT @InvoiceId AS InvoiceId, @InvoiceNumber AS InvoiceNumber, @PublicId AS PublicId,
+               @VoucherId AS VoucherId, @VoucherCode AS VoucherCode,
+               @OldNumber AS ReplacedInvoiceNumber, @RevVoucherCode AS ReversalVoucherCode;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        IF ERROR_NUMBER() IN (2601, 2627) AND ERROR_MESSAGE() LIKE N'%UQ[_]WN[_]Invoice[_]Booking[_]BillingPeriod%'
+        BEGIN
+            DECLARE @Clash NVARCHAR(50) = (SELECT TOP 1 InvoiceNumber FROM dbo.WN_Invoices WITH (NOLOCK)
+                                            WHERE BookingId = @BookingId AND BillingPeriodStart = @PeriodFrom AND BillingPeriodEnd = @PeriodTo ORDER BY Id);
+            SET @Msg = CONCAT(ISNULL(N'Invoice ' + @Clash, N'Another invoice'), N' already has this booking period (',
+                              CONVERT(NVARCHAR(10), @PeriodFrom, 23), N' to ', CONVERT(NVARCHAR(10), @PeriodTo, 23),
+                              N'), and only one invoice per booking and period is allowed. Change the period dates or leave them empty.');
+            THROW 51000, @Msg, 1;
+        END;
+        THROW;
+    END CATCH
+END;
+GO
+-- After
+SELECT o.name AS [object], o.modify_date, CASE WHEN OBJECT_DEFINITION(o.object_id) LIKE N'%CMB_63%' THEN 'refuses a combined invoice' ELSE 'as before' END AS [replace check] FROM sys.objects o WHERE o.name = N'WN_CustomInvoice_Insert';
+GO
