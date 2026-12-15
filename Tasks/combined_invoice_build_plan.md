@@ -654,6 +654,26 @@ In `BookingEndService.EndAsync`, when the invoice removed by the end plan is com
 
 **Done when:** every row of the table "When one booking ends" in the design plan passes on SAC400.
 
+> **Status 2026-12-15: done on SAC400 (C# only, no script).**
+> - **What already worked:** the end finds a combined invoice under every booking on it (through `WN_vw_InvoiceBookings`), and deleting or cancelling it frees the month for every booking, because every billing path treats a row on a deleted invoice (status 40) as unbilled.
+> - **The change:** the re-bill goes through `RecurringInvoicer` as before, not straight to the builder, because the builder is in the API project and `BookingEndService` is in Application.
+>   - With an exact period, the invoicer now checks the period first, then calls `TryBillAsync` in `ExactPeriod` mode. That rebuilds the month as one invoice for every booking that combines in it, with the ending booking's cut row.
+>   - Not combined: the booking is billed alone, as before. The builder fails: nothing is billed, the error goes into the end's result, and the next billing run bills the month.
+>   - So `BookingRoomEndService` (4.2) uses the same path without a change of its own.
+> - **End dated today:** the builder judged "running" by today, so a booking ending today was left off. In `ExactPeriod` mode it now judges by the day before the month starts, when that is earlier. The invoice is still dated today.
+> - **`CMB_60_end_check` on SAC400: ALL PASS 94/94.** The real `BookingEndService` runs, with door removal faked. Seven cases:
+>   - not approved: rebuilt as one invoice;
+>   - approved and unpaid: replaced with a new number;
+>   - part paid: flagged, nothing rebuilt;
+>   - ended before billing: the next invoice has both bookings;
+>   - rebuild blocked: the error is recorded, and the month is billed later as one invoice;
+>   - ended today;
+>   - switch off: exactly as before.
+>   - Cancelling the end removes the rebuilt invoice; the month is then billed again as one invoice.
+>   - After each case everything is put back. The schedule and bookings checksums equal the ones taken before the run.
+> - **Regression:** `CMB_47` 53/53, `CMB_48` 35/35 and `CMB_49` 49/49 pass. `CMB_49` E now expects a combined re-bill. Integrity is identical to the baseline. Unit tests: 215 pass, and the 6 that fail are the known stale ones.
+> - **Seen, not changed:** cancelling an end re-inserts the booking's later schedule rows with new Ids. A removed invoice keeps its voucher, as a single invoice does today.
+
 ### 4.2 End one room of a multi-room booking
 Same change in `BookingRoomEndService` when the invoice it removes is combined.
 - **Done when:** ending one room of a multi-room booking that is on a combined invoice rebuilds the combined invoice correctly.

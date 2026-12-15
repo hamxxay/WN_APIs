@@ -107,13 +107,28 @@ namespace WorkNest.API.Services
                 // unless ExactPeriod: then the next row must be that period.
                 if (_schedule != null)
                 {
+                    bool exact = request.ExactPeriod && request.PeriodStart != null && request.PeriodEnd != null;
+                    if (exact)
+                    {
+                        bool has; ScheduleInvoiceSource? next;
+                        try { (has, next) = await _schedule.GetNextInvoiceSourceAsync(bookingId, ct); }
+                        catch (BookingScheduleRuleException e) { return new(RecurringInvoiceStatus.Refused, e.Message); }   // multi-room before MRQ_41 / MRQ_42
+                        if (has && next != null && (next.Figures.PeriodStart.Date != request.PeriodStart!.Value.Date || next.Figures.PeriodEnd.Date != request.PeriodEnd!.Value.Date))
+                            return new(RecurringInvoiceStatus.Refused,
+                                $"The rent schedule's next month to bill is {next.Figures.PeriodStart:d MMM yyyy} - {next.Figures.PeriodEnd:d MMM yyyy}, not {request.PeriodStart:d MMM yyyy} - {request.PeriodEnd:d MMM yyyy}.");
+                    }
+
                     // Combined invoice (Tasks/combined_invoice_build_plan.md 2.7): first, as the billing job. Like the rent-schedule path below it bills
                     // the next month (a period in the request is ignored), so pressing again bills the following month, as for any booking.
-                    // Not for an exact period: End booking's re-bill of a combined invoice is phase 4.1. Not combined, or failed (rolled back, logged):
-                    // the booking is billed on its own below, as before.
-                    if (_combined != null && !request.ExactPeriod)
+                    // An exact period (4.1 / 4.2, End booking's and End room's re-bill): that month only, for every booking that combines in it, so a
+                    // removed combined invoice is rebuilt as one invoice with the ending booking cut to its end date. If that fails (rolled back, logged)
+                    // nothing is billed: the month stays unbilled for every booking on it and the next billing run bills it. Not combined: the booking
+                    // is billed on its own below, as before.
+                    if (_combined != null)
                     {
-                        var combined = await _combined.TryBillAsync(bookingId, _clock.Today, CombinedBillMode.NextMonth, null, ct);
+                        var combined = exact
+                            ? await _combined.TryBillAsync(bookingId, _clock.Today, CombinedBillMode.ExactPeriod, request.PeriodStart, ct)
+                            : await _combined.TryBillAsync(bookingId, _clock.Today, CombinedBillMode.NextMonth, null, ct);
                         switch (combined.Outcome)
                         {
                             case CombinedBillOutcome.Billed:
@@ -122,20 +137,14 @@ namespace WorkNest.API.Services
                                     CombinedBookingIds: combined.BookingIds);
                             case CombinedBillOutcome.Skipped:
                                 return new(RecurringInvoiceStatus.Busy, combined.Message);
+                            case CombinedBillOutcome.Failed when exact:
+                                _log.LogWarning("Booking {BookingId}: re-billing the combined invoice failed ({Message}); the month stays unbilled for the next billing run.",
+                                    bookingId, combined.Message);
+                                return new(RecurringInvoiceStatus.Failed, $"The combined invoice could not be rebuilt ({combined.Message}). The month stays unbilled and the next billing run bills it.");
                             case CombinedBillOutcome.Failed:
                                 _log.LogWarning("Booking {BookingId}: the combined invoice failed ({Message}); billing the booking on its own.", bookingId, combined.Message);
                                 break;
                         }
-                    }
-
-                    if (request.ExactPeriod && request.PeriodStart != null && request.PeriodEnd != null)
-                    {
-                        bool has; ScheduleInvoiceSource? next;
-                        try { (has, next) = await _schedule.GetNextInvoiceSourceAsync(bookingId, ct); }
-                        catch (BookingScheduleRuleException e) { return new(RecurringInvoiceStatus.Refused, e.Message); }   // multi-room before MRQ_41 / MRQ_42
-                        if (has && next != null && (next.Figures.PeriodStart.Date != request.PeriodStart.Value.Date || next.Figures.PeriodEnd.Date != request.PeriodEnd.Value.Date))
-                            return new(RecurringInvoiceStatus.Refused,
-                                $"The rent schedule's next month to bill is {next.Figures.PeriodStart:d MMM yyyy} - {next.Figures.PeriodEnd:d MMM yyyy}, not {request.PeriodStart:d MMM yyyy} - {request.PeriodEnd:d MMM yyyy}.");
                     }
 
                     var scheduled = await RentScheduleJobInvoicer.TryBillNextRowDetailedAsync(conn, _connectionString, _schedule, bookingId,

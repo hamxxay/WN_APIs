@@ -44,7 +44,7 @@ Order
                             Undo: run _undo_20261215\WN_vw_BookingSummary.txt, WN_GetBookingBillingSummary.txt and
                             WN_Ceo_Discounts.txt with CREATE changed to CREATE OR ALTER, and CMB_21 and CMB_22 again.
 
-Checks (they change nothing or roll everything back, except CMB_47 to CMB_59: see below)
+Checks (they change nothing or roll everything back, except CMB_47 to CMB_60: see below)
   CMB_35_repository_check\    A C# console check of the combined-invoice repository (step 2.2). See the README inside it.
                               Expect 23 passed.
   CMB_36_csharp_compare.txt   Checks that the C# queries give the same answer through the view as through the table.
@@ -85,6 +85,9 @@ Checks (they change nothing or roll everything back, except CMB_47 to CMB_59: se
   CMB_59_bills_check\          A C# console test of the customer bills and door notice (step 3.6; no script to deploy). SAC400 ONLY:
                               it COMMITS for a few seconds (one combined invoice, the switch, 592's March row; all removed or
                               restored); the door suspension is faked, never written. Expect ALL PASS 33/33.
+  CMB_60_end_check\            A C# console test of ending a booking on a combined invoice (step 4.1; no script to deploy). SAC400
+                              ONLY: it COMMITS for a few seconds per case (invoices, end records; all removed, schedule rows and
+                              bookings written back); door removal is faked. Expect ALL PASS 94/94.
   CMB_INVENTORY.txt           Lists every database object and C# place that reads invoices by booking.
 
 Undo

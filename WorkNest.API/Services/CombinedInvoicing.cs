@@ -126,6 +126,9 @@ namespace WorkNest.API.Services
             if (mode == CombinedBillMode.ExactPeriod && periodMonth == null)
                 throw new ArgumentException("An exact-period bill needs the month.", nameof(periodMonth));
             DateTime? wanted = periodMonth == null ? null : MonthOf(periodMonth.Value);
+            // Re-billing a month (phase 4.1, ending a booking): a booking ending today still has that month's days to bill, so "running" is judged
+            // on the day before the month starts when that is earlier than today. Only who goes on the invoice uses it; the invoice is dated today.
+            DateTime decideDay = mode == CombinedBillMode.ExactPeriod && wanted!.Value.AddDays(-1) < today ? wanted.Value.AddDays(-1) : today;
 
             // 1. Switch off or scripts missing: bill as today.
             if (!await _repo.IsSetUpAsync(ct) || !await ScriptsReadyAsync(ct))
@@ -133,7 +136,7 @@ namespace WorkNest.API.Services
             if (!await _repo.IsSwitchOnAsync(ct)) return NotCombined(CombinedInvoiceRules.SwitchedOff);
 
             // 2. Candidates and rules.
-            var (first, anchor) = await DecideAsync(bookingId, today, ct);
+            var (first, anchor) = await DecideAsync(bookingId, decideDay, ct);
             if (first == null || anchor == null) return NotCombined($"Booking {bookingId} was not found.");
             if (!first.IsCombined) return NotCombined(Why(first, bookingId), first.LeftOut);
             if (wanted != null && first.PeriodMonth != wanted)
@@ -161,7 +164,7 @@ namespace WorkNest.API.Services
                 }
 
                 // 4. Under the locks: the rules again (stop if anything changed), then each booking's next month.
-                var (again, _) = await DecideAsync(bookingId, today, ct);
+                var (again, _) = await DecideAsync(bookingId, decideDay, ct);
                 if (again == null || !again.IsCombined || !again.BookingIds.SequenceEqual(first.BookingIds) || again.PeriodMonth != first.PeriodMonth)
                 {
                     _log.LogInformation("Combined invoice for booking {BookingId}: the bookings changed while they were locked. Skipping.", bookingId);

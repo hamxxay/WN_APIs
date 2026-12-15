@@ -21,7 +21,7 @@ using WorkNest.Infrastructure.Repositories;
 //   C. switch on, generate-next-invoice 598, then 592 -> the same through the controller; the answer names the invoice and its bookings,
 //                                                       and it waits in the PendingApproval queue (no e-mail);
 //   D. generate-recurring-invoice with AutoApproveAndSend, the invoicer not registered (the controller's fallback) -> combined, NOT approved;
-//   E. the invoicer with ExactPeriod (End booking's re-bill)  -> 592 alone;
+//   E. the invoicer with ExactPeriod (End booking's re-bill)  -> April combined (phase 4.1: a re-bill rebuilds the month for every booking on it);
 //   F. 598's rent-schedule lock held elsewhere       -> the invoicer answers Busy and generate-next-invoice 409, nothing made;
 //   G. generate-recurring-invoice with no builder at all -> 592 alone, as before.
 // Every invoice made is removed after its scenario. The finally block always restores the switch, 592's March row and the customer option.
@@ -212,12 +212,12 @@ try
     Check("D in the database: still waiting for approval", "INV-REC-C592-20270401/592/1190000/2/PendingApproval", await NewInvoices());
     await RemoveMade();
 
-    // E. ExactPeriod (End booking's re-bill): never combined.
+    // E. ExactPeriod (End booking's re-bill): since phase 4.1 the month is billed for every booking that combines in it (CMB_60 tests the end itself).
     Console.WriteLine("---- E: switch on, the invoicer with ExactPeriod for 592's April");
     var e = await Invoicer(builder).CreateAsync(new RecurringInvoiceRequest(592, new DateTime(2027, 4, 1), new DateTime(2027, 4, 30), ExactPeriod: true));
     Made(e.InvoiceId);
-    Check("E created, not combined", "Created|null", $"{e.Status}|{(e.CombinedBookingIds == null ? "null" : string.Join(",", e.CombinedBookingIds))}");
-    Check("E 592 alone", "INV-REC-592-20270401/592/315000/0/PendingApproval", await NewInvoices());
+    Check("E created, combined with 592 and 598", "Created|592,598", $"{e.Status}|{(e.CombinedBookingIds == null ? "null" : string.Join(",", e.CombinedBookingIds))}");
+    Check("E one invoice for both", "INV-REC-C592-20270401/592/1190000/2/PendingApproval", await NewInvoices());
     await RemoveMade();
 
     // F. 598's rent-schedule lock held by another session: both buttons say busy, nothing is made.
