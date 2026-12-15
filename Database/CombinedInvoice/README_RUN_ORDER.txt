@@ -125,6 +125,9 @@ Checks (they change nothing or roll everything back, except CMB_47 to CMB_62 and
   CMB_68_one_time_discount_check\  A C# console test of one-time discounts on a combined invoice (step 4.6, after CMB_67). SAC400
                               ONLY: it COMMITS for a few seconds (one combined invoice, three test discounts, the switch, 592's March row;
                               all removed or restored). See the README inside. Expect ALL PASS 31/31.
+  CMB_69_integrity_check\     A C# console test of the combined-invoice checks 16 - 19 in Database\Diagnostics_Invoice_Integrity.txt
+                              (step 4.7). SAC400 ONLY; one transaction, always rolled back. See the README inside. Expect ALL PASS 15/15.
+                              The Diagnostics file is read-only and is not a deploy script: run it after any test that makes an invoice.
   CMB_INVENTORY.txt           Lists every database object and C# place that reads invoices by booking.
 
 Undo

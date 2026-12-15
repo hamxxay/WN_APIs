@@ -783,6 +783,28 @@ Add these to `Database/Diagnostics_Invoice_Integrity.txt`, read-only:
 
 **Done when:** all checks pass on SAC400.
 
+> **Status (4.7): done on SAC400.**
+> - **Checks 16–19** were added at the end of `Database/Diagnostics_Invoice_Integrity.txt`. They are read-only: a summary of counts, then the detail rows for each check.
+>   - 16: the shares' total, room rent, service and tax add up to the header.
+>   - 17: the voucher's credit per account equals what the shares give that account (rent, service and tax heads, FULL JOIN both ways).
+>   - 18: a booking's months on a combined invoice are not on another live rent invoice (types 1, 2, 3, 6; not custom; not 5, 40 or 86). The check reads each booking's own months through `WN_vw_InvoiceBookings`.
+>   - 19: no combined invoice carries a deposit.
+>   - Deleted invoices (status 5) are left out. The amounts tolerate under a paisa.
+> - **On SAC400 all four are 0**, and the detail sets are empty: no combined invoice exists there now.
+> - **`CMB_69_integrity_check` on SAC400: ALL PASS 15/15.** It reads the summary block from the file as it stands and runs it in one transaction that is always rolled back. Invoice 599 is made combined (598 and 592) with matching shares: nothing found. Then each case breaks one thing, and only its own check counts it:
+>   - a share total off by 1;
+>   - a share's service on the wrong account;
+>   - a voucher credit changed;
+>   - 598's months overlapping invoice 598 (counts both invoices);
+>   - a deposit on the invoice.
+>
+>   Under a paisa, a different rent split with the same totals, and a deleted invoice find nothing. A cancelled one is still checked by 16, 17 and 19. After the rollback the integrity check is identical to the baseline.
+> - **Found, not changed (pre-existing):** a wider overlap query finds 4 pairs of live rent invoices with overlapping months on SAC400:
+>   - booking 365: invoices 233 and 234;
+>   - booking 568: invoice 459 with 473, 475 and 476.
+>
+>   They are not combined invoices, so check 18 (scoped to combined invoices) does not report them, and the older check 9 misses them too. They should be looked at separately.
+
 ---
 
 ## Phase 5: Extensive test on SAC400 (the test environment)

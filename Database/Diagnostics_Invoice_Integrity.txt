@@ -111,3 +111,81 @@ JOIN dbo.WN_CustomerSTInvoice st WITH (NOLOCK) ON st.CustomerInvoiceId = i.Id
 WHERE ISNULL(i.StatusId, 0) <> 5 AND i.ServiceCharges > 0
   AND (ABS(st.ServiceChargeAmount - i.ServiceCharges) >= 1 OR ABS(st.ServiceChargeTaxAmount - i.TaxOnServiceCharges) >= 1)
 ORDER BY i.Id DESC;
+
+-- ============================================================================================
+-- 16 - 19. Combined invoices (one invoice for several bookings: dbo.WN_InvoiceBookings, plan step 4.7).
+-- A combined invoice has a share row per booking; its voucher credits each head per share (CMB_42).
+-- These checks find nothing while no combined invoice exists. Amounts must match to the paisa (< 0.01).
+-- ============================================================================================
+
+-- 16-19 summary: how many invoices fail each check
+;WITH cmb AS (
+    SELECT i.* FROM dbo.WN_Invoices i WITH (NOLOCK)
+    WHERE ISNULL(i.StatusId, 0) <> 5 AND EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id)
+),
+bm AS (   -- each booking's months on each live rent invoice; a combined invoice gives one row per booking, with its own months (CMB_02)
+    SELECT v.Id, v.BookingId, v.IsCombined, CAST(v.BillingPeriodStart AS DATE) AS PStart, CAST(ISNULL(v.BillingPeriodEnd, v.BillingPeriodStart) AS DATE) AS PEnd
+    FROM dbo.WN_vw_InvoiceBookings v WITH (NOLOCK)
+    WHERE v.BookingId IS NOT NULL AND v.BillingPeriodStart IS NOT NULL
+      AND ISNULL(v.StatusId, 0) NOT IN (5, 40, 86) AND ISNULL(v.InvoiceTypeId, 1) IN (1, 2, 3, 6) AND ISNULL(v.IsCustom, 0) = 0
+)
+SELECT '16. Combined: shares do not add up to the header' AS [Check], COUNT(*) AS Invoices FROM cmb i
+     CROSS APPLY (SELECT SUM(Total) t, SUM(RoomRentExclTax) r, SUM(ServiceCharge) s, SUM(Tax) x FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id) s
+     WHERE ABS(s.t - i.GrandTotal) >= 0.01 OR ABS(s.r - i.RoomRentExclTax) >= 0.01 OR ABS(s.s - i.ServiceCharges) >= 0.01 OR ABS(s.x - i.TaxOnServiceCharges) >= 0.01
+UNION ALL SELECT '17. Combined: voucher credits per account <> the shares', COUNT(*) FROM cmb i
+     WHERE i.VoucherId IS NOT NULL AND EXISTS (
+        SELECT 1 FROM (
+            SELECT a.AccountId, SUM(a.Amount) AS Amount FROM (
+                SELECT ib.RentAccountId AS AccountId, ib.RoomRentExclTax AS Amount FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id AND ib.RoomRentExclTax <> 0
+                UNION ALL SELECT ib.ServicesIncomeId, ib.ServiceCharge FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id AND ib.ServiceCharge <> 0
+                UNION ALL SELECT ib.SalesTaxId, ib.Tax FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id AND ib.Tax <> 0) a
+            GROUP BY a.AccountId) s
+        FULL JOIN (SELECT l.AccountId, SUM(l.Credit) AS Amount FROM dbo.Ledgers l WITH (NOLOCK) WHERE l.VoucherId = i.VoucherId AND l.Credit <> 0 GROUP BY l.AccountId) c
+          ON c.AccountId = s.AccountId
+        WHERE ABS(ISNULL(s.Amount, 0) - ISNULL(c.Amount, 0)) >= 0.01)
+UNION ALL SELECT '18. Combined: a booking''s months also on another live rent invoice', COUNT(*) FROM (
+     SELECT DISTINCT a.Id FROM bm a JOIN bm b ON b.BookingId = a.BookingId AND b.Id <> a.Id AND a.PStart <= b.PEnd AND b.PStart <= a.PEnd
+     WHERE a.IsCombined = 1 OR b.IsCombined = 1) x
+UNION ALL SELECT '19. Combined invoice carries a security deposit', COUNT(*) FROM cmb WHERE ISNULL(SecurityDepositAmount, 0) <> 0;
+
+-- 16 / 19. Combined invoices whose shares do not add up to the header, or that carry a deposit
+SELECT TOP 50 '16/19 combined header' AS [Check], i.Id, i.InvoiceNumber, i.GrandTotal, s.Total AS SharesTotal, i.RoomRentExclTax, s.RoomRent AS SharesRoomRent,
+       i.ServiceCharges, s.Service AS SharesService, i.TaxOnServiceCharges, s.Tax AS SharesTax, i.SecurityDepositAmount
+FROM dbo.WN_Invoices i WITH (NOLOCK)
+CROSS APPLY (SELECT SUM(Total) AS Total, SUM(RoomRentExclTax) AS RoomRent, SUM(ServiceCharge) AS Service, SUM(Tax) AS Tax, COUNT(*) AS n
+             FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id) s
+WHERE ISNULL(i.StatusId, 0) <> 5 AND s.n > 0
+  AND (ABS(s.Total - i.GrandTotal) >= 0.01 OR ABS(s.RoomRent - i.RoomRentExclTax) >= 0.01 OR ABS(s.Service - i.ServiceCharges) >= 0.01
+       OR ABS(s.Tax - i.TaxOnServiceCharges) >= 0.01 OR ISNULL(i.SecurityDepositAmount, 0) <> 0)
+ORDER BY i.Id DESC;
+
+-- 17. Combined invoice vouchers: the credit per account against what the shares give that account
+SELECT TOP 50 '17 combined voucher' AS [Check], i.Id, i.InvoiceNumber, i.VoucherId, x.AccountId, x.FromShares, x.Credited
+FROM dbo.WN_Invoices i WITH (NOLOCK)
+CROSS APPLY (
+    SELECT COALESCE(s.AccountId, c.AccountId) AS AccountId, s.Amount AS FromShares, c.Amount AS Credited FROM (
+        SELECT a.AccountId, SUM(a.Amount) AS Amount FROM (
+            SELECT ib.RentAccountId AS AccountId, ib.RoomRentExclTax AS Amount FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id AND ib.RoomRentExclTax <> 0
+            UNION ALL SELECT ib.ServicesIncomeId, ib.ServiceCharge FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id AND ib.ServiceCharge <> 0
+            UNION ALL SELECT ib.SalesTaxId, ib.Tax FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id AND ib.Tax <> 0) a
+        GROUP BY a.AccountId) s
+    FULL JOIN (SELECT l.AccountId, SUM(l.Credit) AS Amount FROM dbo.Ledgers l WITH (NOLOCK) WHERE l.VoucherId = i.VoucherId AND l.Credit <> 0 GROUP BY l.AccountId) c
+      ON c.AccountId = s.AccountId
+    WHERE ABS(ISNULL(s.Amount, 0) - ISNULL(c.Amount, 0)) >= 0.01
+) x
+WHERE ISNULL(i.StatusId, 0) <> 5 AND i.VoucherId IS NOT NULL
+  AND EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id)
+ORDER BY i.Id DESC, x.AccountId;
+
+-- 18. A booking's months on a combined invoice and on another live rent invoice
+;WITH bm AS (
+    SELECT v.Id, v.InvoiceNumber, v.BookingId, v.IsCombined, CAST(v.BillingPeriodStart AS DATE) AS PStart, CAST(ISNULL(v.BillingPeriodEnd, v.BillingPeriodStart) AS DATE) AS PEnd
+    FROM dbo.WN_vw_InvoiceBookings v WITH (NOLOCK)
+    WHERE v.BookingId IS NOT NULL AND v.BillingPeriodStart IS NOT NULL
+      AND ISNULL(v.StatusId, 0) NOT IN (5, 40, 86) AND ISNULL(v.InvoiceTypeId, 1) IN (1, 2, 3, 6) AND ISNULL(v.IsCustom, 0) = 0
+)
+SELECT TOP 50 '18 months twice' AS [Check], a.BookingId, a.Id, a.InvoiceNumber, a.IsCombined, a.PStart, a.PEnd,
+       b.Id AS OtherId, b.InvoiceNumber AS OtherNumber, b.IsCombined AS OtherIsCombined, b.PStart AS OtherStart, b.PEnd AS OtherEnd
+FROM bm a JOIN bm b ON b.BookingId = a.BookingId AND b.Id > a.Id AND a.PStart <= b.PEnd AND b.PStart <= a.PEnd
+WHERE a.IsCombined = 1 OR b.IsCombined = 1
+ORDER BY a.BookingId, a.Id;
