@@ -208,10 +208,17 @@ catch (Exception e)
 }
 finally
 {
+    // Each step on its own, so one failing never stops the others; the checks after the clean-up come last.
+    async Task Step(string what, Func<Task> f)
+    {
+        try { await f(); }
+        catch (Exception e) { fail++; Console.WriteLine($"FAIL  clean-up step '{what}': {e.Message}"); }
+    }
     // Remove the test invoice and every trace of it, in one transaction.
     if (invoiceId != null)
-    {
-        int n = await Exec(@"SET XACT_ABORT ON; BEGIN TRAN;
+        await Step("remove the test invoice", async () =>
+        {
+            await Exec(@"SET XACT_ABORT ON; BEGIN TRAN;
             DECLARE @no NVARCHAR(50) = (SELECT InvoiceNumber FROM dbo.WN_Invoices WHERE Id = @i AND InvoiceNumber LIKE N'INV-REC-C592-%' AND Id > @m);
             IF @no IS NULL THROW 50001, 'Not the test invoice', 1;
             DECLARE @v TABLE (Id INT);
@@ -228,12 +235,12 @@ finally
             DELETE FROM dbo.WN_InvoiceBookings WHERE InvoiceId = @i;
             DELETE FROM dbo.WN_Invoices WHERE Id = @i;
             COMMIT;", ("@i", invoiceId.Value), ("@m", maxBefore["WN_Invoices"]));
-        Console.WriteLine($"Removed test invoice {invoiceId} ({number}).");
-    }
-    if (otdId != null) await Exec("DELETE FROM dbo.WN_OneTimeDiscounts WHERE Id = @i AND Status = 'Pending'", ("@i", otdId.Value));
-    if (aligned) await Exec("UPDATE dbo.WN_BookingSchedule SET InvoiceId = NULL WHERE BookingId = 592 AND RowNo = 2 AND InvoiceId = @i", ("@i", AlignInvoice));
-    await Exec("UPDATE dbo.WN_Customers SET KeepInvoicesSeparate = 0 WHERE Code = N'WN00003'");
-    await Exec("UPDATE dbo.WN_BillingSettings SET SettingValue = @v WHERE SettingKey = N'CombineInvoices'", ("@v", switchBefore));
+            Console.WriteLine($"Removed test invoice {invoiceId} ({number}).");
+        });
+    if (otdId != null) await Step("one-time discount", () => Exec("DELETE FROM dbo.WN_OneTimeDiscounts WHERE Id = @i AND Status = 'Pending'", ("@i", otdId.Value)));
+    if (aligned) await Step("592's March row", () => Exec("UPDATE dbo.WN_BookingSchedule SET InvoiceId = NULL WHERE BookingId = 592 AND RowNo = 2 AND InvoiceId = @i", ("@i", AlignInvoice)));
+    await Step("customer option", () => Exec("UPDATE dbo.WN_Customers SET KeepInvoicesSeparate = 0 WHERE Code = N'WN00003'"));
+    await Step("switch", () => Exec("UPDATE dbo.WN_BillingSettings SET SettingValue = @v WHERE SettingKey = N'CombineInvoices'", ("@v", switchBefore)));
 }
 
 // ---- back to the state before the test ----------------------------------------------------------------------------------------------

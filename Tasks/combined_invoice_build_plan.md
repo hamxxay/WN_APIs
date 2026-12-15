@@ -387,6 +387,28 @@ The list is required. The due-bookings list is read once at the start of the run
 
 **Done when:** a test run on SAC400 with two eligible bookings and one ordinary booking makes exactly two invoices.
 
+> **Status 2026-12-15: done on SAC400.**
+> - **The job's per-booking work moved, unchanged, into `RecurringBillingRun`** (`WorkNest.API/Services/RecurringBillingRun.cs`). The job reads the due list as before and hands it over, so the run can be tested on a chosen list. A line-by-line diff shows only the intended changes:
+>   - `continue` became a `return` with a reason;
+>   - the try/catch moved to the run's loop;
+>   - the rent-schedule call uses its detailed form, with the same behaviour.
+>   Each booking's outcome is returned: NotBilled, Billed, BilledCombined, OnCombinedInvoice or Failed.
+> - **What is new, inside the per-booking job lock and before the rent-schedule path:** `ICombinedInvoiceBuilder.TryBillAsync(booking, today, NextMonth)`. Like the rent-schedule path, it bills the next month.
+>   - **Billed:** every booking on the invoice goes on the run's list. A later due booking on that list is left alone (OnCombinedInvoice).
+>   - **Skipped** (a lock is held elsewhere): the booking is left for the next run.
+>   - **NotCombined:** the booking is billed as before.
+>   - **Failed:** logged as a warning, then the booking is billed on its own as before. Everything was already rolled back, and billing never stops because a combined invoice failed.
+>   - With no builder registered, the run behaves as before 2.6.
+> - **`CMB_48_billing_job_check` on SAC400: ALL PASS 35/35.** The due list is 592 + 598 (lined up as in CMB_47) and 554 (no rent schedule; `WN_Invoice_CreateRecurring` bills its January 2027):
+>   - switch off: 3 separate invoices, as today;
+>   - switch on: **exactly 2 invoices**, the combined INV-REC-C592-20270401 (1,190,000, 2 shares, balanced voucher) and 554's own. 598 is left alone, and no May row is billed;
+>   - started from 598: the same result;
+>   - no builder: separate invoices, as before.
+>
+>   Each run's invoices are removed after it. Afterwards the switch, the option, the schedule rows, the bookings and their deposit records match their checksums from before, no new row is left, and the 1.5 integrity checks are identical to the baseline. CMB_47 still passes 53/53.
+> - **Test tooling:** in the first CMB_48 run, the harness's own clean-up check failed partway. The invoices were already removed and the switch was never turned on, but 592's March row was left pointing at invoice 599 until I put it back by hand (checksum verified). Both harnesses now run each clean-up step on its own, restore before they check, and report a failed step.
+> - **Known, from before 2.6, for phase 5:** the due list is read once per run, and only the per-booking lock guards against a second instance (IIS overlapped recycle). Two instances processing the same booking one after the other can bill its next rent-schedule month early. This was already true of the single-booking rent-schedule path. With combined invoices it can also happen across two bookings of one customer. Check that the job never runs on two instances at once, or add a due-month guard.
+
 ### 2.7 Hook into the manual paths
 These must call the builder first:
 - `RecurringInvoicer.CreateAsync` (behind `generate-recurring-invoice`, also used by End booking);

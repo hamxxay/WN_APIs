@@ -175,7 +175,7 @@ namespace WorkNest.API.Services
             await setCmd.ExecuteNonQueryAsync(stoppingToken);
 
             // Step 1: Fetch active bookings due for next billing cycle (within 5 days of cycle end)
-            var dueBookings = new List<DueBookingDto>();
+            var dueBookings = new List<DueBooking>();
 
             using (var cmd = new SqlCommand("dbo.WN_Billing_GetDueBookings", conn))
             {
@@ -183,7 +183,7 @@ namespace WorkNest.API.Services
                 using var reader = await cmd.ExecuteReaderAsync(stoppingToken);
                 while (await reader.ReadAsync(stoppingToken))
                 {
-                    dueBookings.Add(new DueBookingDto
+                    dueBookings.Add(new DueBooking
                     {
                         BookingId = reader.GetInt32(reader.GetOrdinal("BookingId")),
                         ContractStart = reader.GetDateTime(reader.GetOrdinal("ContractStart")),
@@ -200,161 +200,13 @@ namespace WorkNest.API.Services
 
             _logger.LogInformation("Found {Count} active booking(s) due for billing processing.", dueBookings.Count);
 
-            // Rent schedule (CQ_01): a booking with a table bills its next un-invoiced row instead of dbo.WN_Invoice_CreateRecurring.
+            // Rent schedule (CQ_01) and combined invoices (CMB, build plan 2.6): the per-booking work is RecurringBillingRun.
             using var scheduleScope = _serviceProvider.CreateScope();
-            var scheduleService = scheduleScope.ServiceProvider.GetService<IBookingScheduleService>();
-            var scheduleClock = scheduleScope.ServiceProvider.GetService<IBusinessClock>();
-
-            foreach (var b in dueBookings)
-            {
-                if (stoppingToken.IsCancellationRequested) break;
-
-                try
-                {
-                    // A day pass is paid once: never billed again (WN_Billing_GetDueBookings leaves it out after DP_01; this is the second guard).
-                    if (await WorkNest.Infrastructure.Repositories.DayPassSql.IsDayPassAsync(conn, b.BookingId, null, stoppingToken)) continue;
-
-                    // Calculate Next Billing Period
-                    DateTime nextPeriodStart = b.NextBillingDate ?? (b.CurrentPeriodEnd?.AddDays(1) ?? b.ContractStart);
-                    
-                    // Cap at Contract End Date
-                    if (nextPeriodStart >= b.ContractEnd)
-                    {
-                        _logger.LogInformation("Booking {BookingId} has reached or exceeded contract end date {ContractEnd}. Skipping invoice creation.", b.BookingId, b.ContractEnd);
-                        continue;
-                    }
-
-                    // Check if an Issued notice exists with ExitDate on or before nextPeriodStart
-                    using (var noticeCmd = new SqlCommand("SELECT TOP 1 ExitDate FROM dbo.WN_NoticePeriods WITH (NOLOCK) WHERE BookingId = @BookingId AND Status = 'Issued' ORDER BY Id DESC", conn))
-                    {
-                        noticeCmd.Parameters.AddWithValue("@BookingId", b.BookingId);
-                        var exitDateObj = await noticeCmd.ExecuteScalarAsync(stoppingToken);
-                        if (exitDateObj != null && exitDateObj != DBNull.Value)
-                        {
-                            var exitDate = Convert.ToDateTime(exitDateObj).Date;
-                            if (nextPeriodStart.Date > exitDate)
-                            {
-                                _logger.LogInformation("Booking {BookingId} has an issued notice with ExitDate {ExitDate:yyyy-MM-dd}. Skipping billing period starting {Start:yyyy-MM-dd}.", b.BookingId, exitDate, nextPeriodStart);
-                                continue;
-                            }
-                        }
-                    }
-
-                    // All subsequent recurring cycles after initial advance rent are billed monthly (1 month at a time).
-                    const int recurringBillingMonths = 1;
-                    DateTime rawPeriodEnd = WorkNest.Application.Services.BillingPeriods.PeriodEnd(b.ContractStart, nextPeriodStart, recurringBillingMonths);
-                    DateTime nextPeriodEnd = rawPeriodEnd > b.ContractEnd ? b.ContractEnd : rawPeriodEnd;
-
-                    // One instance at a time per booking (IIS overlapped recycle, a second server): the check below and
-                    // the insert run under a session lock, and an instance that can't get it skips this booking.
-                    if (!await TryLockBookingAsync(conn, b.BookingId, stoppingToken))
-                    {
-                        _logger.LogInformation("Booking {BookingId} is being billed by another instance. Skipping.", b.BookingId);
-                        continue;
-                    }
-                    try
-                    {
-                    if (scheduleService != null && scheduleClock != null)
-                    {
-                        var scheduled = await RentScheduleJobInvoicer.TryBillNextRowAsync(conn, _connectionString, scheduleService, b.BookingId, scheduleClock.Today, _logger, stoppingToken);
-                        if (scheduled != RentScheduleJobOutcome.NotScheduled) continue;   // billed (or nothing to bill) from the table
-                    }
-
-                    // Step 2: Idempotent Duplicate Invoice Check
-                    bool invoiceExists = false;
-                    using (var checkCmd = new SqlCommand("dbo.WN_Invoice_CheckExistingBillingPeriod", conn))
-                    {
-                        checkCmd.CommandType = CommandType.StoredProcedure;
-                        checkCmd.Parameters.AddWithValue("@BookingId", b.BookingId);
-                        checkCmd.Parameters.AddWithValue("@BillingPeriodStart", nextPeriodStart);
-                        checkCmd.Parameters.AddWithValue("@BillingPeriodEnd", nextPeriodEnd);
-
-                        var res = await checkCmd.ExecuteScalarAsync(stoppingToken);
-                        invoiceExists = Convert.ToInt32(res) == 1;
-                    }
-
-                    if (invoiceExists)
-                    {
-                        _logger.LogInformation("Invoice already exists for Booking {BookingId} period [{Start:yyyy-MM-dd} to {End:yyyy-MM-dd}]. Skipping duplicate generation.", b.BookingId, nextPeriodStart, nextPeriodEnd);
-                        continue;
-                    }
-
-                    // Step 3: Generate Recurring Invoice via SP
-                    using (var genCmd = new SqlCommand("dbo.WN_Invoice_CreateRecurring", conn))
-                    {
-                        genCmd.CommandType = CommandType.StoredProcedure;
-                        genCmd.Parameters.AddWithValue("@BookingId", b.BookingId);
-                        genCmd.Parameters.AddWithValue("@BillingPeriodStart", nextPeriodStart);
-                        genCmd.Parameters.AddWithValue("@BillingPeriodEnd", nextPeriodEnd);
-
-                        using var genReader = await genCmd.ExecuteReaderAsync(stoppingToken);
-                        int invIdOrd = -1, numOrd = -1, totOrd = -1;
-                        do
-                        {
-                            if (await genReader.ReadAsync(stoppingToken))
-                            {
-                                try { invIdOrd = genReader.GetOrdinal("InvoiceId"); } catch { }
-                                try { numOrd = genReader.GetOrdinal("InvoiceNumber"); } catch { }
-                                try { totOrd = genReader.GetOrdinal("TotalAmount"); } catch { }
-
-                                if (invIdOrd >= 0 && !genReader.IsDBNull(invIdOrd))
-                                {
-                                    if (totOrd >= 0) break;
-                                }
-                            }
-                        } while (await genReader.NextResultAsync(stoppingToken));
-
-                        if (invIdOrd >= 0 && !genReader.IsDBNull(invIdOrd))
-                        {
-                            var invoiceId = genReader.GetInt32(invIdOrd);
-                            var invoiceNo = numOrd >= 0 && !genReader.IsDBNull(numOrd) ? genReader.GetString(numOrd) : "";
-                            var total = totOrd >= 0 && !genReader.IsDBNull(totOrd) ? genReader.GetDecimal(totOrd) : 0m;
-
-                            _logger.LogInformation("Successfully generated recurring invoice {InvoiceNo} (ID: {InvoiceId}) for Booking {BookingId}. Total: PKR {Total}.", invoiceNo, invoiceId, b.BookingId, total);
-                        }
-                    }
-                    }
-                    finally
-                    {
-                        await UnlockBookingAsync(conn, b.BookingId);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Failed to process recurring invoice generation for Booking {BookingId}.", b.BookingId);
-                }
-            }
-        }
-
-        private static async Task<bool> TryLockBookingAsync(SqlConnection conn, int bookingId, CancellationToken ct)
-        {
-            using var cmd = new SqlCommand("dbo.WN_Lock_AcquireAppLock", conn) { CommandType = CommandType.StoredProcedure };
-            cmd.Parameters.AddWithValue("@Resource", $"wn-billing-{bookingId}");
-            return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) >= 0; // 0 / 1 = granted, negative = held elsewhere
-        }
-
-        private static async Task UnlockBookingAsync(SqlConnection conn, int bookingId)
-        {
-            try
-            {
-                using var cmd = new SqlCommand("dbo.WN_Lock_ReleaseAppLock", conn) { CommandType = CommandType.StoredProcedure };
-                cmd.Parameters.AddWithValue("@Resource", $"wn-billing-{bookingId}");
-                await cmd.ExecuteNonQueryAsync();
-            }
-            catch { /* the lock also ends when the connection closes */ }
-        }
-
-        private class DueBookingDto
-        {
-            public int BookingId { get; set; }
-            public DateTime ContractStart { get; set; }
-            public DateTime ContractEnd { get; set; }
-            public decimal MonthlyRent { get; set; }
-            public int BillingPeriodMonths { get; set; }
-            public bool SecurityDepositCharged { get; set; }
-            public DateTime? CurrentPeriodStart { get; set; }
-            public DateTime? CurrentPeriodEnd { get; set; }
-            public DateTime? NextBillingDate { get; set; }
+            var run = new RecurringBillingRun(_connectionString, _logger,
+                scheduleScope.ServiceProvider.GetService<IBookingScheduleService>(),
+                scheduleScope.ServiceProvider.GetService<IBusinessClock>(),
+                scheduleScope.ServiceProvider.GetService<ICombinedInvoiceBuilder>());
+            await run.BillAsync(conn, dueBookings, stoppingToken);
         }
     }
 }
