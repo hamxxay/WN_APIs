@@ -222,6 +222,20 @@ All rules from design plan section 2 are implemented here and nowhere else.
 Register it in `Program.cs`.
 - **Done when:** a SAC400 test reads the candidates of a real customer correctly.
 
+> **Status 2026-12-15: done on SAC400.**
+> - The interface and DTO are in `ICombinedInvoiceRepository.cs`; the class is `CombinedInvoiceRepository.cs`. It is registered in `Program.cs`.
+> - Changes from the table above:
+>   - **`GetCandidatesAsync(bookingId, today)` takes a booking**, not (customer code, location). It returns that booking whatever its state, plus every running booking of its customer at every location, so staff see "different location" as a reason. A booking without a customer code comes back alone.
+>   - **`GetSettingsAsync(customerCode)` was added.** It returns the switch and "keep separate" together, as `CombineSettings`.
+> - The SQL is built from one catalog read: the view, the share table, the two columns and `WN_BookingRoomSchedule`. A missing object is left out, so the API works before the scripts run.
+>   - A multi-room booking uses its room rows when it has no booking rows.
+>   - The receivable account uses CMB_00's expression until 2.3 (CMB_40) replaces it.
+> - **Check:** `CMB_35_repository_check` is a console program run against SAC400. 22 passed, 0 failed.
+>   - All 33 running bookings were each used as the anchor. The sets and every field match an independent copy of CMB_00's query.
+>   - With the switch on, the rules on real inputs combine nothing, and the reasons match 2.1.
+>   - Shares, IsCombined and "keep separate" were checked inside a transaction that was rolled back, and nothing was kept.
+> - **Not covered on SAC400:** SAC400 has no multi-room bookings (none with `DiscountMode` set, and no room rows), so the room-row path is untested here. It goes into Phase 5, test 11.
+
 ### 2.3 `CMB_40_resolve_accounts.txt`: one function for a booking's ledger heads
 - Write `dbo.WN_Invoice_ResolveAccounts(@BookingId INT, @OnDate DATE)`. It returns the receivable, rent, services income, sales tax and security received accounts.
 - Copy the rules exactly from the SAC400 text of `WN_Invoices_Insert` (its step h), in the same order:
