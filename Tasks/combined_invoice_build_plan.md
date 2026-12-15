@@ -120,6 +120,19 @@ Expected list (complete it from 0.3):
 
 **Done when:** `dotnet build` and `dotnet test` pass, and with the view present or absent the API answers the same on SAC400 for the bookings used in 1.3.
 
+> **Status 2026-12-15: done on SAC400.**
+> - Changed: the list above, plus `DbRepository.GetBookingChallansByBookingDetailDbAsync` and `GetPendingBookingsWithPaidFirstInvoiceDbAsync`.
+> - `GetInvoicedPeriodsAsync` takes a combined invoice's figures from the booking's share row, with the deposit as 0.
+> - The customer invoice list stays on the table, so each invoice is listed once. Its booking filter also matches share rows.
+> - Build passes. The 72 tracked tests pass.
+>   - Six failures come from local test files that git ignores. `TransferSettlementCalculatorTests` is out of date since 9234e2e on main.
+> - `CMB_36_csharp_compare`: the view form and the table form give the same rows, with 0 differences in every check.
+> - `CMB_37_csharp_rollback`: 9/9 PASS with shares, and nothing is kept.
+>   - A combined invoice is found for the second booking's own months. The old table form misses it.
+> - Not changed, as recorded in the inventory:
+>   - `InsertBookingAsync` (lines 1641–1751) writes the new booking's own first invoice.
+>   - `BookingPaidApplySql` waits for the owner's answer on paid per booking (open question 3).
+
 ### 1.5 Phase review
 - Run `Database/Diagnostics_Invoice_Integrity.txt` on SAC400 and keep the output.
 - Leave the billing job running on SAC400 for at least one day.

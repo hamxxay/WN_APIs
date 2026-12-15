@@ -527,7 +527,9 @@ namespace WorkNest.API.Services
 
         private static async Task<int?> FindInvoiceForPeriodAsync(SqlConnection conn, int bookingId, DateTime start, DateTime end, CancellationToken ct)
         {
-            using var cmd = new SqlCommand(@"SELECT TOP 1 i.Id FROM dbo.WN_Invoices i WITH (NOLOCK)
+            // Combined invoice (CMB_02): by booking through the view, so a combined invoice counts for each booking's own months.
+            string source = await InvoiceCoverageSql.SourceAsync(conn, ct);
+            using var cmd = new SqlCommand($@"SELECT TOP 1 i.Id FROM {source} i WITH (NOLOCK)
                 WHERE i.BookingId = @b AND CAST(i.BillingPeriodStart AS DATE) = @s AND CAST(i.BillingPeriodEnd AS DATE) = @e
                   AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)
                 ORDER BY i.Id DESC", conn);

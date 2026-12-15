@@ -276,14 +276,16 @@ namespace WorkNest.Infrastructure.Repositories
             int existingInvCount = 0;
             DateTime? latestInvPeriodEnd = null;
 
-            const string metaSql = @"
+            // Combined invoice (CMB_02): the booking's invoices are counted by booking through the view (as WN_OneTimeDiscounts_Create).
+            string source = await InvoiceCoverageSql.SourceAsync(conn);
+            string metaSql = $@"
                 SELECT TOP 1
                     CAST(b.StartOn AS DATE) AS StartOn,
                     CAST(b.EndOn AS DATE)   AS EndOn,
                     ISNULL(NULLIF(b.BillingPeriodMonths, 0), 1) AS BillingPeriodMonths,
-                    (SELECT COUNT(*) FROM dbo.WN_Invoices i WITH (NOLOCK)
+                    (SELECT COUNT(*) FROM {source} i WITH (NOLOCK)
                      WHERE i.BookingId = b.Id AND i.InvoiceTypeId <> 7 AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) NOT IN (5, 40)) AS ExistingInvCount,
-                    (SELECT MAX(CAST(ISNULL(i.BillingPeriodEnd, i.DueOn) AS DATE)) FROM dbo.WN_Invoices i WITH (NOLOCK)
+                    (SELECT MAX(CAST(ISNULL(i.BillingPeriodEnd, i.DueOn) AS DATE)) FROM {source} i WITH (NOLOCK)
                      WHERE i.BookingId = b.Id AND i.InvoiceTypeId <> 7 AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) NOT IN (5, 40)) AS LatestPeriodEnd
                 FROM dbo.WN_Bookings b WITH (NOLOCK)
                 WHERE b.Id = @BookingId;";

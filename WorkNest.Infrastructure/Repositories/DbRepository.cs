@@ -1950,11 +1950,12 @@ WHERE q.Id = @Id";
             // IDs are ints from code (OrderStatus / booking status lookups), never user input.
             static string List(IEnumerable<int> ids) { var l = ids.Distinct().ToList(); return l.Count == 0 ? "-1" : string.Join(",", l); }
             await using var c = await Open();
+            string source = await InvoiceCoverageSql.SourceAsync(c);   // combined invoice (CMB_02): by booking through the view
             var sql = $@"
                 SELECT b.Id
                 FROM dbo.WN_Bookings b WITH (NOLOCK)
                 CROSS APPLY (SELECT TOP 1 i.StatusId
-                               FROM dbo.WN_Invoices i WITH (NOLOCK)
+                               FROM {source} i WITH (NOLOCK)
                               WHERE i.BookingId = b.Id AND i.StatusId NOT IN ({List(voidStatusIds)})
                               ORDER BY i.IssuedOn, i.Id) fi
                 WHERE ISNULL(b.IsDeleted, 0) = 0
@@ -5229,7 +5230,13 @@ END";
             if (limit < 1) limit = 10;
             int offset = (page - 1) * limit;
 
-            string whereClause = @"
+            // Combined invoice (CMB_02): the one-booking filter also finds a combined invoice that includes the booking. The list itself
+            // stays on dbo.WN_Invoices (by customer), so a combined invoice is listed once.
+            string bookingFilter = await InvoiceCoverageSql.HasViewAsync(c)
+                ? "(@BookingId IS NULL OR i.BookingId = @BookingId OR EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id AND ib.BookingId = @BookingId))"
+                : "(@BookingId IS NULL OR i.BookingId = @BookingId)";
+
+            string whereClause = $@"
                 WHERE (
                     (@CustomerId > 0 AND (
                         -- Never compare i.UserId with @CustomerId: user and customer ids are different sequences,
@@ -5251,7 +5258,7 @@ END";
                     OR (@UserId > 0 AND i.UserId = @UserId)
                 )
                 AND (@StatusId IS NULL OR @StatusId <= 0 OR i.StatusId = @StatusId)
-                AND (@BookingId IS NULL OR i.BookingId = @BookingId)   -- one booking of the customer (customer page filter)
+                AND {bookingFilter}   -- one booking of the customer (customer page filter)
                 AND ISNULL(i.StatusId, 0) <> 40
                 AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus <> 'PendingApproval')";
 
@@ -7123,7 +7130,8 @@ END";
         public async Task<List<List<IDictionary<string, object?>>>> GetBookingChallansByBookingDetailDbAsync(int bookingDetailId)
         {
             await using var c = await Open();
-            const string sql = @"
+            string source = await InvoiceCoverageSql.SourceAsync(c);   // combined invoice (CMB_02): by booking through the view
+            string sql = $@"
                 DECLARE @BookingId INT = (
                     SELECT TOP 1 b.Id
                     FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
@@ -7137,7 +7145,7 @@ END";
                 SELECT i.Id, i.InvoiceNumber, i.InvoiceTypeId, i.IssuedOn, i.DueOn,
                        i.BillingPeriodStart, i.BillingPeriodEnd,
                        ISNULL(i.GrandTotal, 0) AS GrandTotal, ISNULL(i.PaidTotal, 0) AS PaidTotal, i.StatusId
-                FROM dbo.WN_Invoices i WITH (NOLOCK)
+                FROM {source} i WITH (NOLOCK)
                 WHERE i.BookingId = @BookingId AND ISNULL(i.StatusId, 0) <> 5
                   AND ISNULL(i.StatusId, 0) <> 40
                   AND ISNULL(i.StatusId, 0) NOT IN (SELECT Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) IN ('Cancelled', 'Delete', 'Deleted'))

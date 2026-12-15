@@ -167,18 +167,30 @@ namespace WorkNest.Infrastructure.Repositories
 
         public async Task<IReadOnlyList<InvoicedPeriod>> GetInvoicedPeriodsAsync(int bookingId, CancellationToken ct = default)
         {
-            const string sql = @"
+            var list = new List<InvoicedPeriod>();
+            await using var c = await OpenAsync(ct);
+            // Combined invoice (CMB_02): by booking through the view; a combined invoice gives this booking's own months and, from its
+            // share row, its own figures, never the whole invoice's. Without the view the query reads dbo.WN_Invoices as before.
+            bool combined = await InvoiceCoverageSql.HasViewAsync(c, ct);
+            string from = combined
+                ? @"FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)
+                LEFT JOIN dbo.WN_InvoiceBookings ib WITH (NOLOCK) ON ib.InvoiceId = i.Id AND ib.BookingId = i.BookingId"
+                : "FROM dbo.WN_Invoices i WITH (NOLOCK)";
+            string figures = combined
+                ? @"COALESCE(ib.Rent, i.SubTotal) AS SubTotal, COALESCE(ib.Discount, i.DiscountTotal) AS DiscountTotal, COALESCE(ib.Tax, i.TaxTotal) AS TaxTotal,
+                       COALESCE(ib.ServiceCharge, ISNULL(i.ServiceCharges, 0)) AS ServiceCharges,
+                       CASE WHEN ib.Id IS NULL THEN ISNULL(i.SecurityDepositAmount, 0) ELSE 0 END AS SecurityDepositAmount, COALESCE(ib.Total, i.GrandTotal) AS GrandTotal"
+                : @"i.SubTotal, i.DiscountTotal, i.TaxTotal,
+                       ISNULL(i.ServiceCharges, 0) AS ServiceCharges, ISNULL(i.SecurityDepositAmount, 0) AS SecurityDepositAmount, i.GrandTotal";
+            string sql = $@"
                 DECLARE @Cancelled TINYINT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);
-                SELECT i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd, i.SubTotal, i.DiscountTotal, i.TaxTotal,
-                       ISNULL(i.ServiceCharges, 0) AS ServiceCharges, ISNULL(i.SecurityDepositAmount, 0) AS SecurityDepositAmount, i.GrandTotal
-                FROM dbo.WN_Invoices i WITH (NOLOCK)
+                SELECT i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd, {figures}
+                {from}
                 WHERE i.BookingId = @b AND i.BillingPeriodStart IS NOT NULL AND i.BillingPeriodEnd IS NOT NULL
                   AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) <> 40
                   AND (ISNULL(i.StatusId, 0) NOT IN (5, 86, @Cancelled)
                        OR EXISTS (SELECT 1 FROM dbo.WN_CustomInvoices ci WITH (NOLOCK) WHERE ci.ReplacedInvoiceId = i.Id))
                 ORDER BY i.BillingPeriodStart, i.Id";
-            var list = new List<InvoicedPeriod>();
-            await using var c = await OpenAsync(ct);
             await using var cmd = new SqlCommand(sql, c) { CommandTimeout = CommandTimeoutSeconds };
             cmd.Parameters.AddWithValue("@b", bookingId);
             await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -248,7 +260,9 @@ namespace WorkNest.Infrastructure.Repositories
         /// <summary>Invoices made by CreateCustomInvoice have IsCustom = 0 (WN_Invoices_Insert never sets it), so the same filter as the billing job's duplicate check finds them.</summary>
         public static async Task<int?> FindLiveInvoiceForPeriodAsync(SqlConnection c, int bookingId, DateTime start, DateTime end, CancellationToken ct = default)
         {
-            await using var cmd = new SqlCommand(@"SELECT TOP 1 i.Id FROM dbo.WN_Invoices i WITH (NOLOCK)
+            // Combined invoice (CMB_02): by booking through the view, so a combined invoice counts for each booking's own months.
+            string source = await InvoiceCoverageSql.SourceAsync(c, ct);
+            await using var cmd = new SqlCommand($@"SELECT TOP 1 i.Id FROM {source} i WITH (NOLOCK)
                 WHERE i.BookingId = @b AND CAST(i.BillingPeriodStart AS DATE) = @s AND CAST(i.BillingPeriodEnd AS DATE) = @e
                   AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)
                 ORDER BY i.Id DESC", c) { CommandTimeout = CommandTimeoutSeconds };
