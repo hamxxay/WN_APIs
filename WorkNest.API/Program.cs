@@ -333,6 +333,7 @@ try
     builder.Services.AddScoped<IMultiRoomInvoiceRepository, WorkNest.Infrastructure.Repositories.MultiRoomInvoiceRepository>();   // multi-room invoices (scripts MRQ_41, MRQ_42)
     builder.Services.AddScoped<ICombinedInvoiceRepository, WorkNest.Infrastructure.Repositories.CombinedInvoiceRepository>();   // combined invoices: rules' inputs and share rows (scripts CMB_01, CMB_02)
     builder.Services.AddScoped<WorkNest.API.Services.ICombinedInvoiceBuilder, WorkNest.API.Services.CombinedInvoiceBuilder>();   // combined invoices: one invoice for a customer's bookings (2.5; scripts CMB_40, CMB_42, CMB_43)
+    builder.Services.AddScoped<IBillingSettingsRepository, WorkNest.Infrastructure.Repositories.BillingSettingsRepository>();   // billing settings: the combined-invoice switch (2.8)
     builder.Services.AddScoped<IBookingScheduleService, WorkNest.Application.Services.BookingSchedules.BookingScheduleService>();
     builder.Services.AddScoped<IAgreementService, AgreementService>();
     // "View and sign your agreement" links (2 days, no login): signed with a key derived from the JWT secret.

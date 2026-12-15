@@ -4204,7 +4204,39 @@ WHERE q.Id = @Id";
                     row["SecpRegistrationNo"] = N(tr["SecpRegistrationNo"]);
                 }
             }
+
+            // Combined invoices (CMB 2.8): the "keep invoices separate" option (CMB_01's column; false before it).
+            if (!row.ContainsKey("KeepInvoicesSeparate") && row.TryGetValue("Id", out var kid) && kid is not null)
+                row["KeepInvoicesSeparate"] = await ReadKeepInvoicesSeparateAsync(c, Convert.ToInt32(kid));
             return row;
+        }
+
+        private static volatile bool _keepSeparateColumn;   // once there, kept
+        private static volatile bool _customerOptionReady;  // CMB_44: once there, kept
+
+        private static async Task<bool> ReadKeepInvoicesSeparateAsync(SqlConnection c, int customerId)
+        {
+            if (!_keepSeparateColumn)
+            {
+                // A batch naming a missing column fails to compile, so look first.
+                await using var chk = new SqlCommand("SELECT CASE WHEN COL_LENGTH(N'dbo.WN_Customers', N'KeepInvoicesSeparate') IS NULL THEN 0 ELSE 1 END;", c);
+                if (Convert.ToInt32(await chk.ExecuteScalarAsync()) == 0) return false;
+                _keepSeparateColumn = true;
+            }
+            await using var cmd = new SqlCommand("SELECT CAST(KeepInvoicesSeparate AS BIT) FROM dbo.WN_Customers WITH (NOLOCK) WHERE Id = @Id;", c);
+            cmd.Parameters.Add("@Id", SqlDbType.Int).Value = customerId;
+            var v = await cmd.ExecuteScalarAsync();
+            return v is bool b && b;
+        }
+
+        private static async Task<bool> CustomerOptionReadyAsync(SqlConnection c)
+        {
+            if (_customerOptionReady) return true;
+            await using var chk = new SqlCommand(@"SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.parameters
+                WHERE object_id = OBJECT_ID(N'dbo.WN_Customers_Update') AND name = N'@KeepInvoicesSeparate') THEN 1 ELSE 0 END;", c);
+            bool ok = Convert.ToInt32(await chk.ExecuteScalarAsync()) == 1;
+            if (ok) _customerOptionReady = true;
+            return ok;
         }
 
         public async Task<List<List<IDictionary<string, object?>>>?> GetCustomerOverviewAsync(int customerId, DateTime bizNow,
@@ -4255,10 +4287,15 @@ WHERE q.Id = @Id";
             return new Dictionary<string, object?>();
         }
 
-        public async Task<IDictionary<string, object?>?> UpdateCustomerAsync(string guid, string? firstName, string? lastName, string? email, string? phone, string? cnic, string? address, int? cityId, string? notes, bool? isActive, string? company = null, string? ntn = null, string? secp = null)
+        public async Task<IDictionary<string, object?>?> UpdateCustomerAsync(string guid, string? firstName, string? lastName, string? email, string? phone, string? cnic, string? address, int? cityId, string? notes, bool? isActive, string? company = null, string? ntn = null, string? secp = null, bool? keepInvoicesSeparate = null)
         {
             await using var c = await Open();
+            // Combined invoices (CMB_44): the parameter is sent only for a change, and only once the procedure takes it; checked before
+            // anything is saved, so a database without CMB_44 refuses the change instead of saving the other fields without it.
+            if (keepInvoicesSeparate.HasValue && !await CustomerOptionReadyAsync(c))
+                throw new WorkNest.Application.Services.CombinedInvoices.CustomerOptionMissingException();
             await using var cmd = SP("dbo.WN_Customers_Update", c);
+            if (keepInvoicesSeparate.HasValue) cmd.Parameters.Add("@KeepInvoicesSeparate", SqlDbType.Bit).Value = keepInvoicesSeparate.Value;
             AddIdOrGuidParameters(cmd, guid);
             cmd.Parameters.AddWithValue("@FirstName", (object?)firstName ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@LastName", (object?)lastName ?? DBNull.Value);

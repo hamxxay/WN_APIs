@@ -44,7 +44,8 @@ public class CustomerUpdateUserCountTests
             It.IsAny<bool?>(),
             It.IsAny<string?>(),
             It.IsAny<string?>(),
-            It.IsAny<string?>()
+            It.IsAny<string?>(),
+            It.IsAny<bool?>()
         )).ReturnsAsync(updatedCustomerDict);
 
         mockDb.Setup(db => db.UpdateUserAsync(
@@ -139,7 +140,7 @@ public class CustomerUpdateUserCountTests
         db.Setup(d => d.GetCustomerByGuidAsync("10")).ReturnsAsync(current);
         db.Setup(d => d.UpdateCustomerAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<string?>(),
-                It.IsAny<bool?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+                It.IsAny<bool?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<bool?>()))
           .ReturnsAsync(new Dictionary<string, object?> { { "Id", 10 } });
         return (db, new CustomerService(db.Object, new Mock<IOrderStatusService>().Object, new Mock<IBusinessClock>().Object));
     }
@@ -161,7 +162,7 @@ public class CustomerUpdateUserCountTests
         Assert.Equal(CustomerService.OnlySuperAdminMessage, response.Message);
         db.Verify(d => d.UpdateCustomerAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
             It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<int?>(), It.IsAny<string?>(),
-            It.IsAny<bool?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()), Times.Never);
+            It.IsAny<bool?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<bool?>()), Times.Never);
     }
 
     [Fact]
@@ -174,7 +175,7 @@ public class CustomerUpdateUserCountTests
 
         Assert.True(response.IsSuccessful);
         db.Verify(d => d.UpdateCustomerAsync("10", null, null, null, "03001234567", null, null, null, null,
-            null, It.IsAny<string?>(), null, null), Times.Once);
+            null, It.IsAny<string?>(), null, null, null), Times.Once);
     }
 
     [Fact]

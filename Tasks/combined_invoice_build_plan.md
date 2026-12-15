@@ -445,6 +445,35 @@ When the booking combines, the answer names the combined invoice. Today `generat
 - `KeepInvoicesSeparate` is added to the customer read and update DTOs and to the customer update procedure, with a `CMB_44_customer_option.txt` script for the procedure.
 - **Done when:** both can be read and changed through the API on SAC400, and the builder respects both.
 
+> **Status 2026-12-15: done on SAC400.**
+> - **The switch.** No API read or changed `WN_BillingSettings` before; only the job read it directly. There is now `api/admin/billing-settings`, for super admins only, like Approval Settings.
+>   - **GET** returns `combineInvoices`, `combineInvoicesFound`, `combineInvoicesReady` (every script the builder needs has run) and every setting, read only.
+>   - **PUT `combine-invoices`** `{ "enabled": true|false }` changes only this setting.
+>     - Turning it **on is refused (409) until the scripts have run**. This uses the new `ICombinedInvoiceBuilder.IsReadyAsync`: CMB_01, CMB_02, CMB_40, CMB_42 and CMB_43.
+>     - Turning it off is always allowed. A missing row answers 503 (run CMB_01).
+>     - The answer says the change applies from the next bill, and that invoices already made are not changed.
+>   - The table has no audit trigger, so the change writes its own `WN_AuditLog` row, with the old and new value and who made it, in the same transaction and in the triggers' shape. It is also logged.
+>   - `IBillingSettingsRepository` / `BillingSettingsRepository` are new. The builder keeps reading the switch live on every bill (2.2), so no restart is needed.
+> - **The customer option.**
+>   - **`CMB_44_customer_option.txt`** is deployed on SAC400. `WN_Customers_Update` takes an optional last parameter `@KeepInvoicesSeparate BIT = NULL`, where NULL means unchanged, like its other parameters. Its result row returns the column. Nothing else changed; the undo copy is `_undo_20261215/WN_Customers_Update.txt`. A rolled-back check confirmed:
+>     - an old-style call keeps 0;
+>     - passing 1 sets 1;
+>     - NULL keeps 1;
+>     - passing 0 sets 0.
+>   - **Read:** `GET api/customer/{id}` (`WN_Customers_GetByGuid`, unchanged) now carries `KeepInvoicesSeparate`. It comes from a follow-up read, the same way NTN is read, and is false before CMB_01.
+>   - **Update:** `PUT api/customer/{id}` takes `CustomerRequest.KeepInvoicesSeparate` (`bool?`, null means unchanged).
+>     - It is sent to the database **only when it changes** the stored value. A form saving the value it read therefore keeps working on a database without CMB_44.
+>     - A real change without CMB_44 is refused before anything is saved, with "… needs script CMB_44_customer_option. Nothing was changed."
+>     - Only staff who may change customer details (super admin, sales executive) can change it. The booking form trying to change it is refused, like any filled-in field.
+> - **Unit tests:** 30 new (`CombinedInvoiceSettingsTests`), and the existing customer-update mocks were given the new argument. 172 pass; the 6 that fail are the known stale `TransferSettlementCalculatorTests`.
+> - **`CMB_50_settings_check` on SAC400: ALL PASS 44/44, run twice.**
+>   - **The switch:** read, turned on (audited false → true), read, turned on again ("already on"); the other settings are untouched.
+>   - **The option:** read, turned on (returned, read back, audited by the customer trigger), the booking form refused, turned off.
+>   - **The builder:** with the option on, "The customer's invoices are kept separate." and nothing made; with it off, INV-REC-C592-20270401 combined (removed); with the switch turned off through the API, "Combined invoices are switched off." and nothing made.
+>   - **Clean-up:** everything restored, and customer 3 and its user 17 are otherwise unchanged (compared as hashes, so no personal details are printed). CMB_47 (53/53), CMB_48 (35/35) and CMB_49 (49/49) still pass, and the 1.5 integrity checks are identical to the baseline.
+> - **Seen on SAC400, not from this change:** a customer save there answers "… their bookings still show the old details. Database update needed: run the script CUS_03_customer_details_sync". `WN_Customers_SyncDetails` is missing on SAC400.
+> - **For the owner:** sales executives can change the option, because they can change customer details. Say if it should be super admin only. Live needs CMB_44, after CMB_01, with the owner's permission, like the other scripts.
+
 ---
 
 ## Phase 3: What staff and customers see

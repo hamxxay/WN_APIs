@@ -47,6 +47,9 @@ namespace WorkNest.API.Services
         /// </summary>
         Task<CombinedBillResult> TryBillAsync(int bookingId, DateTime today, CombinedBillMode mode = CombinedBillMode.NextMonth, DateTime? periodMonth = null,
             CancellationToken ct = default);
+
+        /// <summary>True when every script the builder needs has run (CMB_01, CMB_02, CMB_40, CMB_42, CMB_43): the switch may be turned on (2.8).</summary>
+        Task<bool> IsReadyAsync(CancellationToken ct = default);
     }
 
     /// <summary>
@@ -589,6 +592,8 @@ namespace WorkNest.API.Services
             await cmd.ExecuteNonQueryAsync(ct);
             return conn;
         }
+
+        public async Task<bool> IsReadyAsync(CancellationToken ct = default) => await _repo.IsSetUpAsync(ct) && await ScriptsReadyAsync(ct);
 
         /// <summary>CMB_40 (the resolver), CMB_42 (the voucher procedure) and CMB_43 (the line's booking) have run. A yes is kept, a no rechecked every minute.</summary>
         private async Task<bool> ScriptsReadyAsync(CancellationToken ct)

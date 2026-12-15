@@ -221,6 +221,12 @@ namespace WorkNest.Application.Services
         }
 
         public const string OnlySuperAdminMessage = "Only a super admin or a sales executive can change a customer's details.";
+
+        /// <summary>The customer's "keep invoices separate" option as read (false when missing: before CMB_01, or an old read).</summary>
+        public static bool CurrentKeepInvoicesSeparate(IDictionary<string, object?> customer) =>
+            customer.TryGetValue("KeepInvoicesSeparate", out var v) && v is not null
+            && (v is bool b ? b : v is int i ? i != 0 : bool.TryParse(v.ToString(), out var p) && p);
+
         public const string SyncDbUpdateMessage = "Database update needed: run the script CUS_03_customer_details_sync";
 
         /// <summary>
@@ -241,6 +247,7 @@ namespace WorkNest.Application.Services
 
             int? curCityId = current.TryGetValue("CityId", out var cc) && cc is not null && int.TryParse(cc.ToString(), out var cci) ? cci : null;
             bool? curActive = current.TryGetValue("IsActive", out var ca) && ca is not null && bool.TryParse(ca.ToString(), out var cab) ? cab : null;
+            bool curKeepSeparate = CurrentKeepInvoicesSeparate(current);   // combined invoices (CMB 2.8)
 
             request.FirstName = Clean(request.FirstName) ?? string.Empty;
             request.Email = Clean(request.Email) ?? string.Empty;
@@ -260,7 +267,8 @@ namespace WorkNest.Application.Services
                     || (Clean(request.SecpRegistrationNo) is { } se && Cur("SecpRegistrationNo") is { } cse && !Same(se, cse))
                     || (Clean(request.Notes) is { } no && Cur("Notes") is { } cno && !Same(no, cno))
                     || (request.CityId is { } ci && curCityId is { } cci2 && ci != cci2)
-                    || (request.IsActive is { } ia && curActive is { } cia && ia != cia);
+                    || (request.IsActive is { } ia && curActive is { } cia && ia != cia)
+                    || (request.KeepInvoicesSeparate is { } ks && ks != curKeepSeparate);
                 if (changesExisting)
                     return ApiResponse.Fail(OnlySuperAdminMessage);
 
@@ -314,10 +322,20 @@ namespace WorkNest.Application.Services
                     return ApiResponse.Fail($"The email {newEmail} is already used by another customer or user.");
             }
 
-            var updated = await _db.UpdateCustomerAsync(id, newFirstName, request.LastName, newEmail,
-                request.PhoneNumber, request.CnicOrPassport, request.Address,
-                request.CityId, request.Notes, request.IsActive, companyValue,
-                request.Ntn, request.SecpRegistrationNo);
+            // Combined invoices (CMB 2.8): sent only when it changes, so the form saving the current value works before CMB_44.
+            bool? keepSeparate = request.KeepInvoicesSeparate is { } k && k != curKeepSeparate ? k : null;
+            IDictionary<string, object?>? updated;
+            try
+            {
+                updated = await _db.UpdateCustomerAsync(id, newFirstName, request.LastName, newEmail,
+                    request.PhoneNumber, request.CnicOrPassport, request.Address,
+                    request.CityId, request.Notes, request.IsActive, companyValue,
+                    request.Ntn, request.SecpRegistrationNo, keepSeparate);
+            }
+            catch (WorkNest.Application.Services.CombinedInvoices.CustomerOptionMissingException ex)
+            {
+                return ApiResponse.Fail(ex.Message);
+            }
             if (updated is null)
                 return ApiResponse.Fail("Customer not found or update failed.");
 

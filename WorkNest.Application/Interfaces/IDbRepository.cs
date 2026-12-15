@@ -374,7 +374,8 @@ namespace WorkNest.Application.Interfaces
         /// </summary>
         Task<IReadOnlyList<IDictionary<string, object?>>?> FindPossibleDuplicateCustomersAsync(WorkNest.Application.DTOs.Customer.CustomerDuplicateQuery query);
         Task<IDictionary<string, object?>> CreateCustomerAsync(string firstName, string? lastName, string email, string? phone, string? cnic, string? address, int? cityId, string? notes, string? createdBy, int? userId = null, string? company = null, string? CustomerTypeId = null, int? CountryId = null, string? IdentificationDocumentTypeId = null, string? ntn = null, string? secp = null);
-        Task<IDictionary<string, object?>?> UpdateCustomerAsync(string guid, string? firstName, string? lastName, string? email, string? phone, string? cnic, string? address, int? cityId, string? notes, bool? isActive, string? company = null, string? ntn = null, string? secp = null);
+        /// <param name="keepInvoicesSeparate">Combined invoices (CMB_44): null = unchanged. A value needs CMB_44, else <see cref="WorkNest.Application.Services.CombinedInvoices.CustomerOptionMissingException"/> before anything is saved.</param>
+        Task<IDictionary<string, object?>?> UpdateCustomerAsync(string guid, string? firstName, string? lastName, string? email, string? phone, string? cnic, string? address, int? cityId, string? notes, bool? isActive, string? company = null, string? ntn = null, string? secp = null, bool? keepInvoicesSeparate = null);
         /// <summary>dbo.WN_Customers_SyncDetails (CUS_03): copies the customer's details to the login, every booking,
         /// unsent emails and inquiries. Returns how many booking rows were updated.</summary>
         Task<int> SyncCustomerDetailsAsync(int customerId, string? oldEmail);
