@@ -199,4 +199,31 @@ public class CombinedInvoiceBuilderTests
             (592, Source(Figures(42000m, 8000m, 1280m, discount: 4000m, offer: 4000m), offer: Offer(7, 0m))),
             (598, Source(Figures(26000m, 4000m, 640m, discount: 3000m, offer: 3000m), offer: Offer(8, 0m)))
         }));
+
+    // ---- 2.7: the manual buttons' answer ----
+
+    [Theory]
+    [InlineData(new[] { 592 }, "#592")]
+    [InlineData(new[] { 592, 598 }, "#592 and #598")]
+    [InlineData(new[] { 592, 598, 601 }, "#592, #598 and #601")]
+    public void BookingList_names_every_booking(int[] ids, string expected) =>
+        Assert.Equal(expected, CombinedInvoiceBuilder.BookingList(ids));
+
+    [Fact]
+    public void BookingList_of_none_is_empty() => Assert.Equal("", CombinedInvoiceBuilder.BookingList(Array.Empty<int>()));
+
+    [Fact]
+    public void CreatedMessage_names_the_invoice_its_bookings_and_month_and_says_it_waits_for_approval()
+    {
+        var r = new CombinedBillResult(CombinedBillOutcome.Billed, "", 700, "INV-REC-C592-20270401", 1190000m,
+            new DateTime(2027, 4, 1), new DateTime(2027, 4, 30), 460) { BookingIds = new[] { 592, 598 } };
+        var prev = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("fr-FR");   // the month must not follow the server's culture
+            Assert.Equal("Combined invoice INV-REC-C592-20270401 for bookings #592 and #598 (1 Apr 2027 - 30 Apr 2027) " +
+                "was created and placed in the PendingApproval queue. It is sent once it is approved.", CombinedInvoiceBuilder.CreatedMessage(r));
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = prev; }
+    }
 }

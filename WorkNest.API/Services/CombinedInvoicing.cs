@@ -96,6 +96,20 @@ namespace WorkNest.API.Services
         public static string BaseNumber(int headerBookingId, DateTime periodStart) =>
             $"INV-REC-C{headerBookingId}-{periodStart:yyyyMMdd}";
 
+        /// <summary>"#592 and #598", "#592, #598 and #601".</summary>
+        public static string BookingList(IReadOnlyList<int> ids) =>
+            ids.Count <= 1 ? string.Concat(ids.Select(i => "#" + i))
+                : string.Join(", ", ids.Take(ids.Count - 1).Select(i => "#" + i)) + " and #" + ids[^1];
+
+        /// <summary>
+        /// The answer of a manual button when it made a combined invoice (2.7): which invoice, which bookings, which month, and that it waits for
+        /// approval. A combined invoice is never approved or sent by the button: its PDF and e-mail per booking come in phase 3.
+        /// </summary>
+        public static string CreatedMessage(CombinedBillResult r) =>
+            string.Create(CultureInfo.InvariantCulture,
+                $"Combined invoice {r.InvoiceNumber} for bookings {BookingList(r.BookingIds)} ({r.PeriodStart:d MMM yyyy} - {r.PeriodEnd:d MMM yyyy}) ") +
+            "was created and placed in the PendingApproval queue. It is sent once it is approved.";
+
         private static DateTime MonthOf(DateTime d) => new(d.Year, d.Month, 1);
         private static string MonthName(DateTime d) => d.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
         private static CombinedBillResult NotCombined(string message, IReadOnlyList<CombineExclusion>? leftOut = null) =>

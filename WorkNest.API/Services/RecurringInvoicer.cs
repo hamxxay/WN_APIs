@@ -15,18 +15,21 @@ namespace WorkNest.API.Services
         private readonly string _connectionString;
         private readonly IBusinessClock _clock;
         private readonly IBookingScheduleService? _schedule;
+        private readonly ICombinedInvoiceBuilder? _combined;
         private readonly ILogger _log;
 
-        public RecurringInvoicer(IConfiguration config, IBusinessClock clock, ILogger<RecurringInvoicer> log, IBookingScheduleService? schedule = null)
-            : this(config, clock, (ILogger)log, schedule) { }
+        public RecurringInvoicer(IConfiguration config, IBusinessClock clock, ILogger<RecurringInvoicer> log, IBookingScheduleService? schedule = null,
+            ICombinedInvoiceBuilder? combined = null)
+            : this(config, clock, (ILogger)log, schedule, combined) { }
 
         /// <summary>For InvoiceController when the service is not registered (its tests): same behaviour, the controller's logger.</summary>
-        internal RecurringInvoicer(IConfiguration config, IBusinessClock clock, ILogger log, IBookingScheduleService? schedule)
+        internal RecurringInvoicer(IConfiguration config, IBusinessClock clock, ILogger log, IBookingScheduleService? schedule, ICombinedInvoiceBuilder? combined = null)
         {
             _connectionString = config.GetConnectionString("DefaultConnection") ?? config["ConnectionStrings:DefaultConnection"] ?? "";
             _clock = clock;
             _log = log;
             _schedule = schedule;
+            _combined = combined;
         }
 
         private async Task<SqlConnection> OpenConnectionAsync()
@@ -104,6 +107,27 @@ namespace WorkNest.API.Services
                 // unless ExactPeriod: then the next row must be that period.
                 if (_schedule != null)
                 {
+                    // Combined invoice (Tasks/combined_invoice_build_plan.md 2.7): first, as the billing job. Like the rent-schedule path below it bills
+                    // the next month (a period in the request is ignored), so pressing again bills the following month, as for any booking.
+                    // Not for an exact period: End booking's re-bill of a combined invoice is phase 4.1. Not combined, or failed (rolled back, logged):
+                    // the booking is billed on its own below, as before.
+                    if (_combined != null && !request.ExactPeriod)
+                    {
+                        var combined = await _combined.TryBillAsync(bookingId, _clock.Today, CombinedBillMode.NextMonth, null, ct);
+                        switch (combined.Outcome)
+                        {
+                            case CombinedBillOutcome.Billed:
+                                return new(RecurringInvoiceStatus.Created, CombinedInvoiceBuilder.CreatedMessage(combined), combined.InvoiceId, combined.InvoiceNumber,
+                                    combined.Total, combined.PeriodStart, combined.PeriodEnd, FromSchedule: true, ApprovalStatus: "PendingApproval",
+                                    CombinedBookingIds: combined.BookingIds);
+                            case CombinedBillOutcome.Skipped:
+                                return new(RecurringInvoiceStatus.Busy, combined.Message);
+                            case CombinedBillOutcome.Failed:
+                                _log.LogWarning("Booking {BookingId}: the combined invoice failed ({Message}); billing the booking on its own.", bookingId, combined.Message);
+                                break;
+                        }
+                    }
+
                     if (request.ExactPeriod && request.PeriodStart != null && request.PeriodEnd != null)
                     {
                         bool has; ScheduleInvoiceSource? next;

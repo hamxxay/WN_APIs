@@ -2353,6 +2353,10 @@ namespace WorkNest.API.Controllers
                     case RecurringInvoiceStatus.Failed: return StatusCode(500, new { isSuccessful = false, message = made.Message });
                 }
 
+                // Combined invoice (CMB 2.7): it waits in the approval queue; never approved or e-mailed here (its PDF per booking is phase 3).
+                if (made.CombinedBookingIds is { Count: > 1 } combinedIds)
+                    return Ok(CombinedInvoiceAnswer(made.InvoiceId, made.InvoiceNumber, made.Total, made.PeriodStart, made.PeriodEnd, combinedIds, made.Message ?? ""));
+
                 // Approval and e-mail (the invoicer has made or found the invoice).
                 using var conn = await OpenConnectionAsync();
                 await SetAuditContextAsync(conn);
@@ -2490,7 +2494,8 @@ namespace WorkNest.API.Controllers
         private IRecurringInvoicer RecurringInvoicerFor() =>
             HttpContext?.RequestServices.GetService<IRecurringInvoicer>()
             ?? new WorkNest.API.Services.RecurringInvoicer(_config, _clock, HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()
-                ?? (ILogger)Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ScheduleService);
+                ?? (ILogger)Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ScheduleService,
+                HttpContext?.RequestServices.GetService<WorkNest.API.Services.ICombinedInvoiceBuilder>());
 
         [HttpPost("api/booking/{bookingId:int}/generate-next-invoice")]
         [Authorize(Roles = StaffRoles)]
@@ -2608,6 +2613,8 @@ namespace WorkNest.API.Controllers
                 // Rent schedule (CQ_01): a booking with a table bills its next un-invoiced row.
                 if (!isMeetingRoom)
                 {
+                    var combinedAnswer = await TryGenerateNextCombinedAsync(bookingId);   // combined invoice (CMB 2.7): first
+                    if (combinedAnswer != null) return combinedAnswer;
                     var scheduled = await TryGenerateNextFromScheduleAsync(bookingId, userId, spaceName, secMonths);
                     if (scheduled != null) return scheduled;
                 }

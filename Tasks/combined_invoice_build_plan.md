@@ -415,7 +415,30 @@ These must call the builder first:
 - `InvoiceController.GenerateNextInvoiceCoreAsync` (behind `generate-next-invoice`).
 
 When the booking combines, the answer names the combined invoice. Today `generate-next-invoice` sends at once. For a combined invoice it puts the invoice in the approval queue, and the answer says so.
-- **Done when:** pressing either button for one booking of an eligible pair makes the combined invoice, and pressing it again says it already exists.
+- **Done when:** pressing either button for one booking of an eligible pair makes the combined invoice. Pressing it again bills the pair's **next** month as one combined invoice, exactly as a second press bills a single booking's next month today (owner's choice, 2026-12-15). The answer always names the combined invoice and its bookings.
+
+> **Status 2026-12-15: done on SAC400.**
+> - **`RecurringInvoicer.CreateAsync`** (behind `generate-recurring-invoice`) calls `ICombinedInvoiceBuilder.TryBillAsync(booking, today, NextMonth)` first, for a booking with a rent schedule:
+>   - **Billed:** the answer is Created, with the combined invoice's number, total and month. The new `RecurringInvoiceResult.CombinedBookingIds` lists its bookings. The message reads "Combined invoice INV-REC-C592-20270401 for bookings #592 and #598 (1 Apr 2027 - 30 Apr 2027) was created and placed in the PendingApproval queue. It is sent once it is approved." Dates are culture-invariant;
+>   - **Skipped** (a lock is held): Busy, which the button answers with 409;
+>   - **Failed:** logged, then the booking is billed on its own as before;
+>   - **NotCombined:** as before.
+> - **End booking is not combined.** It calls `CreateAsync` with `ExactPeriod` (its re-bill of an exact period), and the builder is skipped for ExactPeriod, so a booking's last invoice stays its own. The same holds for `BookingRoomEndService`.
+> - **`generate-next-invoice`** calls the builder first, inside its per-booking lock and before the rent-schedule path. It skips meeting rooms, as that path does: Billed gives 200, Skipped gives 409, and Failed or NotCombined continue as before.
+> - **A combined invoice is never approved or e-mailed by either button**, even with `AutoApproveAndSend`. Its PDF and e-mail per booking come in phase 3. Both buttons give the same answer: the usual fields (`invoiceId`, `invoiceNumber`, `grandTotal`/`totalAmount`, `billingPeriodStart`/`End`, `approvalStatus` = PendingApproval, `emailSent` = false) plus `isCombined` = true, `combinedBookingIds` and the message.
+> - The controller's own invoicer, used when `IRecurringInvoicer` is not registered, also gets the builder. With no builder registered, both buttons behave as before 2.7.
+> - **Unit tests:** 5 new (`BookingList`, `CreatedMessage`, including under the fr-FR culture). The suite gives 142 passed; the 6 that fail are the known stale `TransferSettlementCalculatorTests`.
+> - **`CMB_49_manual_buttons_check` on SAC400: ALL PASS 49/49.**
+>   - switch off: 592 alone;
+>   - the invoicer for 592, then 598: April combined, then **May combined** (INV-REC-C592-20270501, rows 592:4 and 598:6);
+>   - `generate-next-invoice` for 598, then 592: the same through the controller, PendingApproval, not e-mailed;
+>   - `generate-recurring-invoice` with AutoApproveAndSend through the fallback invoicer: combined, still PendingApproval;
+>   - ExactPeriod: 592 alone;
+>   - 598's rent-schedule lock held: Busy / 409, nothing made;
+>   - no builder: 592 alone.
+>
+>   Every invoice is removed after its scenario, and everything matches its checksum from before. Afterwards CMB_47 (53/53) and CMB_48 (35/35) still pass, and the 1.5 integrity checks are identical to the baseline.
+> - **Not tested here:** the non-combined `generate-next-invoice` path. It is unchanged code, and it needs the e-mail and OneBill services, which the harness does not build. Scenario A covers the same rent-schedule billing through the invoicer.
 
 ### 2.8 Switch and customer option
 - `CombineInvoices` is read through the existing billing settings.
