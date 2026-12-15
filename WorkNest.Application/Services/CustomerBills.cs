@@ -123,14 +123,20 @@ namespace WorkNest.Application.Services
         private static string Key(string? value) =>
             new string((value ?? string.Empty).ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
 
+        /// <summary>The spaces of a combined invoice with their booking numbers: "Office 345 (#592), Office 343 (#598)" (step 3.6).</summary>
+        public static string CombinedSpacesLabel(IEnumerable<CombinedInvoiceBooking> bookings) =>
+            string.Join(", ", bookings.Select(b => $"{(string.IsNullOrWhiteSpace(b.SpaceName) ? "Space" : b.SpaceName.Trim())} (#{b.BookingId})"));
+
         /// <summary>What the customer is told on the booking when its door access is suspended.</summary>
-        public static string SuspensionMessage(string? invoiceNumber, DateTime? invoiceDueOn, string? challanNumber)
+        public static string SuspensionMessage(string? invoiceNumber, DateTime? invoiceDueOn, string? challanNumber, string? combinedSpaces = null)
         {
             var en = CultureInfo.GetCultureInfo("en-GB");
             if (!string.IsNullOrWhiteSpace(invoiceNumber))
             {
                 var due = invoiceDueOn.HasValue ? $" (it was due on {invoiceDueOn.Value.ToString("d MMM yyyy", en)})" : string.Empty;
-                return $"Door access to this space is suspended because invoice {invoiceNumber.Trim()} is unpaid{due}. " +
+                // A combined invoice (step 3.6) names every booking on it: paying it restores all of them.
+                var covers = string.IsNullOrWhiteSpace(combinedSpaces) ? string.Empty : $", which covers {combinedSpaces.Trim()},";
+                return $"Door access to this space is suspended because invoice {invoiceNumber.Trim()}{covers} is unpaid{due}. " +
                        "Access comes back once the payment is recorded. Contact WorkNest if you have already paid.";
             }
             var challan = string.IsNullOrWhiteSpace(challanNumber) ? "the booking challan" : $"booking challan {challanNumber.Trim()}";

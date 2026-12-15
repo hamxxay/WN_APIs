@@ -617,6 +617,23 @@ When the booking combines, the answer names the combined invoice. Today `generat
 - The door-suspension notice names every booking on it.
 - **Done when:** a test customer sees one bill with both spaces and the right balance.
 
+> **Status 2026-12-15: done on SAC400 (C# only, no script).**
+> - **One bill:** a combined invoice was already one row in `api/invoice/my`, but it named only the header booking's space.
+>   - Now it carries `IsCombined`, `BookingIds` (592, 598) and `SpaceName` "Office 345 (#592), Office 343 (#598)".
+>   - Total, paid and balance are the whole invoice's: the customer pays it once.
+>   - Its bookings never get a separate challan bill.
+>   - The bookings are read by `DbRepository.GetCombinedInvoiceBookingsDbAsync`, through the same reader as the PDF.
+> - **Door notice:**
+>   - The bill shows `AccessSuspended` when any booking on it is suspended for it, not only the header booking.
+>   - In `booking/my`, a booking suspended for a combined invoice is told "invoice … , which covers Office 345 (#592), Office 343 (#598), is unpaid".
+>   - The suspension itself was already per booking (CMB_19).
+> - **Unit tests:** 2 new (`CombinedInvoiceBillsTests`); 215 pass, and the 6 that fail are the known stale ones.
+> - **`CMB_59_bills_check` on SAC400: ALL PASS 33/33.**
+>   - **Done when:** the test customer sees one bill with both spaces and the right balance (1,190,000, then 595,000 when half paid). The due total grows by it once, and every other bill is unchanged.
+>   - The door notice was tested with a faked suspension, so nothing was written that a suspension job could act on.
+>   - After the clean-up, the bills and bookings are exactly as before. Integrity is identical to the baseline.
+
+
 ### 3.7 Hand-over note for the front ends
 Write `Tasks/combined_invoice_frontend_changes.md`, listing every new or changed API field from this phase. The staff site and the customer app are separate projects and were not reviewed for this plan.
 - **Done when:** the note is complete and the owner has passed it on.

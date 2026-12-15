@@ -22,7 +22,11 @@ namespace WorkNest.Application.DTOs.Payment
         public string? BookingStatus { get; set; }
         /// <summary>The booking will not go ahead (rejected, cancelled or no show).</summary>
         public bool BookingClosed { get; set; }
+        /// <summary>A combined invoice (step 3.6): every space with its booking number, "Office 345 (#592), Office 343 (#598)".</summary>
         public string? SpaceName { get; set; }
+        /// <summary>True for one invoice that bills several bookings; BookingIds then lists them all (BookingId is the first).</summary>
+        public bool IsCombined { get; set; }
+        public List<int>? BookingIds { get; set; }
         public string? SpaceCode { get; set; }
         public string? LocationName { get; set; }
         /// <summary>Pakistan date the bill was issued.</summary>
@@ -85,6 +89,9 @@ namespace WorkNest.Application.DTOs.Payment
         public List<MyBillDto> Items { get; set; } = new();
         public MyBillsSummaryDto Summary { get; set; } = new();
     }
+
+    /// <summary>One booking on a combined invoice, in the invoice's order (step 3.6).</summary>
+    public sealed record CombinedInvoiceBooking(int BookingId, string SpaceName);
 
     /// <summary>An open door-access suspension of a booking (WN_HIK_BookingAccessSuspensions), in force today.</summary>
     public class BookingAccessSuspensionInfo

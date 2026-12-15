@@ -88,6 +88,8 @@ namespace WorkNest.Application.Interfaces
         /// resolved, no temporary access running) for these bookings. Empty when the table is not installed.
         /// </summary>
         Task<IDictionary<int, BookingAccessSuspensionInfo>> GetOpenAccessSuspensionsDbAsync(IEnumerable<int> bookingIds, DateTime today);
+        /// <summary>Of these invoices, the combined ones and their bookings in order (step 3.6); empty before CMB_01 / CMB_45.</summary>
+        Task<IDictionary<int, IReadOnlyList<CombinedInvoiceBooking>>> GetCombinedInvoiceBookingsDbAsync(IEnumerable<int> invoiceIds);
         /// <summary>For a customer's own cancel: the booking's status id and whether any payment is recorded on it. Null when it is not this user's booking.</summary>
         Task<(int StatusId, bool HasPayment)?> GetBookingCancelCheckDbAsync(int bookingId, string email);
         /// <summary>Amount recorded as paid per booking (same rule as the cancel check). Key = booking id.</summary>

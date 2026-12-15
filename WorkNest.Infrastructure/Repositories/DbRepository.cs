@@ -2097,6 +2097,28 @@ WHERE q.Id = @Id";
             return await ReadAll(r);
         }
 
+        public async Task<IDictionary<int, IReadOnlyList<CombinedInvoiceBooking>>> GetCombinedInvoiceBookingsDbAsync(IEnumerable<int> invoiceIds)
+        {
+            var result = new Dictionary<int, IReadOnlyList<CombinedInvoiceBooking>>();
+            var ids = invoiceIds.Where(id => id > 0).Distinct().ToList();
+            if (ids.Count == 0) return result;
+            await using var c = await Open();
+            // Invoice ids are ints, never user text. Nothing to read before CMB_01 (no share table).
+            var combined = new List<int>();
+            await using (var cmd = new SqlCommand($@"IF OBJECT_ID(N'dbo.WN_InvoiceBookings', N'U') IS NOT NULL
+                EXEC (N'SELECT InvoiceId FROM dbo.WN_InvoiceBookings WITH (NOLOCK) WHERE InvoiceId IN ({string.Join(",", ids)}) GROUP BY InvoiceId HAVING COUNT(*) >= 2');", c))
+            await using (var r = await cmd.ExecuteReaderAsync())
+                while (await r.ReadAsync()) combined.Add(r.GetInt32(0));
+            foreach (var id in combined)
+            {
+                // The same reader as the PDF and e-mail (CMB_45): spaces as printed, several-room bookings with their rooms.
+                var read = await InvoiceBookingsReader.ReadAsync(c, id);
+                if (read.IsCombined)
+                    result[id] = read.Bookings.Select(b => new CombinedInvoiceBooking(b.BookingId, string.IsNullOrWhiteSpace(b.SpaceName) ? "Space" : b.SpaceName.Trim())).ToList();
+            }
+            return result;
+        }
+
         public async Task<IDictionary<int, BookingAccessSuspensionInfo>> GetOpenAccessSuspensionsDbAsync(IEnumerable<int> bookingIds, DateTime today)
         {
             var result = new Dictionary<int, BookingAccessSuspensionInfo>();
