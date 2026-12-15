@@ -139,6 +139,28 @@ Expected list (complete it from 0.3):
 
 **Done when:** the integrity output matches the one from before phase 1, the job makes the same invoices it would have made before, and the owner has seen the result.
 
+> **Status 2026-12-15: started.**
+> - **The integrity script does not run on SAC400 as stored.** It reads `b.WHTRate`, but WN_Bookings has `WHTaxId`. The run used a copy where each such test reads "booking has a WHT tax id".
+>   - Fixing the script is outside this branch.
+> - **Baseline (SAC400, 2026-12-15).** Phase 1 changed no invoice data: every test rolled back, and no invoice has been made since 2026-12-14 16:42. These counts therefore come from before phase 1.
+>
+>   | Check | Count | Check | Count |
+>   |---|---|---|---|
+>   | 1 voucher unbalanced | 0 | 9 booking billed twice for a period | 6 |
+>   | 2 no voucher | 287 | 10 WHT amounts | 1 |
+>   | 3 two or more vouchers | 9 | 11 WHT booking, non-WHT invoice | 2 |
+>   | 4 parts ≠ total | 0 | 12 paid > total | 0 |
+>   | 5 PST ≠ 16% | 40 | 13 due before issue | 2 |
+>   | 6 invoice ≠ voucher | 1 (INV-2026-00348) | 14 sales tax invoice ≠ PST | 4 |
+>   | 7 deposit on 2+ invoices | 3 | 15 lines ≠ invoice | 160 |
+>   | 8 duplicate number | 0 | | |
+>
+>   The six check-9 pairs (bookings 365, 568 ×2, 548, 588, 589) were all made between September and 6 December.
+> - **Billing job.** `WN_Billing_GetDueBookings` (switched to the view) returns the same 11 candidates.
+>   - Bookings 546–558 have their next period from 1 January. 570 and 587 are day passes, which are never billed again.
+>   - The real check is the January run, about 5 days before the cycle ends.
+>   - Run the integrity script again after it. Check 9 must still be 6, and each booking must get exactly one January invoice.
+
 ---
 
 ## Phase 2: Rules, builder and ledger posting
