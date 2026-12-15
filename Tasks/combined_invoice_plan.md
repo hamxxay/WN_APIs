@@ -10,7 +10,7 @@ When a customer with a running booking books another space, the second booking s
 
 ### How it works
 
-- The customer sees one combined invoice: one number, one PDF, one email, one 1Bill number and one receipt, with a section for each space.
+- The customer sees one combined invoice: one number, one PDF, one email and one receipt, with a section for each space. It also has one 1Bill number if its location has 1Bill switched on.
 - Behind it, each booking keeps its own invoice, called a **part**. Parts are never sent on their own.
 - Monthly billing, door access, deposits and ledger posting already work per booking, so they keep using the parts.
 
@@ -31,6 +31,7 @@ This replaces the rule "One invoice per booking, always" in `recurring_invoice_g
 | Same withholding tax setting | A booking with withholding tax is not combined with one without it, because withholding tax invoices can only be paid in full. |
 | First invoice is separate | It carries the deposit, any part month and any advance rent. Combining starts with the first month after it. |
 | Only one part this month | The customer gets an ordinary invoice, exactly as today. |
+| 1Bill only where it is switched on | A combined invoice gets a 1Bill number only if its location has 1Bill on. At other locations invoices are still combined, but carry no 1Bill number or 1Bill line, and are paid by that location's other payment methods. |
 
 Two controls: a system-wide on/off switch, and a "keep invoices separate" option per customer.
 
@@ -153,8 +154,11 @@ A unique index on `InvoiceId` where `RemovedOn` is null keeps a part in one live
 - The multi-room invoice, which already lists several rooms, is the closest existing layout.
 
 ### 1Bill
+- 1Bill applies per location, using the existing switch `WN_Locations.OneBillEnabled`. A group gets a number only when the switch is on and the location's `OneBillBillerCode` and `OneBillPrefix` are filled. No new setting is needed.
+- When the switch is off, the group is never claimed or sent to EzPay, and its PDF and email have no 1Bill line.
+- If the switch is turned off later, a group that already has a number keeps it and can still be paid with it, as single invoices do today. `WN_OneBill_RecordPayment` must therefore not check the switch.
 - Bill numbers contain the invoice Id in 8 digits. Groups use `90,000,000 + group Id`, which keeps the length and cannot clash while invoice Ids stay below 90 million. Confirm this on live.
-- `WN_OneBill_ClaimInvoice` and `WN_OneBill_GetPending` skip grouped parts. Equivalent procedures handle groups.
+- `WN_OneBill_ClaimInvoice` and `WN_OneBill_GetPending` skip grouped parts. Equivalent procedures handle groups, with the same location check.
 - `WN_OneBill_RecordPayment` also looks for the number among groups, then splits the payment. One notification is recorded fully or not at all.
 - The existing answer codes stay the same, so EzPay sees no change.
 
@@ -192,7 +196,7 @@ Each stage can be deployed on its own with the switch off.
 | 1 | Tables, switch, customer option, grouping rules | Medium | Groups are made correctly on test, and nothing is sent |
 | 2 | Approval, PDF, email, invoice lists, customer bills | Large | One approval sends one email with one PDF |
 | 3 | Payment split, fee receipts, voids | Large | Parts, receipts and ledger agree to the paisa |
-| 4 | 1Bill | Medium | Test payments in full, in part, repeated and late are all handled |
+| 4 | 1Bill | Medium | Test payments in full, in part, repeated and late are all handled, and a location with 1Bill off gets no number |
 | 5 | Ending a booking and the other features in section 6 | Medium | Every row of the "one booking ends" table passes |
 | 6 | Pilot, then all customers | Small | One full billing month with no corrections |
 
@@ -216,6 +220,8 @@ Automated tests for the pure rules (grouping, payment split, end-of-booking outc
 10. Unpaid past the grace period blocks both spaces. A payment unblocks both.
 11. Dashboard and CEO report totals are the same with the switch on and off.
 12. A customer with one booking sees no difference at all.
+13. At a location with 1Bill on, the group gets one 1Bill number. At a location with it off, the group is still made and sent, with no number and no 1Bill line.
+14. Turning 1Bill off after a group has its number leaves that number payable.
 
 ## 9. Rollout and undo
 
