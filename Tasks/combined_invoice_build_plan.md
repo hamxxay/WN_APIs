@@ -1,0 +1,500 @@
+# Combined invoice: build plan
+
+**Branch:** `feature/combined-invoice`, made from `main` on 15 December 2026.
+**Design:** `Tasks/combined_invoice_plan.md`. Read it first; this file says how to build it, step by step.
+**Status:** not started. Nothing has been built.
+
+## Rules for the whole build
+
+1. **All work happens on `feature/combined-invoice`.** It is merged into `main` only when the owner says so, and only after the extensive test on SAC400 (phase 5) has passed. No feature commit goes to `main` directly.
+2. Merge `main` into the branch regularly (at least at the start of each phase), so the branch never falls far behind.
+3. Database scripts are run on **SAC400 (test) only** until the owner approves the merge. Live gets them in the order of step 6.2.
+4. Every script follows the repository's pattern:
+   - it lives in `Database/CombinedInvoice/` as a `.txt` file named `CMB_nn_description.txt`;
+   - it runs as one batch and is safe to run again;
+   - it shows a "before" grid and an "after" grid, and has an undo note at the top.
+5. **Before changing any existing procedure:**
+   - save its current text from SAC400 (`OBJECT_DEFINITION`) into `Database/CombinedInvoice/_undo_<date>/`;
+   - write the change from that text, not from `Sp.sql`, because SAC400 is newer than the repository.
+6. The API must keep working when a script has not been run yet. New code checks the database catalog first (as `MultiRoomInvoiceRepository.IsSetUpAsync` does) and falls back to today's behaviour.
+7. The feature switch `CombineInvoices` stays **off** until phase 6.
+8. Each step ends with its **Done when** check. Do not start the next step until it passes.
+
+---
+
+## Phase 0: Preparation
+
+### 0.1 Ledger reversal question
+The open question in the design plan (section 4, question 1): who reverses the ledger entry of a deleted or cancelled invoice?
+- **Done when:** the accountant's answer is written into the design plan. If the answer is "the system should", add a step to phase 4 before building it.
+
+### 0.2 Live data check
+Write `CMB_00_check.txt`. It is **read-only**: SELECTs only, no changes. It answers:
+- customers with two or more running bookings (status 1, 2, 5, 33, not a day pass) at the same location;
+- of those, how many bookings have no rent schedule, a different billing cycle or a different withholding tax setting;
+- whether any two such bookings resolve to different receivable accounts.
+
+Run it on SAC400 and, with the owner's permission, on live.
+- **Done when:** the counts are written into the design plan, section 4.
+- **Status:** written and run on SAC400 on 15 December 2026; results are in the design plan, section 4. Live is still to run.
+
+### 0.3 Inventory of everything that reads an invoice's booking
+Search both the repository (`Sp.sql`, `Database/**`, every `.cs` file) and SAC400:
+
+```sql
+SELECT OBJECT_NAME(object_id) FROM sys.sql_modules
+WHERE definition LIKE '%WN_Invoices%' AND definition LIKE '%BookingId%'
+```
+
+Write the result to `Database/CombinedInvoice/CMB_INVENTORY.txt`, with every hit put in one of four groups:
+
+| Group | Meaning | Action |
+|---|---|---|
+| A. Coverage | "Which invoices cover this booking or month" | Moves to the view (phase 1) |
+| B. Per-booking amount | Shows an amount for one booking | Uses the booking's share (phase 3) |
+| C. Location or customer total | Adds up invoices by location, customer or date | No change |
+| D. Single invoice | Reads the booking of one invoice (PDF, email, account lookup) | Reviewed one by one in phases 2 to 4 |
+
+Section 6 of the design plan lists the hits already found. The inventory must contain at least those.
+- **Done when:** every hit has a group and a reason, and a second person has read the list.
+- **Status:** written on 15 December 2026 from SAC400 (84 objects: A 21, B 7, C 17, D 29, not about coverage 10) and the C# code. Waiting for a second reader. Live is still to compare.
+- Found while sorting:
+  - `WN_OneTimeDiscounts_Create` and `_Preview` number a booking's invoices (target invoice #N) by counting them, so they move to the view too.
+  - Per-booking "paid" figures (`WN_vw_BookingSummary`, the customer cancel check, `booking/my`) need a rule for one booking's part of a combined invoice's payment: an owner decision (design plan section 4).
+  - `WN_FeeReceipts_PostVoucher` credits the receivable of the header booking. It stays right only because bookings on one invoice must share one receivable account.
+
+---
+
+## Phase 1: Foundation, with no change in behaviour
+
+This phase can be built and tested on its own. With no combined invoices in the database, every result must stay exactly as it is today.
+
+### 1.1 `CMB_01_tables.txt`
+
+| Change | Detail |
+|---|---|
+| New table `dbo.WN_InvoiceBookings` | Columns as in design plan section 5. `Id` identity primary key. Unique index on (`InvoiceId`, `BookingId`). Index on `BookingId` including `InvoiceId`, `PeriodStart`, `PeriodEnd`. |
+| `dbo.WN_InvoiceLines` | Add `BookingId INT NULL`. |
+| `dbo.WN_Customers` | Add `KeepInvoicesSeparate BIT NOT NULL DEFAULT 0`. |
+| `dbo.WN_BillingSettings` | Add the row `CombineInvoices` = `0`, only if it is missing. |
+
+- **Done when:** the after grid shows every item present, and running the script again changes nothing.
+
+### 1.2 `CMB_02_view.txt`: `dbo.WN_vw_InvoiceBookings`
+The view is two parts joined with `UNION ALL`:
+- **Share rows:** `WN_InvoiceBookings` joined to `WN_Invoices`. One row per booking on a combined invoice, with the share's period and total.
+- **Ordinary invoices:** `WN_Invoices` rows with a `BookingId` and no share rows, with the invoice's own billing period and `GrandTotal`.
+
+Columns:
+- `InvoiceId`, `BookingId`, `PeriodStart`, `PeriodEnd`, `ShareTotal`, `IsCombined`;
+- the invoice columns the coverage queries filter on: `StatusId`, `ApprovalStatus`, `ApprovedAt`, `InvoiceTypeId`, `IsCustom`, `GrandTotal`, `PaidTotal`, `WHTAmount`, `DueOn`, `InvoiceNumber`, `PublicId`.
+
+No `SELECT *`. SAC400 already has `IX_WN_Invoices_BookingId`; check that live has it too (`sys.indexes`).
+
+Note: `UQ_WN_Invoice_Booking_BillingPeriod` (unique on booking and billing period, skipping deleted and cancelled invoices) only sees the header booking. It cannot stop the second booking's month from being on two live invoices. The builder's checks under lock (2.5) and the integrity check (4.7) cover that.
+- **Done when:** on SAC400, `SELECT COUNT(*)` from the view equals the count of invoices with a `BookingId`, and a row-by-row `EXCEPT` comparison in both directions returns nothing.
+
+### 1.3 Move the database coverage queries (group A) to the view
+- Write one script per procedure, `CMB_10_<name>.txt`, `CMB_11_<name>.txt` and so on, each based on the SAC400 text saved under rule 5.
+- The only change in each is reading `WN_vw_InvoiceBookings` where the procedure asks which invoices cover a booking.
+- Door-access procedures must update the access cards of **every booking on the invoice**, not only the header booking.
+
+Expected list (complete it from 0.3):
+- `WN_Billing_GetDueBookings`, `WN_GetBookingLastInvoicePeriodEnd`, `WN_Invoice_CheckExistingBillingPeriod`, `WN_Invoices_FindExistingPeriodInvoice`
+- `WN_HIK_AccessSuspension_Run`, `WN_ReRestrictLapsedPartialPayments`
+- the access card updates in `WN_RecordInvoicePayment`, `WN_FeeReceipts_Insert`, `WN_FeeReceipts_Void` and `WN_OneBill_RecordPayment`
+- `WN_Booking_TransferPreview`, `WN_Booking_TransferSpace`, `WN_Booking_RoomTransfer` (MRQ_73), `WN_BookingCustomerChange_Run` (MRQ_14)
+- `WN_CustomInvoice_GetReplaceable`
+
+**Done when:** each changed procedure, run on SAC400 for at least 20 real bookings (single-room, multi-room, ended, transferred), gives the same result before and after. Save the comparison script as `CMB_19_compare.txt`.
+
+### 1.4 Move the API coverage queries (group A) to the view
+- Add `WorkNest.Infrastructure/Repositories/InvoiceCoverageSql.cs`. It answers whether the view exists, checking the catalog once a minute as `MultiRoomInvoiceRepository` does, and gives the source to read: the view if it exists, otherwise `dbo.WN_Invoices` as today.
+- Change these to use it:
+  - `BookingEndRepository.GetInvoicesAsync`
+  - `BookingRoomEndRepository` (the invoice read)
+  - `RentScheduleBookingRepository`, both period lookups
+  - `RentScheduleJobInvoicer.FindInvoiceForPeriodAsync` in `RentScheduleInvoicing.cs`
+  - `DbRepository`: the booking filter in the customer invoice list, and the per-booking reads of `b.Id`
+  - `OneTimeDiscountRepository` (existing invoice count and latest period)
+
+**Done when:** `dotnet build` and `dotnet test` pass, and with the view present or absent the API answers the same on SAC400 for the bookings used in 1.3.
+
+### 1.5 Phase review
+- Run `Database/Diagnostics_Invoice_Integrity.txt` on SAC400 and keep the output.
+- Leave the billing job running on SAC400 for at least one day.
+
+**Done when:** the integrity output matches the one from before phase 1, the job makes the same invoices it would have made before, and the owner has seen the result.
+
+---
+
+## Phase 2: Rules, builder and ledger posting
+
+### 2.1 The combining rules
+**New:** `WorkNest.Application/Services/CombinedInvoices/CombinedInvoiceRules.cs`, pure and static, with no database access.
+
+**Input:** a list of `CombineCandidate` records, one per running booking of the customer. Each has:
+- booking, customer code, location, status and kind (day pass or not);
+- whether it has a rent schedule, and whether its first invoice has been made;
+- its next unbilled period (start and end), its billing cycle in months;
+- its withholding tax flag and rate, and its receivable account (resolved as in 2.3; bookings with different accounts never combine);
+- the customer's "keep separate" flag and the system switch.
+
+**Output:**
+- the bookings to put on one invoice and the period month; or
+- for each booking left out, the **reason**, written so it can be shown to staff, for example "Booking #412 has no rent schedule".
+
+All rules from design plan section 2 are implemented here and nowhere else.
+
+**Tests:** `WorkNest.Tests/CombinedInvoiceRulesTests.cs`, one test per rule and per reason, plus:
+- three bookings;
+- one booking only;
+- a booking whose first invoice covers advance months;
+- the switch off;
+- "keep separate" on.
+
+**Done when:** the tests pass and cover every row of the rules table.
+
+### 2.2 Repository
+**New:** `ICombinedInvoiceRepository` in `WorkNest.Application/Interfaces/`, and `CombinedInvoiceRepository` in `WorkNest.Infrastructure/Repositories/`.
+
+| Method | Purpose |
+|---|---|
+| `IsSetUpAsync` | Whether the 1.1 and 1.2 scripts have run, checked from the catalog |
+| `IsSwitchOnAsync` | The `CombineInvoices` setting |
+| `GetCandidatesAsync(customerCode, locationId)` | The 2.1 inputs, read in one query |
+| `GetSharesAsync(invoiceId)` | For the PDF and booking pages |
+| `IsCombinedAsync(invoiceId)` | Whether the invoice has share rows |
+
+Register it in `Program.cs`.
+- **Done when:** a SAC400 test reads the candidates of a real customer correctly.
+
+### 2.3 `CMB_20_resolve_accounts.txt`: one function for a booking's ledger heads
+- Write `dbo.WN_Invoice_ResolveAccounts(@BookingId INT, @OnDate DATE)`. It returns the receivable, rent, services income, sales tax and security received accounts.
+- Copy the rules exactly from the SAC400 text of `WN_Invoices_Insert` (its step h), in the same order:
+  1. the space type's;
+  2. the space's;
+  3. the account the caller passes (the rent-schedule path passes the booking's own);
+  4. the location's charge type mapping, effective on the invoice date;
+  5. for withholding tax, the rate's account, then the mapping, as that procedure does.
+- The builder also uses this function for the "same receivable account" rule (2.1).
+- `WN_Invoices_Insert` itself is **not** changed.
+- Write `CMB_21_check_resolver.txt`. For every invoice of the last 12 months, it compares the function's answer for the invoice's booking with the accounts stored on the invoice.
+
+**Done when:** the check returns no differences, or every difference is explained and the owner accepts it. Expected on SAC400: location 1 invoices made before mid-October 2026 stored receivable 2860, while the space types now say 2958. That is an account change, not a fault in the function.
+
+### 2.4 `CMB_22_post_combined_voucher.txt`: `dbo.WN_Invoice_PostCombinedVoucher`
+**Input:** `@InvoiceId` and `@CreatedById`. It runs inside the caller's transaction.
+
+It posts exactly like step D of `WN_Invoices_Insert`, using the same `Vouchers_Insert`, `Ledgers_Insert` and `CustomerLedger_Insert` calls, the same voucher type rule and the same description formats:
+- **Debit:**
+  - the receivable (the header booking's), once, for the invoice total;
+  - for a withholding tax invoice, the total less the withholding tax, plus the withholding tax debit line, as today.
+- **Credit:** for each share, its rent excluding service charge to its rent head, its service charge to its services income head, and its tax to its sales tax head. The heads were stored on the share row by the builder. Amounts for the same account are added into one line.
+- **Customer ledger:** one debit for the invoice total.
+- **Checks:**
+  - debits must equal credits, or it raises an error and the whole invoice rolls back;
+  - a combined invoice never carries a deposit, so a deposit raises an error.
+
+It writes `VoucherId` on the invoice.
+
+**Done when:** on SAC400, a hand-made combined invoice gets a voucher that matches the example in design plan section 3, and the integrity checks pass on it.
+
+### 2.5 The builder
+**New:** `WorkNest.API/Services/CombinedInvoicing.cs`, next to `RentScheduleInvoicing.cs`, with `CombinedInvoiceBuilder.TryBillAsync(bookingId, today, mode)`. Mode is either "next month" or "exact period" (for ending a booking, phase 4).
+
+Steps, in this order:
+1. Return "not combined" at once if the switch is off or the scripts have not run.
+2. Read the candidates (2.2) and apply the rules (2.1). If fewer than two bookings combine, return "not combined"; the caller then bills as today.
+3. Take the locks:
+   - an application lock on `wn-combined-<customerCode>-<locationId>`;
+   - each booking's existing `RentScheduleLock`, **in booking-number order**, so two runs cannot deadlock.
+   If any lock is not granted, return "skipped" and try next run.
+4. Read each booking's `GetNextInvoiceSourceAsync` again under the locks, and apply the rules again. Stop if anything changed.
+5. In one transaction:
+   1. `WN_Invoices_Insert`:
+      - `@BookingId` = the booking that started first, `@PostToLedger = 0`;
+      - header figures = the sums of the shares;
+      - number `INV-REC-C<first booking Id>-<yyyyMMdd>`, with the existing `-R<n>` rule if it is taken.
+   2. Set `ApprovalStatus = 'PendingApproval'`, as the single-booking path does.
+   3. For each booking, take its transfer credit, as the single-booking path does.
+   4. For each booking, insert its lines with `RentScheduleInvoiceShape.JobLines`, setting the new `WN_InvoiceLines.BookingId`. This needs the line insert to accept `@BookingId`: an optional parameter added in a `CMB_23_insert_invoice_line.txt` script, with the same pattern MRQ_42 used for `@BookingDetailId`.
+   5. Insert the share rows, with each booking's heads from `WN_Invoice_ResolveAccounts`.
+   6. `WN_UpdateInvoiceBreakdown` with the sums, and `WN_EnsureCustomerSTInvoice` with the sums.
+   7. Follow the single-booking schedule path's withholding tax steps exactly. Check what that path does before building this part.
+   8. Mark each booking's schedule rows (and room rows for a multi-room booking) with the invoice. If any row was already taken, roll everything back.
+   9. `WN_Invoice_PostCombinedVoucher`.
+6. Log one line naming the invoice, every booking and the total.
+7. Return the invoice and **the list of bookings billed**.
+
+**Offers:** `OfferSnapshotStore` writes one offer record per invoice. Store each booking's offer discount on its share row. Before building, list what reads the invoice offer record (the CEO discount reports) and add those to the 0.3 inventory, group B.
+
+**Done when:** on SAC400 with the switch on for one test customer:
+- two bookings produce one invoice with correct shares, lines, schedule marks and voucher;
+- running the builder again makes nothing.
+
+### 2.6 Hook into the billing job
+In `BillingAutomationService.ProcessRecurringBillingAsync`:
+- **Before** `RentScheduleJobInvoicer.TryBillNextRowAsync`, call `CombinedInvoiceBuilder.TryBillAsync`.
+- Keep a list of bookings already billed in this run, and skip any due booking found in it.
+
+The list is required. The due-bookings list is read once at the start of the run. Without it, a booking billed on a combined invoice would be billed again later in the same run, and its schedule would then bill the **next** month early.
+
+**Done when:** a test run on SAC400 with two eligible bookings and one ordinary booking makes exactly two invoices.
+
+### 2.7 Hook into the manual paths
+These must call the builder first:
+- `RecurringInvoicer.CreateAsync` (behind `generate-recurring-invoice`, also used by End booking);
+- `InvoiceController.GenerateNextInvoiceCoreAsync` (behind `generate-next-invoice`).
+
+When the booking combines, the answer names the combined invoice. Today `generate-next-invoice` sends at once. For a combined invoice it puts the invoice in the approval queue, and the answer says so.
+- **Done when:** pressing either button for one booking of an eligible pair makes the combined invoice, and pressing it again says it already exists.
+
+### 2.8 Switch and customer option
+- `CombineInvoices` is read through the existing billing settings.
+- `KeepInvoicesSeparate` is added to the customer read and update DTOs and to the customer update procedure, with a `CMB_24_customer_option.txt` script for the procedure.
+- **Done when:** both can be read and changed through the API on SAC400, and the builder respects both.
+
+---
+
+## Phase 3: What staff and customers see
+
+### 3.1 The message when a booking is made
+- In `QuotationService.ConvertQuotationToBookingAsync`, used by both the quotation screen and the agreement signing path, run the rules (2.1) for the new booking after a successful conversion.
+- Add the answer to the result: either `combinedWith` (booking numbers) and `combinedFrom` (month), or `notCombinedReason`.
+- A failure here is logged and never fails the booking.
+- The booking details endpoint returns the same fields, worked out when read, so the booking page always shows the current answer.
+
+**Done when:** converting a second quotation for a test customer returns "will be combined with #… from …", or the right reason.
+
+### 3.2 PDF
+- **New:** `dbo.WN_InvoiceBookings_GetByInvoice` (`CMB_25`). It returns the shares with booking number, space name, period and amounts.
+- **Both** PDF builders must read it:
+  - `InvoiceController.BuildStatementInvoicePdfDtoAsync`
+  - `InvoiceDeliveryRetryService.BuildPdfDtoAsync`
+
+  They build the same data today; keep them the same.
+- `StatementInvoicePdfDto` gets a `Sections` list, and `StatementInvoicePdfGenerator` prints a section per booking and one total. Use the multi-room room lines as the layout model.
+- An invoice without shares prints exactly as today.
+- The 1Bill line follows the location's switch through the existing `InvoiceContentResolver` (OB_08), as for any invoice. Check it on a combined invoice at a location with 1Bill on and one with it off.
+
+**Done when:** the PDF of a combined invoice shows both bookings and the right total, and an ordinary invoice's PDF is unchanged byte-for-byte in layout (compare one by eye).
+
+### 3.3 Email
+- In `SendInvoiceEmailCoreAsync` and in `InvoiceDeliveryRetryService`, the space name becomes the list of spaces with booking numbers, for example "Space A (#412), Space B (#430)".
+- Use one helper for both, in the same place as `MultiRoomInvoiceRepository.RoomsLabelForInvoiceAsync`.
+- **Done when:** the approval email of a combined invoice names both spaces.
+
+### 3.4 Invoice lists and approval queue
+- Add a `BookingNumbers` column (for example "412, 430") to:
+  - `WN_Invoices_GetList`, `WN_GetInvoicesListFiltered`, `WN_GetInvoicesList`
+  - `WN_Invoices_GetApprovalQueue`, `WN_FeeReceipts_GetUnpaidInvoices`
+- Searching by booking number goes through the view.
+- **Done when:** both booking numbers find the invoice in each list.
+
+### 3.5 Booking pages and summaries (group B)
+- `WN_GetBookingBillingSummary`, `WN_Booking_GetBillingSummary`, `WN_Bookings_GetList`, `WN_Bookings_GetListFiltered`, `WN_Customers_GetOverview` and `WN_Ceo_Records_Bookings` show the booking's **share**, never the header total.
+- Add the offer readers found in 2.5.
+- **Done when:** booking #430's page shows 30,000 for April, not 80,000.
+
+### 3.6 Customer bills
+- `BookingService.GetMyBillsAsync` (`api/invoice/my`) returns a combined invoice once, with both spaces.
+- The door-suspension notice names every booking on it.
+- **Done when:** a test customer sees one bill with both spaces and the right balance.
+
+### 3.7 Hand-over note for the front ends
+Write `Tasks/combined_invoice_frontend_changes.md`, listing every new or changed API field from this phase. The staff site and the customer app are separate projects and were not reviewed for this plan.
+- **Done when:** the note is complete and the owner has passed it on.
+
+---
+
+## Phase 4: Ending a booking and other features
+
+### 4.1 End booking
+In `BookingEndService.EndAsync`, when the invoice removed by the end plan is combined (`IsCombinedAsync`):
+- **Do not** call `_invoicer.CreateAsync` for the ending booking alone.
+- Call `CombinedInvoiceBuilder.TryBillAsync` in "exact period" mode. It rebills the month for **every** booking that was on the removed invoice, with the ending booking's rows cut to its end date. The cut rows are already written by `ApplyStopAsync`.
+- The new invoice gets a new number and **a new due date**, and goes to approval.
+- If the rebuild fails, add the error to the end's result and log it. The month stays unbilled, so the next billing run bills it. A test must prove it is not lost.
+- **Cancelling the end:** the existing undo removes the rebilled invoice. The month is then billed again by the builder as one invoice.
+
+**Done when:** every row of the table "When one booking ends" in the design plan passes on SAC400.
+
+### 4.2 End one room of a multi-room booking
+Same change in `BookingRoomEndService` when the invoice it removes is combined.
+- **Done when:** ending one room of a multi-room booking that is on a combined invoice rebuilds the combined invoice correctly.
+
+### 4.3 Customer change and transfers
+- **Customer change** (`WN_BookingCustomerChange_Run`, MRQ_14 text): refused while the booking is on an unpaid combined invoice, with a message naming the invoice.
+- **Transfers:** their unpaid-invoice checks already read the view (1.3). Only the messages change, to name the invoice.
+- **Done when:** both refusals appear on SAC400 with clear messages.
+
+### 4.4 Custom invoice replacement
+`WN_CustomInvoice_GetReplaceable` leaves out combined invoices, and `WN_CustomInvoice_Insert` refuses one with a message.
+- **Done when:** a combined invoice cannot be chosen for replacement.
+
+### 4.5 Security deposit adjustment
+The deposit adjustment procedures (MRQ_53 to MRQ_56 text) cap a booking's deposit used on a combined invoice at that booking's share balance.
+- **Done when:** the cap applies on SAC400.
+
+### 4.6 One-time discount
+- Find how a one-time discount reaches an invoice in the billing job today.
+- Make it reduce only its own booking's share, and keep the voucher balanced.
+- **Done when:** a one-time discount on #430 changes only #430's share and credits.
+
+### 4.7 Integrity checks
+Add these to `Database/Diagnostics_Invoice_Integrity.txt`, read-only:
+- shares add up to the header;
+- voucher credits per head equal the shares;
+- no booking month is on two live invoices;
+- no combined invoice carries a deposit.
+
+**Done when:** all checks pass on SAC400.
+
+---
+
+## Phase 5: Extensive test on SAC400 (the test environment)
+
+SAC400 is the test environment. **Nothing reaches `main` until every test below has passed on SAC400 and the owner has reviewed the results.** Testing is not only at the end: every phase is tested on SAC400 before the next one starts (each "Done when"). This phase tests everything together.
+
+### 5.1 How tests are run and recorded
+- Test customers and bookings are made on SAC400 through the normal screens and API (quotation, agreement, conversion), not by inserting rows by hand, so the test follows the real path.
+- For every test, record in `Tasks/combined_invoice_test_results.md`:
+  - the test number, the bookings and invoices used;
+  - what was expected and what happened;
+  - pass, or the defect, its fix and the retest.
+- After every test that makes or changes an invoice, run `Database/Diagnostics_Invoice_Integrity.txt` (with the 4.7 checks). It must stay clean.
+- Each test checks all of these, not only the invoice:
+  1. the invoice header, lines and shares;
+  2. each booking's rent schedule marks;
+  3. the voucher and ledger lines (debits equal credits, right heads);
+  4. the customer ledger;
+  5. the PDF and the email;
+  6. the booking pages and the customer's bills;
+  7. door access;
+  8. the 1Bill number.
+- When a defect is fixed, the tests touching that area run again, not only the one that failed.
+
+### 5.2 Automated tests
+- `dotnet test`: every test passes, old and new.
+- Unit tests for the rules (2.1), the builder's figures and the end-of-booking plan (4.1), including rounding with odd amounts (for example 33,333.33 split over months).
+
+### 5.3 Combining
+
+| # | Test | Expected |
+|---|---|---|
+| 1 | Two bookings, same customer and location, same month | One invoice, one number, two shares, totals add up |
+| 2 | Three bookings | One invoice, three shares |
+| 3 | Second booking starts mid-month (part month) | Its first invoice stays separate; combined from the next full month |
+| 4 | Bookings at two locations | Two separate invoices |
+| 5 | One booking without a rent schedule | Separate, and the booking page says why |
+| 6 | Different withholding tax settings | Separate, with the reason |
+| 7 | Different billing cycles | Separate, with the reason |
+| 8 | Different receivable accounts (like WN00003 at location 2) | Separate, with the reason |
+| 9 | Customer marked "keep invoices separate" | Separate |
+| 10 | Switch off | Billing exactly as today, nothing combined |
+| 11 | Multi-room booking plus a single-room booking | One invoice; the multi-room share has its room lines |
+| 12 | Day pass plus a monthly booking | Day pass never combined |
+| 13 | Bookings with offers and a one-time discount | Each discount only on its own booking's share |
+| 14 | Booking with transfer credit | Credit taken only from its own share |
+| 15 | Withholding tax customer with two WHT bookings | One WHT invoice; voucher with the WHT debit line balances |
+
+### 5.4 Billing job and manual buttons
+
+| # | Test | Expected |
+|---|---|---|
+| 16 | Billing job on the generation day with two eligible bookings and one ordinary one | Exactly two invoices; no booking billed twice; no month billed early |
+| 17 | Billing job run twice in a row | The second run makes nothing |
+| 18 | Billing job and a manual "generate" pressed at the same moment | One invoice only (locks) |
+| 19 | "Generate recurring invoice" on one booking of a pair | The combined invoice; pressing again says it already exists |
+| 20 | "Generate next invoice" on one booking of a pair | The combined invoice, waiting for approval |
+| 21 | A failure inside the builder (forced on SAC400, for example a missing account) | Nothing saved: no invoice, no shares, no marks, no voucher |
+
+### 5.5 Approval, payments and door access
+
+| # | Test | Expected |
+|---|---|---|
+| 22 | Approve, reject, revert a combined invoice | Same as an ordinary invoice; the email names both spaces |
+| 23 | Full payment by fee receipt | Paid; both bookings' doors stay open |
+| 24 | Part payment | Balance right; both bookings treated as today's part payment rule |
+| 25 | Payment through 1Bill/EzPay | Paid against the one invoice |
+| 25a | Combined invoice at a location with 1Bill on | One 1Bill number; the PDF and email show the 1Bill line |
+| 25b | Combined invoice at a location with 1Bill off | Still combined and sent; no 1Bill number, no 1Bill line |
+| 25c | 1Bill switched off after a combined invoice got its number | The number stays payable |
+| 26 | Unpaid past due + 7 days | Both bookings blocked; paying opens both |
+| 27 | Void a receipt | Invoice unpaid again; doors follow |
+| 28 | Security deposit adjustment on a combined invoice | Capped at that booking's share |
+
+### 5.6 Ending, transfers and other changes
+
+Every row of the "When one booking ends" table in the design plan, plus:
+
+| # | Test | Expected |
+|---|---|---|
+| 29 | End one booking: combined invoice not yet approved | Rebuilt the same day with the remaining booking and the ended booking's part month |
+| 30 | End one booking: invoice sent, unpaid | Cancelled; new invoice number; new due date; back to approval |
+| 31 | End one booking: invoice paid | Flagged for staff; nothing changed by itself |
+| 32 | Cancel the end | Month billed again as one invoice |
+| 33 | End one room of a multi-room booking on a combined invoice | Rebuilt correctly |
+| 34 | Notice period issued on one booking | That booking stops combining after its exit date |
+| 35 | Room transfer or space transfer with an unpaid combined invoice | Refused with a message naming the invoice |
+| 36 | Customer change on a booking with an unpaid combined invoice | Refused with a message |
+| 37 | Custom invoice replacing a combined invoice | Refused |
+| 38 | After one booking ends, next month | Ordinary invoice for the remaining booking only |
+
+### 5.7 No change for everyone else
+- Before switching anything on, take a snapshot on SAC400: every booking's next billing month, invoice lists, booking summaries, door-access candidates and customer bills.
+- After all scripts and the new API are on SAC400 **with the switch off**, compare again. Every result must be the same.
+- Run the billing job with the switch off and check it makes the same invoices as before.
+
+### 5.8 Running time
+- Leave the billing job running with the switch on for test customers through **one full generation day (the 15th), one approval cycle and one door-access run**.
+- Check the job's log for every combined invoice and for errors.
+
+**Done when:** every test above has passed and is recorded, the integrity checks are clean, the "no change" comparison (5.7) is identical, and the owner has reviewed `Tasks/combined_invoice_test_results.md`. Only then does phase 6 start.
+
+---
+
+## Phase 6: Merge and go live
+
+These steps happen **only after the owner says to merge**.
+
+### 6.1 Merge
+1. Merge `main` into `feature/combined-invoice` and run `dotnet test` again.
+2. Merge the branch into `main` with a merge commit, as the other features were.
+
+### 6.2 Live run order
+Write `Database/CombinedInvoice/RUN_ORDER_LIVE.txt`, in the same style as the multi-room one:
+1. Before each script, compare it with the live object and save the live text.
+2. Run `CMB_01` and `CMB_02`, then the phase 1 procedure scripts (1.3), then `CMB_20` to `CMB_25`.
+3. Deploy the API.
+4. Run `CMB_21_check_resolver.txt` and `CMB_19_compare.txt` on live.
+
+### 6.3 Pilot and full rollout
+1. Mark every customer "keep invoices separate", except two or three agreed pilot customers.
+2. Turn `CombineInvoices` on.
+3. Watch one full billing month: check every combined invoice's PDF, voucher, payment and door access, and run the integrity checks daily.
+4. If the month needed no corrections, remove the "keep separate" mark from everyone (one script, owner's approval).
+
+### 6.4 Undo
+- Turn `CombineInvoices` off: no new combined invoices are made, and billing returns to one invoice per booking.
+- Combined invoices already sent stay payable as normal invoices.
+- The phase 1 changes stay: with the switch off they behave as today.
+
+---
+
+## Order of work at a glance
+
+| # | Step | Depends on |
+|---|---|---|
+| 0.1–0.3 | Ledger answer, live counts, inventory | none |
+| 1.1–1.5 | Tables, view, coverage queries, review | 0.3 |
+| 2.1–2.2 | Rules, repository | 1.1 |
+| 2.3–2.4 | Account function, combined voucher | 1.1, 0.1 |
+| 2.5–2.8 | Builder, job and manual hooks, switch | 2.1–2.4, 1.3, 1.4 |
+| 3.1–3.7 | Booking message, PDF, email, lists, pages, customer bills, front-end note | 2.5 |
+| 4.1–4.7 | Ending, customer change, transfers, replacement, deposits, discounts, checks | 2.5 |
+| 5 | Full test on SAC400 | all above |
+| 6 | Merge (on the owner's word), live run, pilot, rollout | 5 |
+
+Phases 3 and 4 can be built in parallel once 2.5 is done.

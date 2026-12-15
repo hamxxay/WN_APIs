@@ -1,0 +1,152 @@
+-- =====================================================================================================================
+-- CMB_00 Combined invoice: data check before building. READ ONLY: every statement is a SELECT, nothing is changed.
+--   Answers question 2 of Tasks/combined_invoice_plan.md section 4:
+--     1. which customers have two or more running monthly bookings at the same location (the bookings that would combine);
+--     2. for each of those bookings: rent schedule or not, billing cycle, withholding tax, receivable account, next unbilled month;
+--     3. which groups would NOT combine, and why;
+--     4. one line of totals to copy into the plan.
+--   "Running" is the billing job's own test (WN_Billing_GetDueBookings): not deleted, status 1, 2, 5 or 33, not a day pass,
+--   and not ended yet (EndOn after today, Pakistan time).
+--
+-- RUN: SAC400 first, then live (with the owner's permission). Run the whole file as ONE batch. Safe to run any number of times.
+-- Undo: nothing to undo.
+-- =====================================================================================================================
+SET NOCOUNT ON;
+SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+
+IF OBJECT_ID('tempdb..#Running') IS NOT NULL DROP TABLE #Running;
+
+-- Every running monthly booking, with what the combining rules look at.
+SELECT
+    b.Id                                         AS BookingId,
+    b.CustomerCode,
+    s.LocationId,
+    ISNULL(NULLIF(s.Name, N''), s.Code)          AS SpaceName,
+    b.BookingStatusId,
+    CAST(b.StartOn AS DATE)                      AS StartOn,
+    CAST(b.EndOn AS DATE)                        AS EndOn,
+    ISNULL(NULLIF(b.BillingPeriodMonths, 0), 3)  AS BillingPeriodMonths,
+    ISNULL(b.SendWHTInvoice, 0)                  AS SendWHTInvoice,
+    b.WHTaxId,
+    CASE WHEN b.DiscountMode IS NOT NULL THEN 1 ELSE 0 END AS IsMultiRoom,
+    CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule bs WHERE bs.BookingId = b.Id) THEN 1 ELSE 0 END AS HasSchedule,
+    -- The receivable account WN_Invoices_Insert would use today, in its own order (SAC400 text, step h):
+    --   space type, then space, then the account the caller passes (the rent-schedule path passes the booking's), then the location mapping.
+    COALESCE(NULLIF(st.AccountReceivableId, 0), NULLIF(s.AccountReceivableId, 0), NULLIF(b.AccountReceivableId, 0), map.AccountReceivableId) AS ResolvedReceivableId,
+    lastInv.AccountReceivableId                  AS LastInvoiceReceivableId,
+    lastInv.InvoiceNumber                        AS LastInvoiceNumber,
+    lastInv.BillingPeriodEnd                     AS LastBilledTo,
+    nextRow.PeriodStart                          AS NextUnbilledFrom,
+    nextRow.PeriodEnd                            AS NextUnbilledTo,
+    CASE WHEN ISNULL(c.KeepSeparate, 0) = 1 THEN 1 ELSE 0 END AS KeepSeparate   -- always 0 until CMB_01 adds the column
+INTO #Running
+FROM dbo.WN_Bookings b
+JOIN dbo.WN_Spaces s ON s.Id = b.SpaceId
+LEFT JOIN dbo.WN_SpaceTypes st ON st.Id = s.SpaceTypeId
+OUTER APPLY (
+    SELECT MAX(NULLIF(m.AccountReceivableId, 0)) AS AccountReceivableId
+    FROM dbo.WN_ChargeTypeAccountMapping m
+    WHERE m.LocationId = s.LocationId
+      AND m.ChargeTypeId = 1
+      AND m.EffectiveFrom <= @Today
+      AND (m.EffectiveTo IS NULL OR m.EffectiveTo >= @Today)
+) map
+OUTER APPLY (
+    SELECT TOP 1 i.AccountReceivableId, i.InvoiceNumber, i.BillingPeriodEnd
+    FROM dbo.WN_Invoices i
+    WHERE i.BookingId = b.Id
+      AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)
+      AND ISNULL(i.IsCustom, 0) = 0
+      AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7)
+    ORDER BY i.BillingPeriodEnd DESC, i.Id DESC
+) lastInv
+OUTER APPLY (
+    -- The first schedule row not on a live invoice.
+    SELECT TOP 1 bs.PeriodStart, bs.PeriodEnd
+    FROM dbo.WN_BookingSchedule bs
+    LEFT JOIN dbo.WN_Invoices si ON si.Id = bs.InvoiceId
+    WHERE bs.BookingId = b.Id
+      AND (bs.InvoiceId IS NULL OR ISNULL(si.StatusId, 0) IN (5, 40, 86))
+    ORDER BY bs.RowNo
+) nextRow
+OUTER APPLY (SELECT CAST(0 AS BIT) AS KeepSeparate) c
+WHERE ISNULL(b.IsDeleted, 0) = 0
+  AND b.BookingStatusId IN (1, 2, 5, 33)
+  AND ISNULL(b.BookingKind, N'') <> N'DayPass'
+  AND CAST(b.EndOn AS DATE) > @Today
+  AND ISNULL(b.CustomerCode, N'') <> N'';
+
+IF OBJECT_ID('tempdb..#Groups') IS NOT NULL DROP TABLE #Groups;
+
+-- One group = one customer at one location with two or more running bookings.
+SELECT
+    r.CustomerCode,
+    r.LocationId,
+    COUNT(*)                                                     AS Bookings,
+    SUM(CASE WHEN r.HasSchedule = 0 THEN 1 ELSE 0 END)           AS WithoutSchedule,
+    COUNT(DISTINCT r.BillingPeriodMonths)                        AS Cycles,
+    COUNT(DISTINCT CONCAT(r.SendWHTInvoice, '|', r.WHTaxId))     AS WhtSettings,
+    COUNT(DISTINCT r.ResolvedReceivableId)                       AS ReceivableAccounts,
+    SUM(CASE WHEN r.LastInvoiceNumber IS NULL THEN 1 ELSE 0 END) AS WithoutFirstInvoice,
+    SUM(r.IsMultiRoom)                                           AS MultiRoomBookings
+INTO #Groups
+FROM #Running r
+GROUP BY r.CustomerCode, r.LocationId
+HAVING COUNT(*) >= 2;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 1. Groups, with the reason a group would not combine today (blank = it would combine).
+-- ---------------------------------------------------------------------------------------------------------------------
+SELECT
+    g.CustomerCode, g.LocationId, l.Name AS LocationName, g.Bookings, g.MultiRoomBookings,
+    CONCAT_WS(N'; ',
+        CASE WHEN g.WithoutSchedule > 0     THEN CONCAT(g.WithoutSchedule, N' booking(s) without a rent schedule') END,
+        CASE WHEN g.Cycles > 1              THEN N'different billing cycles' END,
+        CASE WHEN g.WhtSettings > 1         THEN N'different withholding tax settings' END,
+        CASE WHEN g.ReceivableAccounts > 1  THEN N'different receivable accounts' END,
+        CASE WHEN g.WithoutFirstInvoice > 0 THEN CONCAT(g.WithoutFirstInvoice, N' booking(s) without a first invoice yet') END
+    ) AS WhyNotCombined
+FROM #Groups g
+LEFT JOIN dbo.WN_Locations l ON l.Id = g.LocationId
+ORDER BY g.CustomerCode, g.LocationId;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 2. The bookings in those groups.
+-- ---------------------------------------------------------------------------------------------------------------------
+SELECT r.*
+FROM #Running r
+JOIN #Groups g ON g.CustomerCode = r.CustomerCode AND g.LocationId = r.LocationId
+ORDER BY r.CustomerCode, r.LocationId, r.StartOn, r.BookingId;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 3. Bookings whose latest invoice stored a different receivable account from the one resolved today (an account was changed since).
+--    These matter for step 2.3: the account function must give the same answer as the stored invoices.
+-- ---------------------------------------------------------------------------------------------------------------------
+SELECT r.BookingId, r.CustomerCode, r.LocationId, r.ResolvedReceivableId, r.LastInvoiceReceivableId, r.LastInvoiceNumber
+FROM #Running r
+JOIN #Groups g ON g.CustomerCode = r.CustomerCode AND g.LocationId = r.LocationId
+WHERE r.LastInvoiceReceivableId IS NOT NULL
+  AND ISNULL(r.ResolvedReceivableId, -1) <> r.LastInvoiceReceivableId
+ORDER BY r.BookingId;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 4. Totals: copy this line into Tasks/combined_invoice_plan.md, section 4.
+-- ---------------------------------------------------------------------------------------------------------------------
+SELECT
+    @Today                                                                       AS CheckedOn,
+    DB_NAME()                                                                    AS DatabaseName,
+    (SELECT COUNT(*) FROM #Running)                                              AS RunningBookings,
+    (SELECT COUNT(*) FROM #Groups)                                               AS CustomerLocationGroups,
+    (SELECT ISNULL(SUM(Bookings), 0) FROM #Groups)                               AS BookingsInGroups,
+    (SELECT COUNT(*) FROM #Groups WHERE WithoutSchedule = 0 AND Cycles = 1 AND WhtSettings = 1
+                                    AND ReceivableAccounts = 1 AND WithoutFirstInvoice = 0) AS GroupsThatWouldCombine,
+    (SELECT COUNT(*) FROM #Groups WHERE WithoutSchedule > 0)                     AS GroupsWithoutSchedule,
+    (SELECT COUNT(*) FROM #Groups WHERE Cycles > 1)                              AS GroupsDifferentCycle,
+    (SELECT COUNT(*) FROM #Groups WHERE WhtSettings > 1)                         AS GroupsDifferentWht,
+    (SELECT COUNT(*) FROM #Groups WHERE ReceivableAccounts > 1)                  AS GroupsDifferentReceivable,
+    (SELECT COUNT(*) FROM #Groups WHERE MultiRoomBookings > 0)                   AS GroupsWithMultiRoom;
+
+DROP TABLE #Groups;
+DROP TABLE #Running;
