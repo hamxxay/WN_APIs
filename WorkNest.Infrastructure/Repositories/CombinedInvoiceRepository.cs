@@ -28,10 +28,10 @@ namespace WorkNest.Infrastructure.Repositories
         }
 
         /// <summary>What the CMB scripts have added so far. Once everything is there it is kept; otherwise it is read again after a minute.</summary>
-        private sealed record Catalog(bool Shares, bool View, bool LineBooking, bool KeepSeparate, bool RoomSchedule)
+        private sealed record Catalog(bool Shares, bool View, bool LineBooking, bool KeepSeparate, bool RoomSchedule, bool Resolver)
         {
             public bool SetUp => Shares && View && LineBooking && KeepSeparate;
-            public bool Complete => SetUp && RoomSchedule;
+            public bool Complete => SetUp && RoomSchedule && Resolver;
         }
 
         private async Task<SqlConnection> OpenAsync(CancellationToken ct)
@@ -50,10 +50,11 @@ namespace WorkNest.Infrastructure.Repositories
                     CASE WHEN OBJECT_ID(N'dbo.WN_vw_InvoiceBookings', N'V') IS NOT NULL THEN 1 ELSE 0 END,
                     CASE WHEN COL_LENGTH(N'dbo.WN_InvoiceLines', N'BookingId') IS NOT NULL THEN 1 ELSE 0 END,
                     CASE WHEN COL_LENGTH(N'dbo.WN_Customers', N'KeepInvoicesSeparate') IS NOT NULL THEN 1 ELSE 0 END,
-                    CASE WHEN OBJECT_ID(N'dbo.WN_BookingRoomSchedule', N'U') IS NOT NULL THEN 1 ELSE 0 END", c) { CommandTimeout = CommandTimeoutSeconds };
+                    CASE WHEN OBJECT_ID(N'dbo.WN_BookingRoomSchedule', N'U') IS NOT NULL THEN 1 ELSE 0 END,
+                    CASE WHEN OBJECT_ID(N'dbo.WN_Invoice_ResolveAccounts', N'IF') IS NOT NULL THEN 1 ELSE 0 END", c) { CommandTimeout = CommandTimeoutSeconds };
             await using var r = await cmd.ExecuteReaderAsync(ct);
             await r.ReadAsync(ct);
-            var cat = new Catalog(r.GetInt32(0) == 1, r.GetInt32(1) == 1, r.GetInt32(2) == 1, r.GetInt32(3) == 1, r.GetInt32(4) == 1);
+            var cat = new Catalog(r.GetInt32(0) == 1, r.GetInt32(1) == 1, r.GetInt32(2) == 1, r.GetInt32(3) == 1, r.GetInt32(4) == 1, r.GetInt32(5) == 1);
             _catalog = cat;
             Interlocked.Exchange(ref _catalogTicks, DateTime.UtcNow.Ticks);
             return cat;
@@ -106,9 +107,12 @@ namespace WorkNest.Infrastructure.Repositories
                     ORDER BY rs.PeriodStart, rs.RowNo) rnx"
                 : "OUTER APPLY (SELECT CAST(NULL AS DATE) AS PeriodStart, CAST(NULL AS DATE) AS PeriodEnd) rnx";
 
-            // The receivable account in WN_Invoices_Insert's own order (SAC400 text, step h; same as CMB_00): space type, space,
-            // the booking's (the rent-schedule path passes it), then the location's charge-type mapping for rent, effective today.
-            // Step 2.3 (CMB_40) replaces this expression with the shared function.
+            // The receivable account WN_Invoices_Insert would post to: dbo.WN_Invoice_ResolveAccounts (CMB_40, step h on the rent-schedule
+            // path) when it exists. Before CMB_40, CMB_00's expression: space type, space, the booking's, then the location mapping.
+            string receivable = cat.Resolver
+                ? "ra.AccountReceivableId"
+                : "COALESCE(NULLIF(st.AccountReceivableId, 0), NULLIF(s.AccountReceivableId, 0), NULLIF(b.AccountReceivableId, 0), map.AccountReceivableId)";
+            string resolver = cat.Resolver ? "OUTER APPLY dbo.WN_Invoice_ResolveAccounts(b.Id, @Today) ra" : "";
             string sql = $@"
                 DECLARE @Code NVARCHAR(50) = (SELECT NULLIF(LTRIM(RTRIM(CustomerCode)), N'') FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @BookingId);
                 SELECT b.Id AS BookingId, b.CustomerCode, loc.LocationId, b.BookingStatusId, b.EndOn, b.BookingKind,
@@ -120,7 +124,7 @@ namespace WorkNest.Infrastructure.Repositories
                        CASE WHEN bnx.PeriodStart IS NOT NULL THEN bnx.PeriodEnd ELSE rnx.PeriodEnd END AS NextPeriodEnd,
                        ISNULL(NULLIF(b.BillingPeriodMonths, 0), 3) AS BillingCycleMonths,
                        CAST(ISNULL(b.SendWHTInvoice, 0) AS INT) AS SendsWhtInvoice, b.WHTaxId,
-                       COALESCE(NULLIF(st.AccountReceivableId, 0), NULLIF(s.AccountReceivableId, 0), NULLIF(b.AccountReceivableId, 0), map.AccountReceivableId) AS ReceivableAccountId
+                       {receivable} AS ReceivableAccountId
                 FROM dbo.WN_Bookings b WITH (NOLOCK)
                 LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
                 LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
@@ -138,6 +142,7 @@ namespace WorkNest.Infrastructure.Repositories
                     WHERE bs.BookingId = b.Id AND (bs.InvoiceId IS NULL OR ISNULL(si.StatusId, 0) IN (5, 40, 86))
                     ORDER BY bs.RowNo) bnx
                 {roomNext}
+                {resolver}
                 WHERE b.Id = @BookingId
                    OR (@Code IS NOT NULL AND b.CustomerCode = @Code
                        AND ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN (1, 2, 5, 33)

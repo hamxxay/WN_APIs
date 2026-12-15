@@ -250,6 +250,31 @@ Register it in `Program.cs`.
 
 **Done when:** the check returns no differences, or every difference is explained and the owner accepts it. Expected on SAC400: location 1 invoices made before mid-October 2026 stored receivable 2860, while the space types now say 2958. That is an account change, not a fault in the function.
 
+> **Status 2026-12-15: built and checked on SAC400. Waiting for the owner to accept the differences below.**
+>
+> **CMB_40.** `dbo.WN_Invoice_ResolveAccounts(@BookingId, @OnDate)` is an inline table function. It is deployed on SAC400 and changes nothing else.
+> - It copies `WN_Invoices_Insert` section 12, steps (a)–(e), (g) and (h), from the SAC400 text, including the fallback to the user's latest booking when a booking has no space.
+> - **"The account the caller passes" is the rent-schedule path's value**, the path combined invoices are built on. `RentScheduleJobInvoicer` passes `WN_GetBookingInvoiceDetails`'s `COALESCE(b.X, bd.X, default)`, with defaults: AR 2855, rent 2852, services 2853, tax 2854, security 76. So the location mapping is reached only when that value is 0.
+>   - `WN_Invoice_CreateRecurring` passes no accounts. For a booking whose space type and space have no account, it would fall to the mapping instead. CMB_41 found no such invoice.
+> - **The mapping date:** `WN_Invoices_Insert` gives a midnight `@IssuedOn` the current time of day. On a DATE, the same test is `EffectiveFrom <= @OnDate AND EffectiveTo > @OnDate`.
+> - **No withholding-tax account is returned.** On SAC400, step D posts no WHT line: a WHT invoice debits its grossed-up total to the receivable. Its WHT branch gives the same five heads. (See the correction under 2.4.)
+> - `CombinedInvoiceRepository` now takes the receivable for the rules from the function when it exists. CMB_35 has a 23rd check for this; all 23 pass.
+>
+> **Found while building it.** On the rent-schedule path, `WN_Invoices_Insert` posts the voucher to the space type's accounts. `WN_UpdateInvoiceBreakdown` then **overwrites the invoice's stored account columns** with the booking's own accounts.
+> - Example: booking 598's invoices store 2860 and posted to 2958, 609, 1978 and 2791.
+> - **So the stored columns are not always what was posted; the voucher is.** CMB_41 therefore compares the function with the voucher.
+> - Fee receipts resolve the receivable as space type, then space, then the stored column. They credit the same 2958 the invoice debited, so receipts are not affected.
+>
+> **CMB_41 result (SAC400, 12 months).** 125 booking invoices; 101 vouchers written by `WN_Invoices_Insert` (current and older description text) compared head by head.
+> - **0 differences from 9 October 2026 onwards**, on every path: 5 rent schedule, 30 recurring, the rest first invoices.
+> - **11 differences, all issued 6–8 October 2026:**
+>   - **Invoices 374, 375 and 376 (6–7 Oct)** posted every head to 2860, which were the space's accounts then. This is the account change the plan expected.
+>   - **Invoices 377, 381, 382, 386, 389, 392, 398 and 399 (7–8 Oct)** posted **every line of their voucher to account 0**. This fault comes from the code of that week. It is not caused by this work, but those vouchers are wrong in the ledger, and **the accountant should correct them**. Integrity check 1 does not catch it, because the vouchers balance.
+> - **Not compared head by head:**
+>   - 4 custom-invoice vouchers (the custom path picks its own accounts; combined invoices never use it). Their debit is 2829 or 3102, where the function gives 2779 or 2958.
+>   - 20 vouchers in another early text format. Their debit account matches the function on all 20.
+> - **Stored columns versus posted:** 20 invoices store receivable 2860 but posted 2958 (17 first invoices, 9 Oct to 24 Nov, and 3 rent-schedule invoices). This is the overwrite described above. The 8 vouchers that posted to account 0 also store 2860.
+
 ### 2.4 `CMB_42_post_combined_voucher.txt`: `dbo.WN_Invoice_PostCombinedVoucher`
 **Input:** `@InvoiceId` and `@CreatedById`. It runs inside the caller's transaction.
 
@@ -257,6 +282,7 @@ It posts exactly like step D of `WN_Invoices_Insert`, using the same `Vouchers_I
 - **Debit:**
   - the receivable (the header booking's), once, for the invoice total;
   - for a withholding tax invoice, the total less the withholding tax, plus the withholding tax debit line, as today.
+    **Correction (2.3, SAC400 text):** step D posts no withholding-tax line. A WHT invoice (`@IsWhtInvoice`) debits its grossed-up total to the receivable, uses voucher type 2, and checks that debits equal credits. Copy that instead.
 - **Credit:** for each share, its rent excluding service charge to its rent head, its service charge to its services income head, and its tax to its sales tax head. The heads were stored on the share row by the builder. Amounts for the same account are added into one line.
 - **Customer ledger:** one debit for the invoice total.
 - **Checks:**

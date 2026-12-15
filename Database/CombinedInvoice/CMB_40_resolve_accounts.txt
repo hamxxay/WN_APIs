@@ -1,0 +1,90 @@
+-- =====================================================================================================================
+-- CMB_40 Combined invoice: dbo.WN_Invoice_ResolveAccounts(@BookingId, @OnDate)   (build plan step 2.3)
+--   The ledger heads WN_Invoices_Insert posts a booking's rent invoice to, as ONE inline table function, so that the combined
+--   invoice builder (2.5), its voucher (2.4) and the "same receivable account" rule (2.1, CombinedInvoiceRepository) all use
+--   the same answer. WN_Invoices_Insert itself is NOT changed.
+--
+--   Copied from the SAC400 text of WN_Invoices_Insert, section 12 (read 15 Dec 2026), steps (a)-(e), (g) and (h):
+--     (a) the booking's space; (b) when the booking has no space, the space of the user's latest booking (ORDER BY Id DESC);
+--     (c) the space type and location of that space;
+--     (h) each head = COALESCE(space type's, space's, the caller's parameter, the location's charge-type mapping), 0 counting as none.
+--   The caller's parameter is what the RENT-SCHEDULE path passes (RentScheduleJobInvoicer, the path combined invoices are built
+--   on): WN_GetBookingInvoiceDetails's COALESCE(b.X, bd.X, default) with defaults AR 2855, rent 2852, services 2853,
+--   sales tax 2854, security 76. bd is the booking's first WN_BookingDetails row (lowest Id).
+--   (Note: WN_Invoice_CreateRecurring passes no accounts, so for a booking whose space type AND space have no account it
+--   would fall to the mapping instead. CMB_41 shows whether that ever happens.)
+--   The mapping is matched on the invoice date: WN_Invoices_Insert compares EffectiveFrom / EffectiveTo (DATE) with @IssuedOn,
+--   a DATETIME it gives the current time of day, so on a DATE that is EffectiveFrom <= @OnDate AND EffectiveTo > @OnDate.
+--   Rent and receivable come from charge type 1, security from 2, sales tax from 3, services income from 4 (MAX over the
+--   effective rows, as WN_Invoices_Insert).
+--   Withholding tax: WN_Invoices_Insert's step D posts no WHT line on SAC400 (a WHT invoice debits its grossed-up total to
+--   the receivable), and its WHT branch gives the same five heads, so no WHT account is returned.
+--
+--   Returns one row per existing booking (none for a missing one):
+--     BookingId, SpaceId, SpaceTypeId, LocationId, AccountReceivableId, RentAccountId, ServicesIncomeId, SalesTaxId, SecurityReceivedId
+--
+-- RUN: SAC400 first. Run with QUOTED_IDENTIFIER ON (SSMS / DBeaver default; sqlcmd needs -I). Safe to run again.
+-- Undo: DROP FUNCTION dbo.WN_Invoice_ResolveAccounts;  (nothing else uses it until step 2.5)
+-- =====================================================================================================================
+CREATE OR ALTER FUNCTION dbo.WN_Invoice_ResolveAccounts (@BookingId INT, @OnDate DATE)
+RETURNS TABLE
+AS
+RETURN
+WITH bk AS (
+    SELECT b.Id, b.UserId, b.SpaceId, b.IdGUID,
+           b.AccountReceivableId, b.RentAccountId, b.ServicesIncomeId, b.SalesTaxId, b.SecurityReceivedId
+    FROM dbo.WN_Bookings b WITH (NOLOCK)
+    WHERE b.Id = @BookingId
+),
+res AS (
+    -- (a) the booking's space; (b) if it has none, the space of the user's latest booking.
+    SELECT bk.*, CASE WHEN bk.SpaceId IS NOT NULL THEN bk.SpaceId ELSE ub.SpaceId END AS ResolvedSpaceId
+    FROM bk
+    OUTER APPLY (
+        SELECT TOP 1 b2.SpaceId
+        FROM dbo.WN_Bookings b2 WITH (NOLOCK)
+        WHERE bk.SpaceId IS NULL AND bk.UserId IS NOT NULL AND b2.UserId = bk.UserId
+        ORDER BY b2.Id DESC
+    ) ub
+)
+SELECT
+    res.Id                AS BookingId,
+    res.ResolvedSpaceId   AS SpaceId,
+    s.SpaceTypeId,
+    s.LocationId,
+    COALESCE(NULLIF(st.AccountReceivableId, 0), NULLIF(s.AccountReceivableId, 0), NULLIF(prm.AccountReceivableId, 0), map.AccountReceivableId) AS AccountReceivableId,
+    COALESCE(NULLIF(st.RentAccountId, 0),       NULLIF(s.RentAccountId, 0),       NULLIF(prm.RentAccountId, 0),       map.RentAccountId)       AS RentAccountId,
+    COALESCE(NULLIF(st.ServicesIncomeId, 0),    NULLIF(s.ServicesIncomeId, 0),    NULLIF(prm.ServicesIncomeId, 0),    map.ServicesIncomeId)    AS ServicesIncomeId,
+    COALESCE(NULLIF(st.SalesTaxId, 0),          NULLIF(s.SalesTaxId, 0),          NULLIF(prm.SalesTaxId, 0),          map.SalesTaxId)          AS SalesTaxId,
+    COALESCE(NULLIF(st.SecurityReceivedId, 0),  COALESCE(NULLIF(s.SecurityReceivedId, 0), NULLIF(s.SecurityRecivedId, 0)),
+             NULLIF(prm.SecurityReceivedId, 0), map.SecurityReceivedId)                                                                         AS SecurityReceivedId
+FROM res
+LEFT JOIN dbo.WN_Spaces s      WITH (NOLOCK) ON s.Id = res.ResolvedSpaceId
+LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
+OUTER APPLY (
+    -- The rent-schedule path's parameters (WN_GetBookingInvoiceDetails).
+    SELECT COALESCE(res.AccountReceivableId, bd.AccountReceivableId, 2855) AS AccountReceivableId,
+           COALESCE(res.RentAccountId,       bd.RentAccountId,       2852) AS RentAccountId,
+           COALESCE(res.ServicesIncomeId,    bd.ServicesIncomeId,    2853) AS ServicesIncomeId,
+           COALESCE(res.SalesTaxId,          bd.SalesTaxId,          2854) AS SalesTaxId,
+           COALESCE(res.SecurityReceivedId,  bd.SecurityReceivedId,  76)   AS SecurityReceivedId
+    FROM (SELECT 1 AS x) one
+    OUTER APPLY (SELECT TOP 1 d.AccountReceivableId, d.RentAccountId, d.ServicesIncomeId, d.SalesTaxId, d.SecurityReceivedId
+                 FROM dbo.WN_BookingDetails d WITH (NOLOCK) WHERE d.BookingGuid = res.IdGUID ORDER BY d.Id) bd
+) prm
+OUTER APPLY (
+    -- (g) the location's charge-type mapping, effective on the invoice date.
+    SELECT MAX(CASE WHEN m.ChargeTypeId = 1 THEN NULLIF(m.AccountReceivableId, 0) END) AS AccountReceivableId,
+           MAX(CASE WHEN m.ChargeTypeId = 1 THEN NULLIF(m.RentAccountId, 0)       END) AS RentAccountId,
+           MAX(CASE WHEN m.ChargeTypeId = 2 THEN NULLIF(m.SecurityReceivedId, 0)  END) AS SecurityReceivedId,
+           MAX(CASE WHEN m.ChargeTypeId = 3 THEN NULLIF(m.SalesTaxId, 0)          END) AS SalesTaxId,
+           MAX(CASE WHEN m.ChargeTypeId = 4 THEN NULLIF(m.ServicesIncomeId, 0)    END) AS ServicesIncomeId
+    FROM dbo.WN_ChargeTypeAccountMapping m WITH (NOLOCK)
+    WHERE s.LocationId IS NOT NULL AND m.LocationId = s.LocationId
+      AND m.EffectiveFrom <= @OnDate AND (m.EffectiveTo IS NULL OR m.EffectiveTo > @OnDate)
+) map;
+GO
+
+-- Check: one row for a real booking, none for a missing one.
+SELECT 'booking 598' AS [Check], * FROM dbo.WN_Invoice_ResolveAccounts(598, '2026-12-14');
+SELECT 'missing booking: expect no row' AS [Check], COUNT(*) AS Rows_ FROM dbo.WN_Invoice_ResolveAccounts(-1, '2026-12-14');

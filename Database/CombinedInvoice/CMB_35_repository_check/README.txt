@@ -12,6 +12,6 @@ What it checks:
   - every running booking as the anchor: the repository returns exactly that customer's running bookings, and every field
     matches an independent copy of CMB_00's query;
   - the rules on the real inputs; shares, IsCombined and keep-separate inside the rolled-back transaction.
-SAC400 2026-12-15: 22 passed, 0 failed (33 running bookings).
+SAC400 2026-12-15: 23 passed, 0 failed (33 running bookings; the 23rd, added in step 2.3, checks the receivable against CMB_40).
 The data in it (bookings 546, 547, 569, 592, 597 and 598, invoices 578 and 579, customers WN00003 and WN00018) is SAC400's;
 change it for another database.

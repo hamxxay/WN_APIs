@@ -77,6 +77,24 @@ foreach (var id in expected.Keys.OrderBy(x => x))
 Check("Customer sets equal (every running booking as anchor)", 0, setDiffs);
 Check("Fields equal", 0, fieldDiffs);
 
+// Step 2.3: with CMB_40 installed the receivable comes from dbo.WN_Invoice_ResolveAccounts; it must be the function's answer.
+int resolverDiffs = 0;
+await using (var c = new SqlConnection(cs))
+{
+    await c.OpenAsync();
+    foreach (var id in expected.Keys.OrderBy(x => x))
+    {
+        var cand = (await repo.GetCandidatesAsync(id, today)).Single(x => x.BookingId == id);
+        var q = new SqlCommand("SELECT AccountReceivableId FROM dbo.WN_Invoice_ResolveAccounts(@b, @d)", c);
+        q.Parameters.Add("@b", SqlDbType.Int).Value = id;
+        q.Parameters.Add("@d", SqlDbType.Date).Value = today;
+        var v = await q.ExecuteScalarAsync();
+        int? f = v is null or DBNull ? null : Convert.ToInt32(v);
+        if (f != cand.ReceivableAccountId) { resolverDiffs++; Console.WriteLine($"  receivable differs for {id}: repo {cand.ReceivableAccountId}, function {f}"); }
+    }
+}
+Check("Receivable equals WN_Invoice_ResolveAccounts (all running bookings)", 0, resolverDiffs);
+
 // A booking that is not running is still returned as the anchor; one without a customer code comes back alone.
 var b597 = await repo.GetCandidatesAsync(597, today);
 Check("597 (no customer code, ended 6 Dec) comes back alone", "597", string.Join(",", b597.Select(x => x.BookingId)));
