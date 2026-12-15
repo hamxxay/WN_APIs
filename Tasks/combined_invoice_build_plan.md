@@ -565,6 +565,19 @@ When the booking combines, the answer names the combined invoice. Today `generat
 - Searching by booking number goes through the view.
 - **Done when:** both booking numbers find the invoice in each list.
 
+> **Status 2026-12-15: done on SAC400.**
+> - **`CMB_54_invoice_lists`** (deployed on SAC400) changes the five procedures. Each change is the lines marked CMB_54. The old texts are in `_undo_20261215`.
+>   - **`BookingNumbers`** lists every booking the invoice bills, from `WN_vw_InvoiceBookings`: "592, 598" on a combined invoice, the booking's own number otherwise, and null without a booking.
+>   - **Search:** a search that is only a booking number ("592", "#592", no leading 0) also finds every invoice of that booking, through the view. Every other search is unchanged. The approval queue has no search and only gets the column.
+> - **C#:** four lists pass their rows through as dictionaries, so the column reaches the API unchanged. The fee-receipt list maps rows to a DTO, which gets `BookingNumbers`.
+> - **Watch out on live:** on SAC400, `WN_GetInvoicesList` returns one result set, while its C# callers read a count first. Live very likely has a newer text, so rebuild that procedure from the live text, as the script header says. The same applies to any of the five that differ.
+> - **Unit tests:** 2 new (`CombinedInvoiceListTests`); 208 pass, and the 6 that fail are the known stale ones.
+> - **`CMB_55_lists_check` on SAC400: ALL PASS 114/114.**
+>   - Before and after `CMB_54`, 17 calls give the same rows and columns; the timings are about the same. A booking-number search only adds invoices of that booking: "592" now also finds invoice 589.
+>   - `BookingNumbers` equals the invoice's booking on every row.
+>   - The combined invoice is found by "592", "598" and "#598" in every list, and through the C# paths of the Invoices page and the fee receipts. "597", "0598" and "5980" do not find it.
+>   - After the clean-up, every list gives the snapshot again.
+
 ### 3.5 Booking pages and summaries (group B)
 - `WN_GetBookingBillingSummary`, `WN_Booking_GetBillingSummary`, `WN_Bookings_GetList`, `WN_Bookings_GetListFiltered`, `WN_Customers_GetOverview` and `WN_Ceo_Records_Bookings` show the booking's **share**, never the header total.
 - Add the offer readers found in 2.5.

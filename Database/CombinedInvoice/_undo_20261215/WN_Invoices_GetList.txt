@@ -1,0 +1,46 @@
+CREATE   PROCEDURE [dbo].[WN_Invoices_GetList]
+    @Page   INT           = 1,
+    @Limit  INT           = 20,
+    @Search NVARCHAR(255) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Offset INT = (@Page - 1) * @Limit;
+    DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+
+    SELECT
+        i.Id, i.PublicId, i.InvoiceNumber,
+        i.UserId, u.Name AS UserName, u.Email AS UserEmail,
+        i.BookingId,
+        COALESCE(i.LocationId, s.LocationId) AS LocationId,
+        i.MembershipId,
+        i.IssuedOn, i.DueOn,
+        i.SubTotal, i.DiscountTotal, i.TaxTotal,
+        i.GrandTotal, i.PaidTotal,
+        CASE
+            WHEN i.StatusId IN (5, 40) THEN 0.0000
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 THEN 0.0000
+            ELSE ISNULL(i.GrandTotal - ISNULL(i.WHTAmount, 0) - i.PaidTotal, 0)
+        END AS BalanceDue,
+        i.CurrencyCode,
+        CASE
+            WHEN i.StatusId IN (5, 40) THEN i.StatusId
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 AND (ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (2, 62)) THEN 62
+            WHEN ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (3, 12) THEN 12
+            WHEN i.StatusId IN (4, 63) OR (i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today) THEN 63
+            ELSE ISNULL(i.StatusId, 61)
+        END AS StatusId,
+        i.Notes, i.CreatedOn,
+        COUNT(*) OVER () AS TotalCount
+    FROM dbo.WN_Invoices i WITH (NOLOCK)
+    JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = i.UserId
+    LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    WHERE ISNULL(i.StatusId, 0) <> 40
+      AND (@Search IS NULL OR @Search = ''
+           OR u.Name          LIKE '%' + @Search + '%'
+           OR u.Email         LIKE '%' + @Search + '%'
+           OR i.InvoiceNumber LIKE '%' + @Search + '%')
+    ORDER BY i.CreatedOn DESC
+    OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
+END;

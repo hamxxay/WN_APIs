@@ -80,6 +80,8 @@ namespace WorkNest.Application.DTOs.FeeReceipt
         public int InvoiceTypeId { get; set; }
         public string CurrencyCode { get; set; } = "PKR";
         public int? BookingId { get; set; }
+        /// <summary>Every booking the invoice bills ("592, 598" for a combined invoice), from dbo.WN_FeeReceipts_GetUnpaidInvoices (CMB_54); null before that script and for an invoice with no booking.</summary>
+        public string? BookingNumbers { get; set; }
         public int UserId { get; set; }
         public int? LocationId { get; set; }
         public string? LocationName { get; set; }
