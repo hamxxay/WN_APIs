@@ -190,6 +190,24 @@ All rules from design plan section 2 are implemented here and nowhere else.
 
 **Done when:** the tests pass and cover every row of the rules table.
 
+> **Status 2026-12-15: done.**
+> - `CombinedInvoiceRules.Decide(anchorBookingId, candidates, settings, today)` returns:
+>   - the booking ids in ascending order;
+>   - the period month;
+>   - each booking left out, with a sentence for staff.
+> - Choices made while building:
+>   - **The header booking** (WN_Invoices.BookingId) is the lowest booking id. The invoice gets the same header whichever booking the job reaches first.
+>   - **The switch and "keep separate"** come in one `CombineSettings`, not on each candidate. They are one value per customer.
+>   - **Withholding tax** compares `SendWHTInvoice` and `WHTaxId` exactly, as CMB_00 does. `WN_Invoices_Insert` reads `b.WHTaxId` even when no WHT invoice is sent. SAC400 has 20 bookings with a tax id but no WHT invoice.
+>   - **Same month** means each booking's next unbilled rent row starts in the same calendar month, and the bookings have the same cycle. On SAC400 every schedule row after the first starts on the 1st.
+>   - **Order of checks** for the booking that is due: running, day pass, rent schedule, first invoice, something left to bill, receivable found. When the due booking itself cannot combine, every other booking gets its reason.
+> - **Tests:** `CombinedInvoiceRulesTests` has 33 tests, and all pass. The full suite has 118 passing; the only failures are the 6 known ones in the ignored local file.
+>   - The tests cover one per rule and per reason, three bookings, one booking, advance months, the switch off and "keep separate".
+>   - They also check SAC400's 31 bookings from CMB_00 on 2026-12-15. No booking combines, which agrees with CMB_00, and the reasons match its findings.
+> - **Found on SAC400:**
+>   - **CMB_00 does not check months.** Bookings 592 and 598 of WN00003 match on everything else, but their next rent is March 2027 and April 2027. The rules keep them apart; a test shows they combine once the months meet. CMB_00's group verdict is still right for SAC400, because every group also fails another rule.
+>   - **For 2.3:** booking 598 started on 14 December 2026, yet its invoice INV-REC-598-20270301 stored receivable 2860, while CMB_00 resolves 2958. Find out which way `WN_Invoices_Insert` went for it before writing CMB_40.
+
 ### 2.2 Repository
 **New:** `ICombinedInvoiceRepository` in `WorkNest.Application/Interfaces/`, and `CombinedInvoiceRepository` in `WorkNest.Infrastructure/Repositories/`.
 
