@@ -1,0 +1,205 @@
+-- =====================================================================================================================
+-- CMB_46 Combined invoice: test dbo.WN_Invoice_PostCombinedVoucher (CMB_42) on SAC400   (build plan step 2.4)
+--   EVERY scenario runs in its own transaction and is ROLLED BACK. Results go to a table variable, which survives rollback.
+--   The last grids must show ALL PASS and no leftovers.
+--   Each scenario makes a hand-made combined invoice the way the builder (2.5) will: WN_Invoices_Insert with @PostToLedger = 0
+--   for the header booking, then share rows, then the voucher procedure.
+--   Data (SAC400): customer WN00003, bookings 546 (header, space type 1), 547 and 548 (space type 1, WHT 1 / tax id 2),
+--   568 (location 2, receivable 2779); billing period January 2030 (free of real invoices).
+--   Scenario 1 is the example in Tasks/combined_invoice_plan.md section 3: rent 50,000 + 30,000, services 8,000 + 4,000,
+--   sales tax 16% of 12,000 = 1,920, total 81,920; booking 547's share posts to space type 3's heads (2858 rent, 2810 services).
+-- RUN: SAC400 only. Run with QUOTED_IDENTIFIER ON (sqlcmd -I). Needs CMB_01, CMB_40 and CMB_42.
+-- =====================================================================================================================
+SET NOCOUNT ON;
+SET XACT_ABORT OFF;
+
+IF OBJECT_ID('tempdb..#CMB46_Make') IS NOT NULL DROP PROCEDURE #CMB46_Make;
+GO
+-- Makes the header invoice (no voucher) and its shares. Shares come in as "BookingId:RoomRent:Service:Tax:Total:Rent:Serv:TaxAcct;..."
+CREATE PROCEDURE #CMB46_Make
+    @HeaderBookingId INT, @Shares NVARCHAR(1000), @GrandTotal DECIMAL(18, 4), @RoomRent DECIMAL(18, 4), @Service DECIMAL(18, 4), @Tax DECIMAL(18, 4),
+    @InvoiceId INT OUTPUT, @InvoiceNumber NVARCHAR(50) OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @UserId INT = (SELECT UserId FROM dbo.WN_Bookings WHERE Id = @HeaderBookingId);
+    EXEC dbo.WN_Invoices_Insert
+        @UserId = @UserId, @BookingId = @HeaderBookingId, @IssuedOn = '2026-12-15', @DueOn = '2026-12-22',
+        @SubTotal = @RoomRent, @DiscountTotal = 0, @TaxTotal = @Tax, @GrandTotal = @GrandTotal, @InvoiceTypeId = 2,
+        @SecurityDepositMonths = 0, @SecurityDepositAmount = 0,   -- 0 months: WN_Invoices_Insert then never adds the booking deposit (as the rent-schedule path)
+        @BillingPeriodStart = '2030-01-01', @BillingPeriodEnd = '2030-01-31', @BillingPeriodMonths = 1, @AdvanceRentMonths = 1,
+        @RoomRentExclTax = @RoomRent, @ServiceCharges = @Service, @TaxOnServiceCharges = @Tax,
+        @SyncCustomerVendor = 0, @PostToLedger = 0, @Notes = N'CMB46 test (rolled back)',
+        @InvoiceId = @InvoiceId OUTPUT, @GeneratedInvoiceNumber = @InvoiceNumber OUTPUT;
+    INSERT INTO dbo.WN_InvoiceBookings (InvoiceId, BookingId, SortOrder, PeriodStart, PeriodEnd, Rent, Discount, ServiceCharge, RoomRentExclTax, Tax, Total,
+                                        RentAccountId, ServicesIncomeId, SalesTaxId)
+    SELECT @InvoiceId, p.B, ROW_NUMBER() OVER (ORDER BY p.Ord), '2030-01-01', '2030-01-31', p.RR + p.Sv, 0, p.Sv, p.RR, p.Tx, p.Tt, p.RA, p.SA, p.TA
+    FROM (
+        -- "a:b:c;d:e" -> [[a,b,c],[d,e]]; OPENJSON keeps the order in [key] (SQL Server 2019, compatibility 130).
+        SELECT CAST(s.[key] AS INT) AS Ord,
+               CAST(JSON_VALUE(s.value, '$[0]') AS INT) AS B,  CAST(JSON_VALUE(s.value, '$[1]') AS DECIMAL(18, 2)) AS RR, CAST(JSON_VALUE(s.value, '$[2]') AS DECIMAL(18, 2)) AS Sv,
+               CAST(JSON_VALUE(s.value, '$[3]') AS DECIMAL(18, 2)) AS Tx, CAST(JSON_VALUE(s.value, '$[4]') AS DECIMAL(18, 2)) AS Tt,
+               CAST(JSON_VALUE(s.value, '$[5]') AS INT) AS RA, CAST(JSON_VALUE(s.value, '$[6]') AS INT) AS SA, CAST(JSON_VALUE(s.value, '$[7]') AS INT) AS TA
+        FROM OPENJSON(N'[[' + REPLACE(REPLACE(@Shares, N':', N','), N';', N'],[') + N']]') s
+    ) p;
+END;
+GO
+
+DECLARE @R TABLE (No NVARCHAR(10), Test NVARCHAR(200), Expected NVARCHAR(400), Actual NVARCHAR(400),
+                  Result AS (CASE WHEN Expected = Actual THEN 'PASS' ELSE 'FAIL' END));
+DECLARE @Inv INT, @No NVARCHAR(50), @V INT, @Err NVARCHAR(4000);
+DECLARE @Lines NVARCHAR(1000);
+-- The design example's shares: 546 on space type 1's heads, 547 on space type 3's rent and services heads, same sales tax head.
+DECLARE @Example NVARCHAR(1000) = N'546:42000:8000:1280:51280:609:1978:2402;547:26000:4000:640:30640:2858:2810:2402';
+
+-- ---- 1. The design example ------------------------------------------------------------------------------------------------
+BEGIN TRY
+    BEGIN TRAN;
+    EXEC #CMB46_Make 546, @Example, 81920, 68000, 12000, 1920, @Inv OUTPUT, @No OUTPUT;
+    INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.0', 'Header invoice made without a voucher', '81920.00|NULL|0',
+        (SELECT CONCAT(CAST(GrandTotal AS DECIMAL(18, 2)), '|', ISNULL(CAST(VoucherId AS VARCHAR), 'NULL'), '|',
+                       (SELECT COUNT(*) FROM dbo.Vouchers WHERE RefId = @Inv AND RefNo = @No)) FROM dbo.WN_Invoices WHERE Id = @Inv);
+    EXEC dbo.WN_Invoice_PostCombinedVoucher @InvoiceId = @Inv, @VoucherId = @V OUTPUT;
+    SELECT @Lines = STRING_AGG(CONCAT(l.AccountId, CASE WHEN l.Debit > 0 THEN ' Dr ' ELSE ' Cr ' END, CAST(l.Debit + l.Credit AS DECIMAL(18, 0))), ' | ')
+                    WITHIN GROUP (ORDER BY l.Id) FROM dbo.Ledgers l WHERE l.VoucherId = @V;
+    INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.1', 'Voucher lines (design plan section 3)',
+        '2958 Dr 81920 | 609 Cr 42000 | 2858 Cr 26000 | 1978 Cr 8000 | 2810 Cr 4000 | 2402 Cr 1920', @Lines;
+    INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.2', 'Voucher: type 1, total, status 1, ref', CONCAT('1|81920.00|1|', @No, '|', @Inv),
+        (SELECT CONCAT(TypeId, '|', CAST(TotalAmount AS DECIMAL(18, 2)), '|', Status, '|', RefNo, '|', RefId) FROM dbo.Vouchers WHERE Id = @V);
+    INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.3', 'Invoice carries the voucher', CAST(@V AS NVARCHAR(20)),
+        (SELECT CAST(VoucherId AS NVARCHAR(20)) FROM dbo.WN_Invoices WHERE Id = @Inv);
+    INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.4', 'Customer ledger: one debit to 2958 for the total', '1|81920.00|0.00|2958|1',
+        (SELECT CONCAT(COUNT(*), '|', CAST(SUM(Debit) AS DECIMAL(18, 2)), '|', CAST(SUM(Credit) AS DECIMAL(18, 2)), '|', MAX(AccountId), '|', MAX(Status))
+         FROM dbo.CustomerLedger WHERE RefId = @Inv AND RefNo = @No);
+    INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.5', 'Line texts in WN_Invoices_Insert format (customer name and code)', '6',
+        (SELECT CAST(COUNT(*) AS NVARCHAR) FROM dbo.Ledgers l WHERE l.VoucherId = @V
+           AND l.Description LIKE '% - ' + CASE WHEN l.Debit > 0 THEN 'Accounts Receivable' WHEN l.AccountId IN (609, 2858) THEN 'Rent'
+                                                WHEN l.AccountId IN (1978, 2810) THEN 'Services Income' ELSE 'Sales Tax' END + ' - ' + @No + ' - % - WN00003');
+    -- The integrity checks (Database/Diagnostics_Invoice_Integrity.txt) on this invoice: 1, 2, 3, 4, 5 and 6.
+    INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.6', 'Integrity 1-6: balances, one voucher, parts = total, PST 16%, invoice = voucher', '0|1|0|0|0',
+        (SELECT CONCAT(
+            (SELECT CAST(ABS(SUM(Debit) - SUM(Credit)) AS DECIMAL(18, 0)) FROM dbo.Ledgers WHERE VoucherId = @V), '|',
+            (SELECT COUNT(*) FROM dbo.Vouchers v WHERE v.RefNo = i.InvoiceNumber AND v.RefId = i.Id), '|',
+            CAST(ABS(i.RoomRentExclTax + i.ServiceCharges + i.TaxOnServiceCharges + ISNULL(i.SecurityDepositAmount, 0) - i.GrandTotal) AS DECIMAL(18, 0)), '|',
+            CAST(ABS(i.TaxOnServiceCharges - ROUND(i.ServiceCharges * 0.16, 2)) AS DECIMAL(18, 0)), '|',
+            (SELECT CAST(ABS(v.TotalAmount - i.GrandTotal) AS DECIMAL(18, 0)) FROM dbo.Vouchers v WHERE v.Id = @V))
+         FROM dbo.WN_Invoices i WHERE i.Id = @Inv);
+    INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.7', 'Receivable = CMB_40 for every share booking', '2958|2958|2958',
+        (SELECT CONCAT((SELECT AccountId FROM dbo.Ledgers WHERE VoucherId = @V AND Debit > 0), '|',
+                       (SELECT AccountReceivableId FROM dbo.WN_Invoice_ResolveAccounts(546, '2026-12-15')), '|',
+                       (SELECT AccountReceivableId FROM dbo.WN_Invoice_ResolveAccounts(547, '2026-12-15'))));
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE(); IF @@TRANCOUNT > 0 ROLLBACK;
+    INSERT INTO @R (No, Test, Expected, Actual) VALUES ('1', 'Design example ran', 'no error', @Err);
+END CATCH;
+
+-- ---- 2. Same heads: amounts for one account become one line ----------------------------------------------------------------
+BEGIN TRY
+    BEGIN TRAN;
+    EXEC #CMB46_Make 546, N'546:42000:8000:1280:51280:609:1978:2402;547:26000:4000:640:30640:609:1978:2402', 81920, 68000, 12000, 1920, @Inv OUTPUT, @No OUTPUT;
+    EXEC dbo.WN_Invoice_PostCombinedVoucher @InvoiceId = @Inv, @VoucherId = @V OUTPUT;
+    SELECT @Lines = STRING_AGG(CONCAT(l.AccountId, CASE WHEN l.Debit > 0 THEN ' Dr ' ELSE ' Cr ' END, CAST(l.Debit + l.Credit AS DECIMAL(18, 0))), ' | ')
+                    WITHIN GROUP (ORDER BY l.Id) FROM dbo.Ledgers l WHERE l.VoucherId = @V;
+    INSERT INTO @R (No, Test, Expected, Actual) VALUES ('2', 'Same heads: one line per account', '2958 Dr 81920 | 609 Cr 68000 | 1978 Cr 12000 | 2402 Cr 1920', @Lines);
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE(); IF @@TRANCOUNT > 0 ROLLBACK;
+    INSERT INTO @R (No, Test, Expected, Actual) VALUES ('2', 'Same heads ran', 'no error', @Err);
+END CATCH;
+
+-- ---- 3. Rounding: a share 0.40 off is absorbed by its rent (step 11) -------------------------------------------------------
+BEGIN TRY
+    BEGIN TRAN;
+    EXEC #CMB46_Make 546, N'546:42000:8000:1280:51280.40:609:1978:2402;547:26000:4000:640:30640:2858:2810:2402', 81920.40, 68000.40, 12000, 1920, @Inv OUTPUT, @No OUTPUT;
+    EXEC dbo.WN_Invoice_PostCombinedVoucher @InvoiceId = @Inv, @VoucherId = @V OUTPUT;
+    INSERT INTO @R (No, Test, Expected, Actual) SELECT '3', 'Rounding: 546 rent takes 0.40, voucher balances', '42000.40|81920.40|81920.40',
+        (SELECT CONCAT((SELECT CAST(Credit AS DECIMAL(18, 2)) FROM dbo.Ledgers WHERE VoucherId = @V AND AccountId = 609),
+                       '|', CAST(SUM(Debit) AS DECIMAL(18, 2)), '|', CAST(SUM(Credit) AS DECIMAL(18, 2))) FROM dbo.Ledgers WHERE VoucherId = @V);
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE(); IF @@TRANCOUNT > 0 ROLLBACK;
+    INSERT INTO @R (No, Test, Expected, Actual) VALUES ('3', 'Rounding ran', 'no error', @Err);
+END CATCH;
+
+-- ---- 4. WHT header booking (547: SendWHTInvoice 1, tax id 2): voucher type 2, as step D --------------------------------------
+BEGIN TRY
+    BEGIN TRAN;
+    DECLARE @WhtRate DECIMAL(9, 4) = (SELECT dbo.WN_WHTaxRate_Resolve(WHTaxId) FROM dbo.WN_Bookings WHERE Id = 547);
+    EXEC #CMB46_Make 547, N'547:42000:8000:1280:51280:609:1978:2402;548:26000:4000:640:30640:609:1978:2402', 81920, 68000, 12000, 1920, @Inv OUTPUT, @No OUTPUT;
+    -- The test sets the header's totals back to the shares' (WN_Invoices_Insert grosses a WHT invoice up; the builder will gross up the shares).
+    UPDATE dbo.WN_Invoices SET GrandTotal = 81920, RoomRentExclTax = 68000, ServiceCharges = 12000, TaxOnServiceCharges = 1920, SecurityDepositAmount = 0 WHERE Id = @Inv;
+    EXEC dbo.WN_Invoice_PostCombinedVoucher @InvoiceId = @Inv, @VoucherId = @V OUTPUT;
+    INSERT INTO @R (No, Test, Expected, Actual) SELECT '4', CONCAT('WHT header (rate ', CAST(@WhtRate AS DECIMAL(9, 2)), '): voucher type 2, one customer ledger debit'), '2|1|81920.00',
+        (SELECT CONCAT(v.TypeId, '|', (SELECT COUNT(*) FROM dbo.CustomerLedger WHERE RefId = @Inv AND RefNo = @No), '|', CAST(v.TotalAmount AS DECIMAL(18, 2)))
+         FROM dbo.Vouchers v WHERE v.Id = @V);
+    ROLLBACK;
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE(); IF @@TRANCOUNT > 0 ROLLBACK;
+    INSERT INTO @R (No, Test, Expected, Actual) VALUES ('4', 'WHT ran', 'no error', @Err);
+END CATCH;
+
+-- ---- 5. Refusals: each must stop with its message and write nothing. As WN_Invoices_Insert (XACT_ABORT ON), the error leaves the
+--      caller's transaction uncommittable (XACT_STATE -1), so the builder can only roll the whole invoice back. -----------------
+DECLARE @Case INT = 1, @Want NVARCHAR(200), @Name NVARCHAR(200), @Written INT, @State INT;
+WHILE @Case <= 9
+BEGIN
+    SET @Err = NULL; SET @V = NULL; SET @Inv = NULL;
+    BEGIN TRY
+        BEGIN TRAN;
+        IF @Case = 7      -- a share off by more than 1.00
+            EXEC #CMB46_Make 546, N'546:42000:8000:1280:51285:609:1978:2402;547:26000:4000:640:30635:2858:2810:2402', 81920, 68000, 12000, 1920, @Inv OUTPUT, @No OUTPUT;
+        ELSE IF @Case = 5 -- header booking is not a share
+            EXEC #CMB46_Make 546, N'547:42000:8000:1280:51280:609:1978:2402;548:26000:4000:640:30640:2858:2810:2402', 81920, 68000, 12000, 1920, @Inv OUTPUT, @No OUTPUT;
+        ELSE IF @Case = 6 -- a share without a rent head
+            EXEC #CMB46_Make 546, N'546:42000:8000:1280:51280:0:1978:2402;547:26000:4000:640:30640:2858:2810:2402', 81920, 68000, 12000, 1920, @Inv OUTPUT, @No OUTPUT;
+        ELSE IF @Case = 8 -- a share booking with another receivable (568, location 2, 2779)
+            EXEC #CMB46_Make 546, N'546:42000:8000:1280:51280:609:1978:2402;568:26000:4000:640:30640:2858:2810:2402', 81920, 68000, 12000, 1920, @Inv OUTPUT, @No OUTPUT;
+        ELSE
+            EXEC #CMB46_Make 546, @Example, 81920, 68000, 12000, 1920, @Inv OUTPUT, @No OUTPUT;
+
+        IF @Case = 1 BEGIN SET @Name = 'Deposit on the invoice';          SET @Want = '%carries a security deposit%';  UPDATE dbo.WN_Invoices SET SecurityDepositAmount = 1000 WHERE Id = @Inv; END
+        IF @Case = 2 BEGIN SET @Name = 'Shares do not add up to the total'; SET @Want = '%add up to%';                UPDATE dbo.WN_Invoices SET GrandTotal = 81000 WHERE Id = @Inv; END
+        IF @Case = 3 BEGIN SET @Name = 'Posting twice';                    SET @Want = '%already has a voucher%';       EXEC dbo.WN_Invoice_PostCombinedVoucher @InvoiceId = @Inv, @VoucherId = @V OUTPUT; END
+        IF @Case = 4 BEGIN SET @Name = 'No shares';                        SET @Want = '%no booking shares%';           DELETE FROM dbo.WN_InvoiceBookings WHERE InvoiceId = @Inv; END
+        IF @Case = 5 BEGIN SET @Name = 'Header booking not a share';       SET @Want = '%header booking%not one of its shares%'; END
+        IF @Case = 6 BEGIN SET @Name = 'Amount without a ledger account';  SET @Want = '%without a ledger account%'; END
+        IF @Case = 7 BEGIN SET @Name = 'Share off by more than 1.00';      SET @Want = '%do not make its total%'; END
+        IF @Case = 8 BEGIN SET @Name = 'Different receivable accounts';    SET @Want = '%different receivable accounts%'; END
+        IF @Case = 9 BEGIN SET @Name = 'Missing invoice';                  SET @Want = '%does not exist%'; SET @Inv = -1; END
+
+        SET @Written = (SELECT COUNT(*) FROM dbo.Vouchers WHERE RefId = @Inv);   -- after case 3's first post this is 1
+        BEGIN TRY
+            DECLARE @V2 INT;
+            EXEC dbo.WN_Invoice_PostCombinedVoucher @InvoiceId = @Inv, @VoucherId = @V2 OUTPUT;
+        END TRY
+        BEGIN CATCH
+            SET @Err = ERROR_MESSAGE();
+        END CATCH;
+        SET @State = XACT_STATE();
+        INSERT INTO @R (No, Test, Expected, Actual) VALUES (CONCAT('5.', @Case), CONCAT('Refused: ', @Name), 'refused | nothing written | caller must roll back',
+            CONCAT(CASE WHEN @Err LIKE @Want THEN 'refused' ELSE CONCAT('got: ', ISNULL(@Err, 'no error')) END, ' | ',
+                   CASE WHEN (SELECT COUNT(*) FROM dbo.Vouchers WHERE RefId = @Inv) = @Written
+                         AND (SELECT COUNT(*) FROM dbo.CustomerLedger WHERE RefId = @Inv) = @Written THEN 'nothing written' ELSE 'WRITTEN' END, ' | ',
+                   CASE WHEN @State = -1 THEN 'caller must roll back' ELSE CONCAT('XACT_STATE ', @State) END));
+        IF @@TRANCOUNT > 0 ROLLBACK;
+    END TRY
+    BEGIN CATCH
+        SET @Err = ERROR_MESSAGE(); IF @@TRANCOUNT > 0 ROLLBACK;
+        INSERT INTO @R (No, Test, Expected, Actual) VALUES (CONCAT('5.', @Case), CONCAT('Refusal case ', @Case, ' set up'), 'no error', @Err);
+    END CATCH;
+    SET @Case += 1;
+END;
+
+-- ---- Results and leftovers ----------------------------------------------------------------------------------------------------
+SELECT No, Result, Test, Expected, Actual FROM @R ORDER BY TRY_CAST(No AS DECIMAL(5, 2)), No;
+SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM @R WHERE Result = 'FAIL') THEN CONCAT('ALL PASS ', COUNT(*), '/', COUNT(*))
+            ELSE CONCAT('FAILED ', SUM(CASE WHEN Result = 'FAIL' THEN 1 ELSE 0 END), ' of ', COUNT(*)) END AS Summary FROM @R;
+SELECT (SELECT COUNT(*) FROM dbo.WN_Invoices WHERE Notes = N'CMB46 test (rolled back)') AS InvoicesLeft,
+       (SELECT COUNT(*) FROM dbo.WN_InvoiceBookings) AS ShareRowsLeft,
+       (SELECT COUNT(*) FROM dbo.WN_Invoices WHERE BillingPeriodStart = '2030-01-01') AS Jan2030Invoices;
+DROP PROCEDURE #CMB46_Make;

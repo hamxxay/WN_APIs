@@ -293,6 +293,28 @@ It writes `VoucherId` on the invoice.
 
 **Done when:** on SAC400, a hand-made combined invoice gets a voucher that matches the example in design plan section 3, and the integrity checks pass on it.
 
+> **Status 2026-12-15: done on SAC400.** `CMB_42_post_combined_voucher` is deployed with QUOTED_IDENTIFIER on.
+> - **What it does:**
+>   - Copies step D: the same insert procedures, description texts, `Status = 1` and VoucherId on the invoice. The voucher type is 2 for a WHT header booking, otherwise 1. The customer, creator, location, company and branch are resolved as `WN_Invoices_Insert` does, from the header booking.
+>   - Debits the header booking's receivable (from CMB_40) once.
+>   - Credits each share's rent, services income and sales tax heads, as stored on the share. Each account gets one line; lines run in step D's head order, and by share order within a head.
+>   - Copies step 11's rounding for each share: a difference of up to 1.00 goes to that share's rent.
+> - **When it refuses:**
+>   - It refuses before writing anything. As with `WN_Invoices_Insert` (`XACT_ABORT ON`), the error leaves the caller's transaction uncommittable, so the builder can only roll back the whole invoice.
+>   - The refusal cases are listed in the script header. They include different receivables between the share bookings, checked again here.
+> - **Test `CMB_46_test_voucher_rollback`: ALL PASS 20/20**, every case rolled back, nothing left. That includes the invoice number: INV-2026-00600 was free again after each run.
+>   - The design example from section 3 gives a voucher identical to the design table:
+>     - debit 2958: 81,920;
+>     - credits 609: 42,000, 2858: 26,000, 1978: 8,000, 2810: 4,000 and 2402: 1,920.
+>   - The customer ledger has one debit of 81,920 to 2958.
+>   - Integrity checks 1–6 pass on the invoice. All 6 line texts are in the `WN_Invoices_Insert` format, so CMB_41 reads them.
+>   - Same heads produce one line per account. A share 0.40 off goes to its rent. A WHT header gives voucher type 2.
+>   - All 9 refusals give the right message, write nothing, and leave the transaction to be rolled back.
+> - **For 2.5 (the builder):**
+>   - **Pass `@SecurityDepositMonths = 0` to `WN_Invoices_Insert`.** Otherwise it adds the booking's deposit to an invoice when the booking has never been charged one, and the voucher procedure then refuses the invoice.
+>   - **For a WHT customer, the shares must hold the grossed-up amounts.** `WN_Invoices_Insert` grosses up only the header (step 13.0b). The builder must gross up each share the same way and make the header the sum. The test sets the header back by hand.
+>   - Call the voucher procedure in the same transaction, after the shares are written. On an error, roll everything back.
+
 ### 2.5 The builder
 **New:** `WorkNest.API/Services/CombinedInvoicing.cs`, next to `RentScheduleInvoicing.cs`, with `CombinedInvoiceBuilder.TryBillAsync(bookingId, today, mode)`. Mode is either "next month" or "exact period" (for ending a booking, phase 4).
 
