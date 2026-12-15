@@ -55,6 +55,16 @@ Order
                             one, naming it and its bookings, before anything is written (CMB_30 already leaves them out of the
                             list). Needs CMB_01. Built from the SAC400 text: on live, compare it with the live text first.
                             Undo: run _undo_20261215\WN_CustomInvoice_Insert.txt with CREATE changed to CREATE OR ALTER.
+  CMB_65_deposit_share.txt  Security deposit adjustment on a combined invoice (step 4.5): a booking's deposit pays at most its own
+                            share. Adds the function dbo.WN_SDA_CombinedShare; rebuilds index UX_WN_SDA_OpenPerInvoice on
+                            (InvoiceId, BookingId), same name and filter; changes WN_SDA_Context (every booking on a combined invoice
+                            sees it with its share; three new last columns), WN_SDA_Request_Create and WN_SDA_Request_Decide.
+                            Ordinary invoices, refunds and rejections as before. Needs CMB_01 and the SDA / MRQ deposit objects.
+                            Built from the SAC400 texts: on live, compare each with the live text first. The MultiRoom
+                            CHECK_ALL_INSTALLED fingerprint will report these three procedures as changed (expected).
+                            Undo: run _undo_20261215\WN_SDA_Context.txt, WN_SDA_Request_Create.txt and WN_SDA_Request_Decide.txt with
+                            CREATE changed to CREATE OR ALTER, DROP FUNCTION dbo.WN_SDA_CombinedShare, and put the index back as the
+                            header of CMB_65 says.
 
 Checks (they change nothing or roll everything back, except CMB_47 to CMB_62: see below)
   CMB_35_repository_check\    A C# console check of the combined-invoice repository (step 2.2). See the README inside it.
@@ -105,6 +115,8 @@ Checks (they change nothing or roll everything back, except CMB_47 to CMB_62: se
                               transaction that is always rolled back. Expect ALL PASS 51/51.
   CMB_64_custom_invoice_check.txt  Tests the custom invoice replacement with a combined invoice (step 4.4, after CMB_63). Rolled
                               back. Expect ALL PASS 6/6.
+  CMB_66_deposit_share_check\  A C# console test of the deposit adjustment on a combined invoice (step 4.5, after CMB_65). SAC400
+                              ONLY; every case is rolled back. See the README inside. Expect ALL PASS 64/64.
   CMB_INVENTORY.txt           Lists every database object and C# place that reads invoices by booking.
 
 Undo

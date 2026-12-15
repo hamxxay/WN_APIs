@@ -717,6 +717,33 @@ Same change in `BookingRoomEndService` when the invoice it removes is combined.
 The deposit adjustment procedures (MRQ_53 to MRQ_56 text) cap a booking's deposit used on a combined invoice at that booking's share balance.
 - **Done when:** the cap applies on SAC400.
 
+> **Status 2026-12-15: done on SAC400 (script CMB_65).**
+> - **The cap.** New function `dbo.WN_SDA_CombinedShare(invoice, booking, request to leave out)`. What a booking's deposit may pay of a combined invoice is the smaller of:
+>   - its share net of WHT, less its own open or approved requests on the invoice;
+>   - the invoice balance, less the other bookings' pending requests.
+>
+>   It counts what each booking's deposit paid, not the display split of PaidTotal. With the display split, repeated requests from one booking could pay the whole invoice from that one deposit.
+> - **`WN_SDA_Context`.** Every booking on a combined invoice now sees it, not only the header booking, with NetAmount set to its cap. Three new last columns: IsCombined, InvoiceNetAmount, CombinedBookings. A WHT combined invoice is listed only when the booking can pay all of it.
+> - **`WN_SDA_Request_Create`.**
+>   - Any booking on the invoice may ask.
+>   - Today's request asks for the booking's share; a room-end adjust may ask for at most the share.
+>   - Clear refusals, naming the invoice and its bookings: nothing left for this booking, a WHT invoice, and an amount above the share.
+> - **`WN_SDA_Request_Decide`.**
+>   - Re-checks the cap.
+>   - A share payment makes the invoice Partial, with a part receipt and a top-up for that booking alone.
+>   - The last payment renews every booking's access cards, as CMB_32 does.
+> - **Index `UX_WN_SDA_OpenPerInvoice`.** Rebuilt on (InvoiceId, BookingId), keeping its name and filter. The test found that the old index allowed only one open request per invoice. An ordinary invoice still gets one.
+> - **Unchanged:** ordinary invoices, refunds and rejections.
+> - **Undo copies:** `_undo_20261215/WN_SDA_Context.txt`, `WN_SDA_Request_Create.txt` and `WN_SDA_Request_Decide.txt`.
+> - **`CMB_66_deposit_share_check` on SAC400: ALL PASS 64/64, every case rolled back.**
+>   - Two bookings pay their shares in turn.
+>   - A cash payment between request and approval is caught.
+>   - Room-end adjusts below and above the share.
+>   - Deposit too small, a WHT invoice, a booking not on the invoice, nothing left.
+>   - The WHT split adds up exactly.
+>   - Refund and reject work as before.
+>   - Nothing was kept. Integrity is identical to the baseline.
+
 ### 4.6 One-time discount
 - Find how a one-time discount reaches an invoice in the billing job today.
 - Make it reduce only its own booking's share, and keep the voucher balanced.

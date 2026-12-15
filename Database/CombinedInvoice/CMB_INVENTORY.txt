@@ -72,7 +72,7 @@ B. PER-BOOKING AMOUNT  (use the booking's share; phase 3, step 3.5)
     C#: InvoiceController line 680 (invoice PDF "Offer applied"), line 755 (invoice detail), line 1464 (approval queue),
         StatementInvoicePdfGenerator line 447: one offer line per invoice; for a combined invoice, per booking section.
     WN_Invoice_CreateRecurring line 316 writes the record (single bookings only; never on a combined invoice).
-  WN_SDA_Context                               deposit adjustment context: cap at the share (step 4.5)
+  WN_SDA_Context                               deposit adjustment context: cap at the share (step 4.5, done: CMB_65)
   WN_Customers_GetOverview                     invoices of the customer's bookings (finds it by user too; amounts per booking)
   C#: DbRepository.cs line 2140 BookingPaidApplySql: "amount paid on a booking", used by the customer cancel check and
       GET booking/my.
@@ -115,7 +115,8 @@ Ledger and receipts: no change, because bookings on one invoice always share one
   WN_OneBill_ClaimInvoice, WN_OneBill_GetPending
 Refuse or limit for a combined invoice
   WN_CustomInvoice_Insert        refuse replacing a combined invoice (step 4.4)
-  WN_SDA_Request_Create          checks the invoice belongs to the request's booking: accept any booking on the invoice (step 4.5)
+  WN_SDA_Request_Create          checks the invoice belongs to the request's booking: accept any booking on the invoice (step 4.5, done:
+                                 CMB_65; WN_SDA_Request_Decide re-checks the cap, index UX_WN_SDA_OpenPerInvoice now per booking)
 Makes its own invoice for one booking (never combined): no change
   WN_Invoices_Insert, WN_CreateAdvanceInvoice, WN_CreateCustomInvoice, WN_CreateSurchargeInvoice, WN_NoticeSettlement_Save
   C#: DbRepository.cs InsertBookingAsync lines 1641-1672 and 1751 (the new booking's own first invoice, at booking time)
