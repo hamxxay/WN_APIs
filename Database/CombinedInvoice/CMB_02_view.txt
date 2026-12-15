@@ -1,0 +1,96 @@
+-- =====================================================================================================================
+-- CMB_02 Combined invoice: dbo.WN_vw_InvoiceBookings, "which invoices cover this booking".
+--   One row per (invoice, booking it covers):
+--     - an invoice with share rows (dbo.WN_InvoiceBookings, a combined invoice): one row per share;
+--     - any other invoice with a BookingId: one row, as the invoice itself.
+--   The view has EVERY column of dbo.WN_Invoices, with the same names, so a "which invoices cover this booking" query
+--   changes only its FROM (dbo.WN_Invoices i  ->  dbo.WN_vw_InvoiceBookings i). Three columns mean the covered booking:
+--     BookingId                              the booking covered (on a combined invoice: the share's booking)
+--     BillingPeriodStart / BillingPeriodEnd  that booking's months on the invoice
+--   All other columns are the invoice's own (GrandTotal, PaidTotal, StatusId... are the WHOLE invoice). Added columns:
+--     ShareTotal       this booking's part of the total (= GrandTotal on an ordinary invoice)
+--     IsCombined       1 = a combined invoice
+--     HeaderBookingId  WN_Invoices.BookingId (the first booking of a combined invoice)
+--   With no share rows (before the switch is on) the view returns exactly the invoices with a BookingId, unchanged.
+--   The column list is read from dbo.WN_Invoices when the script runs, so the view matches the database it is run on.
+--   Run this script again after a column is added to dbo.WN_Invoices.
+-- Needs CMB_01. No stored procedure is changed.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch (no GO).
+-- The last grids are the check: RowsMatch = 1, and both "difference" counts = 0 while no combined invoice exists.
+-- To undo: DROP VIEW dbo.WN_vw_InvoiceBookings;   (only after every procedure that reads it is put back: see _undo_)
+-- =====================================================================================================================
+SET NOCOUNT ON;
+
+IF OBJECT_ID(N'dbo.WN_InvoiceBookings', N'U') IS NULL
+BEGIN
+    RAISERROR(N'Run CMB_01_tables first: dbo.WN_InvoiceBookings is missing.', 16, 1);
+    RETURN;
+END;
+
+-- Before: 1 = the view is already there (this run replaces it).
+SELECT CASE WHEN OBJECT_ID(N'dbo.WN_vw_InvoiceBookings', N'V') IS NOT NULL THEN 1 ELSE 0 END AS Has_View_Before;
+
+DECLARE @PeriodType SYSNAME =
+    (SELECT TYPE_NAME(c.user_type_id) FROM sys.columns c WHERE c.object_id = OBJECT_ID(N'dbo.WN_Invoices') AND c.name = N'BillingPeriodStart');
+
+DECLARE @SharedCols NVARCHAR(MAX), @PlainCols NVARCHAR(MAX);
+
+-- Combined invoices: the share's booking and months in place of the header's.
+SELECT @SharedCols = STRING_AGG(CAST(
+           CASE c.name
+               WHEN N'BookingId'          THEN N'ib.BookingId AS BookingId'
+               WHEN N'BillingPeriodStart' THEN N'CAST(ib.PeriodStart AS ' + @PeriodType + N') AS BillingPeriodStart'
+               WHEN N'BillingPeriodEnd'   THEN N'CAST(ib.PeriodEnd AS ' + @PeriodType + N') AS BillingPeriodEnd'
+               ELSE N'i.' + QUOTENAME(c.name)
+           END AS NVARCHAR(MAX)), N', ') WITHIN GROUP (ORDER BY c.column_id),
+       @PlainCols = STRING_AGG(CAST(N'i.' + QUOTENAME(c.name) AS NVARCHAR(MAX)), N', ') WITHIN GROUP (ORDER BY c.column_id)
+FROM sys.columns c
+WHERE c.object_id = OBJECT_ID(N'dbo.WN_Invoices');
+
+DECLARE @Sql NVARCHAR(MAX) = N'CREATE OR ALTER VIEW dbo.WN_vw_InvoiceBookings
+AS
+-- CMB_02: which invoices cover which booking (see Database/CombinedInvoice/CMB_02_view.txt). Built from the columns of
+-- dbo.WN_Invoices when the script was run.
+SELECT ' + @SharedCols + N',
+       CAST(ib.Total AS DECIMAL(18, 4)) AS ShareTotal,
+       CAST(1 AS BIT)                   AS IsCombined,
+       i.BookingId                      AS HeaderBookingId
+FROM dbo.WN_InvoiceBookings ib
+JOIN dbo.WN_Invoices i ON i.Id = ib.InvoiceId
+UNION ALL
+SELECT ' + @PlainCols + N',
+       CAST(i.GrandTotal AS DECIMAL(18, 4)) AS ShareTotal,
+       CAST(0 AS BIT)                       AS IsCombined,
+       i.BookingId                          AS HeaderBookingId
+FROM dbo.WN_Invoices i
+WHERE i.BookingId IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WHERE ib.InvoiceId = i.Id);';
+
+EXEC sys.sp_executesql @Sql;
+
+-- After: the check.
+--   RowsMatch = 1: the view has one row per invoice with a BookingId, plus one per share row of a combined invoice.
+DECLARE @Invoices INT = (SELECT COUNT(*) FROM dbo.WN_Invoices WHERE BookingId IS NOT NULL);
+DECLARE @CombinedInvoices INT = (SELECT COUNT(DISTINCT InvoiceId) FROM dbo.WN_InvoiceBookings);
+DECLARE @Shares INT = (SELECT COUNT(*) FROM dbo.WN_InvoiceBookings);
+DECLARE @ViewRows INT = (SELECT COUNT(*) FROM dbo.WN_vw_InvoiceBookings);
+
+SELECT @Invoices AS InvoicesWithBooking, @CombinedInvoices AS CombinedInvoices, @Shares AS ShareRows, @ViewRows AS ViewRows,
+       CASE WHEN @ViewRows = @Invoices - (SELECT COUNT(*) FROM dbo.WN_Invoices i WHERE i.BookingId IS NOT NULL
+                                           AND EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WHERE ib.InvoiceId = i.Id))
+                              + @Shares
+            THEN 1 ELSE 0 END AS RowsMatch;
+
+-- Ordinary invoices must come through the view unchanged, every column. Both counts must be 0.
+DECLARE @Cmp NVARCHAR(MAX) = N'
+SELECT
+  (SELECT COUNT(*) FROM (SELECT ' + @PlainCols + N' FROM dbo.WN_vw_InvoiceBookings i WHERE i.IsCombined = 0
+                         EXCEPT
+                         SELECT ' + @PlainCols + N' FROM dbo.WN_Invoices i WHERE i.BookingId IS NOT NULL
+                           AND NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WHERE ib.InvoiceId = i.Id)) d) AS InViewNotInTable,
+  (SELECT COUNT(*) FROM (SELECT ' + @PlainCols + N' FROM dbo.WN_Invoices i WHERE i.BookingId IS NOT NULL
+                           AND NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WHERE ib.InvoiceId = i.Id)
+                         EXCEPT
+                         SELECT ' + @PlainCols + N' FROM dbo.WN_vw_InvoiceBookings i WHERE i.IsCombined = 0) d) AS InTableNotInView;';
+EXEC sys.sp_executesql @Cmp;

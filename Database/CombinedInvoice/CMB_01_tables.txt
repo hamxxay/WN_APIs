@@ -1,0 +1,80 @@
+-- =====================================================================================================================
+-- CMB_01 Combined invoice: tables, columns and the switch. Safe to run again: every step checks first.
+--   1. dbo.WN_InvoiceBookings (new): one row per booking on a combined invoice (its "share"). Rows exist only for combined
+--      invoices; ordinary invoices get none. Unique on (InvoiceId, BookingId). Deleting an invoice deletes its shares,
+--      as it already deletes its lines (FK_WN_InvoiceLines_Invoice is ON DELETE CASCADE).
+--   2. dbo.WN_InvoiceLines.BookingId (new, NULL): the booking a line belongs to, so the PDF can put it in that booking's section.
+--   3. dbo.WN_Customers.KeepInvoicesSeparate (new, BIT NOT NULL DEFAULT 0): staff tick it to keep a customer's invoices separate.
+--   4. dbo.WN_BillingSettings row CombineInvoices = 'false' (the system switch), only when the row is missing.
+-- No stored procedure is changed; nothing existing is dropped or rewritten. With the switch off and no share rows,
+-- everything works exactly as before.
+-- The API works WITHOUT this script: it checks the catalog and bills as today until the script has run.
+-- Run order: CMB_01, then CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch (no GO).
+-- The first grid shows what exists now (save it as your record); the last grid shows the result (all 1).
+-- To undo (only while no combined invoice exists):
+--   DROP TABLE dbo.WN_InvoiceBookings;
+--   ALTER TABLE dbo.WN_InvoiceLines DROP COLUMN BookingId;
+--   ALTER TABLE dbo.WN_Customers DROP CONSTRAINT DF_WN_Customers_KeepInvoicesSeparate;
+--   ALTER TABLE dbo.WN_Customers DROP COLUMN KeepInvoicesSeparate;
+--   DELETE FROM dbo.WN_BillingSettings WHERE SettingKey = N'CombineInvoices';
+-- =====================================================================================================================
+-- Before (save this grid): 1 = already there
+SELECT CASE WHEN OBJECT_ID(N'dbo.WN_InvoiceBookings', N'U') IS NOT NULL THEN 1 ELSE 0 END              AS Has_WN_InvoiceBookings,
+       CASE WHEN COL_LENGTH(N'dbo.WN_InvoiceLines', N'BookingId') IS NOT NULL THEN 1 ELSE 0 END          AS Has_InvoiceLines_BookingId,
+       CASE WHEN COL_LENGTH(N'dbo.WN_Customers', N'KeepInvoicesSeparate') IS NOT NULL THEN 1 ELSE 0 END  AS Has_Customers_KeepInvoicesSeparate,
+       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WHERE SettingKey = N'CombineInvoices') THEN 1 ELSE 0 END AS Has_CombineInvoices_Setting;
+
+-- 1. The share table.
+IF OBJECT_ID(N'dbo.WN_InvoiceBookings', N'U') IS NULL
+    CREATE TABLE dbo.WN_InvoiceBookings (
+        Id               INT IDENTITY(1, 1) NOT NULL CONSTRAINT PK_WN_InvoiceBookings PRIMARY KEY,
+        InvoiceId        INT            NOT NULL CONSTRAINT FK_WN_InvoiceBookings_Invoice REFERENCES dbo.WN_Invoices (Id) ON DELETE CASCADE,
+        BookingId        INT            NOT NULL CONSTRAINT FK_WN_InvoiceBookings_Booking REFERENCES dbo.WN_Bookings (Id),
+        SortOrder        INT            NOT NULL,
+        PeriodStart      DATE           NOT NULL,   -- this booking's months on the invoice
+        PeriodEnd        DATE           NOT NULL,
+        Rent             DECIMAL(18, 2) NOT NULL,   -- rent before discount, including the service charge part (as the schedule's RoomRent + ServiceCharge)
+        Discount         DECIMAL(18, 2) NOT NULL,   -- schedule discount + one-time discount
+        OfferDiscount    DECIMAL(18, 2) NOT NULL CONSTRAINT DF_WN_InvoiceBookings_OfferDiscount DEFAULT (0),
+        ServiceCharge    DECIMAL(18, 2) NOT NULL,   -- credited to this booking's services income head
+        RoomRentExclTax  DECIMAL(18, 2) NOT NULL,   -- rent without the service charge, credited to this booking's rent head
+        Tax              DECIMAL(18, 2) NOT NULL,   -- credited to this booking's sales tax head
+        TransferCredit   DECIMAL(18, 2) NOT NULL CONSTRAINT DF_WN_InvoiceBookings_TransferCredit DEFAULT (0),
+        Total            DECIMAL(18, 2) NOT NULL,   -- this booking's part of the invoice total; the shares add up to the header
+        RentAccountId    INT            NULL,       -- the heads this share was posted to (audit and integrity check)
+        ServicesIncomeId INT            NULL,
+        SalesTaxId       INT            NULL,
+        CreatedOn        DATETIME2(3)   NOT NULL CONSTRAINT DF_WN_InvoiceBookings_CreatedOn DEFAULT (SYSUTCDATETIME()),
+        CONSTRAINT UQ_WN_InvoiceBookings_Invoice_Booking UNIQUE (InvoiceId, BookingId),
+        CONSTRAINT CK_WN_InvoiceBookings_Period CHECK (PeriodEnd >= PeriodStart)
+    );
+
+-- "Which invoices cover this booking": the view (CMB_02) reads shares by booking.
+IF OBJECT_ID(N'dbo.WN_InvoiceBookings', N'U') IS NOT NULL
+   AND NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_InvoiceBookings') AND name = N'IX_WN_InvoiceBookings_BookingId')
+    CREATE NONCLUSTERED INDEX IX_WN_InvoiceBookings_BookingId
+        ON dbo.WN_InvoiceBookings (BookingId) INCLUDE (InvoiceId, PeriodStart, PeriodEnd, Total);
+
+-- 2. The booking of each invoice line (NULL on every existing line).
+IF COL_LENGTH(N'dbo.WN_InvoiceLines', N'BookingId') IS NULL
+    ALTER TABLE dbo.WN_InvoiceLines ADD BookingId INT NULL;
+
+-- 3. The per-customer option.
+IF COL_LENGTH(N'dbo.WN_Customers', N'KeepInvoicesSeparate') IS NULL
+    ALTER TABLE dbo.WN_Customers ADD KeepInvoicesSeparate BIT NOT NULL CONSTRAINT DF_WN_Customers_KeepInvoicesSeparate DEFAULT (0);
+
+-- 4. The system switch, off.
+IF NOT EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WHERE SettingKey = N'CombineInvoices')
+    INSERT INTO dbo.WN_BillingSettings (SettingKey, SettingValue, Description)
+    VALUES (N'CombineInvoices', N'false',
+            N'true = monthly invoices of a customer''s bookings at one location are combined into one invoice (Tasks/combined_invoice_plan.md).');
+
+-- After: every column should be 1, and CombineInvoices should be false.
+SELECT CASE WHEN OBJECT_ID(N'dbo.WN_InvoiceBookings', N'U') IS NOT NULL THEN 1 ELSE 0 END              AS Has_WN_InvoiceBookings,
+       CASE WHEN EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_InvoiceBookings') AND name = N'IX_WN_InvoiceBookings_BookingId') THEN 1 ELSE 0 END AS Has_Share_BookingId_Index,
+       CASE WHEN COL_LENGTH(N'dbo.WN_InvoiceLines', N'BookingId') IS NOT NULL THEN 1 ELSE 0 END          AS Has_InvoiceLines_BookingId,
+       CASE WHEN COL_LENGTH(N'dbo.WN_Customers', N'KeepInvoicesSeparate') IS NOT NULL THEN 1 ELSE 0 END  AS Has_Customers_KeepInvoicesSeparate,
+       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WHERE SettingKey = N'CombineInvoices') THEN 1 ELSE 0 END AS Has_CombineInvoices_Setting,
+       (SELECT SettingValue FROM dbo.WN_BillingSettings WHERE SettingKey = N'CombineInvoices')        AS CombineInvoices;
