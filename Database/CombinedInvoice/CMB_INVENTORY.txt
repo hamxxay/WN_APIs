@@ -76,8 +76,9 @@ B. PER-BOOKING AMOUNT  (use the booking's share; phase 3, step 3.5)
   WN_Customers_GetOverview                     invoices of the customer's bookings (finds it by user too; amounts per booking)
   C#: DbRepository.cs line 2140 BookingPaidApplySql: "amount paid on a booking", used by the customer cancel check and
       GET booking/my.
-  OPEN QUESTION (owner): a combined invoice has one PaidTotal. For a per-booking "paid" figure, the plan proposes
+  DECIDED (owner, 15 Dec 2026): a combined invoice has one PaidTotal. The per-booking "paid" figure is
       paid x (share total / invoice total), for display only, never posted. Each booking is fully paid when the invoice is.
+      It is worked out in one place: the view dbo.WN_vw_BookingInvoiceShares (CMB_56, step 3.5).
 
 ---------------------------------------------------------------------------------------------------------------------
 C. TOTALS OR LISTS BY CUSTOMER / LOCATION  (no change; checked by build plan test 5.7)

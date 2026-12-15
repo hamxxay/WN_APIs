@@ -1,0 +1,18 @@
+CREATE PROCEDURE [dbo].[WN_GetBookingBillingSummary]
+    @BookingId INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT 
+        b.Id AS BookingId,
+        ISNULL(b.SubtotalAmount, 420000.00) AS TotalContractRent,
+        ISNULL((SELECT SUM(GrandTotal) FROM dbo.WN_Invoices WHERE BookingId = b.Id AND InvoiceTypeId IN (1,2,6) AND ISNULL(StatusId, 0) NOT IN (5, 40)), 0.00) AS RentInvoiced,
+        ISNULL((SELECT SUM(PaidTotal) FROM dbo.WN_Invoices WHERE BookingId = b.Id AND InvoiceTypeId IN (1,2,6) AND ISNULL(StatusId, 0) NOT IN (5, 40)), 0.00) AS RentPaid,
+        ISNULL((SELECT SUM(PaidTotal) FROM dbo.WN_Invoices WHERE BookingId = b.Id AND InvoiceTypeId = 2 AND ISNULL(StatusId, 0) NOT IN (5, 40)), 0.00) AS AdvanceRentPaid,
+        ISNULL(b.SecurityDepositRequired, 0.00) AS SecurityDepositRequired,
+        ISNULL((SELECT SUM(SecurityDepositAmount) FROM dbo.WN_Invoices WHERE BookingId = b.Id AND ISNULL(StatusId, 0) NOT IN (5, 40)), 0.00) AS SecurityDepositInvoiced,
+        ISNULL(b.SecurityDepositPaid, 0.00) AS SecurityDepositPaid,
+        (ISNULL(b.SecurityDepositRequired, 0.00) - ISNULL(b.SecurityDepositPaid, 0.00)) AS SecurityDepositOutstanding
+    FROM dbo.WN_Bookings b
+    WHERE b.Id = @BookingId;
+END;

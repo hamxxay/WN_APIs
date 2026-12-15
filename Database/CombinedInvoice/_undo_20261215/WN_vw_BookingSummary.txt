@@ -1,0 +1,372 @@
+-- ==============================================================================
+-- 15. dbo.WN_vw_BookingSummary (ALTERED VIEW)
+-- Ensures CustomerEmail and UserEmail are sourced ONLY from dbo.WN_Customers (cust.Email).
+-- ==============================================================================
+CREATE   VIEW [dbo].[WN_vw_BookingSummary] AS
+    SELECT
+        b.Id                      AS BookingId,
+        b.IdGUID                  AS BookingPublicId,
+        b.IdGUID                  AS BookingIdGuid,
+        b.StartOn                 AS StartOn,
+        b.StartOn                 AS ContractStartDate,
+        b.EndOn                   AS EndOn,
+        b.EndOn                   AS ContractEndDate,
+        b.BookingStatusId,
+        bs.Code                   AS BookingStatusCode,
+        bs.Label                  AS BookingStatusLabel,
+        b.Notes,
+        b.CancelReason,
+        b.CreatedOn               AS BookedOn,
+        u.Id                      AS UserId,
+        u.IdGUID                  AS UserPublicId,
+        u.IdGUID                  AS UserIdGuid,
+        COALESCE(
+            NULLIF(RTRIM(LTRIM(cust.Company)), ''),
+            NULLIF(RTRIM(LTRIM(ISNULL(cust.FirstName, '') + ' ' + ISNULL(cust.LastName, ''))), ''),
+            NULLIF(u.Name, ''),
+            'Customer'
+        )                         AS UserName,
+        cust.Email                AS UserEmail,
+        COALESCE(
+            NULLIF(RTRIM(LTRIM(cust.Company)), ''),
+            NULLIF(RTRIM(LTRIM(ISNULL(cust.FirstName, '') + ' ' + ISNULL(cust.LastName, ''))), ''),
+            NULLIF(u.Name, ''),
+            'Customer'
+        )                         AS CustomerName,
+        cust.Company              AS CustomerCompany,
+        cust.Email                AS CustomerEmail,
+        b.CustomerCode            AS CustomerCode,
+        cust.PhoneNumber          AS CustomerPhone,
+        s.Id                      AS SpaceId,
+        s.IdGUID                  AS SpacePublicId,
+        s.IdGUID                  AS SpaceIdGuid,
+        s.Code                    AS SpaceCode,
+        ISNULL(NULLIF(s.Code, ''), s.Name) AS SpaceNumber,
+        s.Name                    AS SpaceName,
+        s.Capacity                AS SpaceCapacity,
+        st.Id                     AS SpaceTypeId,
+        st.Name                   AS SpaceTypeName,
+        l.Id                      AS LocationId,
+        l.Name                    AS LocationName,
+        br.Id                     AS BranchId,
+        br.[Description]          AS BranchName,
+        co.Id                     AS CompanyId,
+        co.CompanyName            AS CompanyName,
+        ISNULL(sp.SeatPrice, 0.0) AS SeatPrice,
+        CASE
+          WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+          THEN DATEDIFF(month, b.StartOn, b.EndOn)
+          ELSE 1
+        END AS NumberOfMonths,
+        CASE
+          WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+          THEN DATEDIFF(month, b.StartOn, b.EndOn)
+          ELSE 1
+        END AS ContractDuration,
+        CAST(
+          COALESCE(
+            NULLIF(b.MonthlyRent, 0.0),
+            NULLIF(
+              CASE
+                WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private')
+                THEN sp.SeatPrice * s.Capacity
+                ELSE sp.SeatPrice
+              END, 0.0),
+            CASE
+              WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+              THEN NULLIF(b.SubtotalAmount, 0.0) / DATEDIFF(month, b.StartOn, b.EndOn)
+              ELSE NULLIF(b.SubtotalAmount, 0.0)
+            END,
+            NULLIF(b.TotalAmount, 0.0),
+            35000.00
+          ) AS DECIMAL(18,2)
+        ) AS MonthlyRent,
+        CASE
+          WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private')
+          THEN ISNULL(sp.SeatPrice * s.Capacity, 0.0)
+          ELSE ISNULL(sp.SeatPrice, 0.0)
+        END AS RoomPrice,
+        COALESCE(
+          NULLIF(b.BillingPeriodMonths, 0),
+          NULLIF(b.AdvanceRentMonths, 0),
+          NULLIF(inv_meta.BillingPeriodMonths, 0),
+          CASE
+            WHEN bp.Code = 'Quarterly' OR bp.Code = '3 Months' OR bp.Label LIKE '%3 Month%' THEN 3
+            WHEN bp.Code = 'SemiAnnual' OR bp.Code = '6 Months' OR bp.Label LIKE '%6 Month%' THEN 6
+            WHEN bp.Code = 'BiMonthly' OR bp.Code = '2 Months' OR bp.Label LIKE '%2 Month%' THEN 2
+            WHEN bp.Code = 'Annual' OR bp.Code = '12 Months' OR bp.Label LIKE '%12 Month%' THEN 12
+            WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private', 'SharedSpace', 'Shared') THEN 3
+            ELSE 1
+          END
+        ) AS BillingPeriodMonths,
+        COALESCE(
+          bp.Code,
+          CASE
+            WHEN COALESCE(NULLIF(b.BillingPeriodMonths, 0), NULLIF(b.AdvanceRentMonths, 0), 3) = 3 THEN 'Quarterly'
+            WHEN COALESCE(NULLIF(b.BillingPeriodMonths, 0), NULLIF(b.AdvanceRentMonths, 0), 3) = 6 THEN 'SemiAnnual'
+            WHEN COALESCE(NULLIF(b.BillingPeriodMonths, 0), NULLIF(b.AdvanceRentMonths, 0), 3) = 12 THEN 'Annual'
+            ELSE 'Monthly'
+          END
+        ) AS BillingPeriodCode,
+        COALESCE(
+          bp.Label,
+          CAST(COALESCE(NULLIF(b.BillingPeriodMonths, 0), NULLIF(b.AdvanceRentMonths, 0), NULLIF(inv_meta.BillingPeriodMonths, 0), 3) AS NVARCHAR(10)) + ' Month(s)'
+        ) AS BillingPeriodLabel,
+        COALESCE(
+          bp.Label,
+          CAST(COALESCE(NULLIF(b.BillingPeriodMonths, 0), NULLIF(b.AdvanceRentMonths, 0), NULLIF(inv_meta.BillingPeriodMonths, 0), 3) AS NVARCHAR(10)) + ' Month(s)'
+        ) AS BillingPeriod,
+        CAST(sdv.SecurityDepositValue AS DECIMAL(18,2)) AS SecurityDeposit,
+        CAST(
+          (
+            COALESCE(
+              NULLIF(b.MonthlyRent, 0.0),
+              NULLIF(
+                CASE
+                  WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private')
+                  THEN sp.SeatPrice * s.Capacity
+                  ELSE sp.SeatPrice
+                END, 0.0),
+              CASE
+                WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+                THEN NULLIF(b.SubtotalAmount, 0.0) / DATEDIFF(month, b.StartOn, b.EndOn)
+                ELSE NULLIF(b.SubtotalAmount, 0.0)
+              END,
+              NULLIF(b.TotalAmount, 0.0),
+              35000.00
+            ) * COALESCE(
+                  NULLIF(b.BillingPeriodMonths, 0),
+                  NULLIF(b.AdvanceRentMonths, 0),
+                  NULLIF(inv_meta.BillingPeriodMonths, 0),
+                  CASE
+                    WHEN bp.Code = 'Quarterly' OR bp.Code = '3 Months' OR bp.Label LIKE '%3 Month%' THEN 3
+                    WHEN bp.Code = 'SemiAnnual' OR bp.Code = '6 Months' OR bp.Label LIKE '%6 Month%' THEN 6
+                    WHEN bp.Code = 'BiMonthly' OR bp.Code = '2 Months' OR bp.Label LIKE '%2 Month%' THEN 2
+                    WHEN bp.Code = 'Annual' OR bp.Code = '12 Months' OR bp.Label LIKE '%12 Month%' THEN 12
+                    WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private', 'SharedSpace', 'Shared') THEN 3
+                    ELSE 1
+                  END
+                )
+          ) * (1.0 - (ISNULL(b.DiscountPercentage, 0.0) / 100.0))
+          AS DECIMAL(18,2)
+        ) AS CurrentCycleAmount,
+        CASE WHEN bx.IsMeeting = 1 THEN
+        CAST(
+              ISNULL(
+                NULLIF(b.TotalAmount, 0.0),
+                (
+                  (
+                    COALESCE(
+                      NULLIF(b.MonthlyRent, 0.0),
+                      NULLIF(
+                        CASE
+                          WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private')
+                          THEN sp.SeatPrice * s.Capacity
+                          ELSE sp.SeatPrice
+                        END, 0.0),
+                      CASE
+                        WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+                        THEN NULLIF(b.SubtotalAmount, 0.0) / DATEDIFF(month, b.StartOn, b.EndOn)
+                        ELSE NULLIF(b.SubtotalAmount, 0.0)
+                      END,
+                      35000.00
+                    ) * CASE
+                          WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+                          THEN DATEDIFF(month, b.StartOn, b.EndOn)
+                          ELSE 1
+                        END
+                  ) * (1.0 - (ISNULL(b.DiscountPercentage, 0.0) / 100.0))
+                ) + sdv.SecurityDepositValue
+              ) AS DECIMAL(18,2)
+            )
+        ELSE CAST(bx.MonthlyRentValue * bx.ContractMonths * bx.RentFactor AS DECIMAL(18,2))
+        END AS TotalContractAmount,
+        ISNULL(b.TotalAmount, 0.0) AS TotalAmount,
+        CAST(ISNULL(inv_paid.PaidTotal, 0.0) AS DECIMAL(18,2)) AS TotalPaidAmount,
+        CASE WHEN bx.IsMeeting = 1 THEN
+        CAST(
+              CASE
+                WHEN ISNULL(
+                       NULLIF(b.TotalAmount, 0.0),
+                       ((ISNULL(NULLIF(CASE WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private') THEN ISNULL(sp.SeatPrice * s.Capacity, 0.0) ELSE ISNULL(sp.SeatPrice, 0.0) END, 0.0), 35000.00) * CASE WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0 THEN DATEDIFF(month, b.StartOn, b.EndOn) ELSE 1 END) * (1.0 - (ISNULL(b.DiscountPercentage, 0.0) / 100.0))) + sdv.SecurityDepositValue
+                     ) - ISNULL(inv_paid.PaidTotal, 0.0) > 0
+                THEN ISNULL(
+                       NULLIF(b.TotalAmount, 0.0),
+                       ((ISNULL(NULLIF(CASE WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private') THEN ISNULL(sp.SeatPrice * s.Capacity, 0.0) ELSE ISNULL(sp.SeatPrice, 0.0) END, 0.0), 35000.00) * CASE WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0 THEN DATEDIFF(month, b.StartOn, b.EndOn) ELSE 1 END) * (1.0 - (ISNULL(b.DiscountPercentage, 0.0) / 100.0))) + sdv.SecurityDepositValue
+                     ) - ISNULL(inv_paid.PaidTotal, 0.0)
+                ELSE 0.0
+              END AS DECIMAL(18,2)
+            )
+        WHEN bx.IsVoid = 1 THEN CAST(0 AS DECIMAL(18,2))
+        ELSE CAST(ISNULL(inv_bill.Outstanding, 0) + bu.UnbilledMonths * bx.MonthlyRentValue * bx.RentFactor AS DECIMAL(18,2))
+        END AS BalanceLeft,
+        CAST(CASE
+            WHEN bx.IsVoid = 1 OR bx.IsMeeting = 1 THEN NULL
+            WHEN inv_bill.FirstUnpaidDueOn IS NOT NULL THEN inv_bill.FirstUnpaidDueOn
+            WHEN ISNULL(inv_bill.InvoiceCount, 0) = 0 AND bx.IsPending = 1
+            THEN COALESCE(CASE WHEN b.ValidityDate > ch.ValidUntil OR ch.ValidUntil IS NULL THEN b.ValidityDate ELSE ch.ValidUntil END, bnd.NextBilling)
+            ELSE bnd.NextBilling
+        END AS DATETIME2) AS NextBillDueDate,
+        CAST(CASE WHEN bx.IsVoid = 1 OR bx.IsMeeting = 1 THEN NULL ELSE bnd.NextBilling END AS DATETIME2) AS NextBillingDate,
+        ISNULL(b.DiscountPercentage, 0.0) AS DiscountPercentage,
+        ISNULL(b.DiscountAmount, 0.0)     AS DiscountAmount,
+        ISNULL(b.SubtotalAmount, 0.0)     AS SubtotalAmount,
+        COALESCE(b.ChallanNumber, ch.ChallanNumber) AS ChallanNumber,
+        COALESCE(b.ValidityDate, ch.ValidUntil)     AS ChallanValidUntil,
+        ISNULL(ch.StatusId, 1)                      AS ChallanStatusId,
+        ISNULL(b.SecurityDepositMonths, 0)          AS SecurityDepositMonths,
+        ISNULL(b.SecurityDepositRequired, 0.00)     AS SecurityDepositRequired,
+        ISNULL(b.SecurityDepositPaid, 0.00)         AS SecurityDepositPaid,
+        ISNULL(b.AdvanceRentMonths, 1)              AS AdvanceRentMonths,
+        CAST(2 AS INT) AS BillingRulesVersion,
+        CAST(CASE WHEN bx.IsMeeting = 1 OR bx.IsVoid = 1 THEN 1
+                  WHEN b.StartOn IS NULL OR b.EndOn IS NULL THEN 0
+                  WHEN inv_bill.LastPeriodEnd IS NOT NULL THEN 1
+                  WHEN ISNULL(inv_bill.InvoiceCount, 0) = 0 AND bx.IsPending = 1 THEN 1
+                  ELSE 0 END AS BIT) AS BillingFiguresKnown
+    FROM dbo.WN_Bookings b WITH (NOLOCK)
+    LEFT JOIN dbo.WN_BookingStatuses bs WITH (NOLOCK) ON bs.Id = b.BookingStatusId
+    LEFT JOIN dbo.WN_Customers cust WITH (NOLOCK) ON (cust.Code = b.CustomerCode OR (b.CustomerCode IS NULL AND cust.UserId = b.UserId))
+    LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
+    LEFT JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId
+    LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
+    LEFT JOIN dbo.Branches br WITH (NOLOCK) ON br.Id = l.BranchId
+    LEFT JOIN dbo.Company co WITH (NOLOCK) ON co.Id = br.CompanyId
+    LEFT JOIN dbo.WN_SpacePricing sp WITH (NOLOCK) ON sp.Id = b.PricingId
+    LEFT JOIN dbo.WN_BillingPeriods bp WITH (NOLOCK) ON bp.Id = sp.BillingPeriodId
+    OUTER APPLY (
+        SELECT TOP 1
+            i.BillingPeriodMonths,
+            i.SecurityDepositAmount
+        FROM dbo.WN_Invoices i WITH (NOLOCK)
+        WHERE i.BookingId = b.Id
+        ORDER BY i.Id ASC
+    ) inv_meta
+    OUTER APPLY (
+        SELECT
+            SUM(i.PaidTotal) AS PaidTotal,
+            COUNT(CASE WHEN i.StatusId = 2 THEN 1 END) AS PaidCyclesCount
+        FROM dbo.WN_Invoices i WITH (NOLOCK)
+        WHERE i.BookingId = b.Id AND ISNULL(i.StatusId, 0) NOT IN (5, 40)
+    ) inv_paid
+    OUTER APPLY (
+        SELECT TOP 1
+            bc.ChallanNumber,
+            bc.ValidUntil,
+            bc.StatusId
+        FROM dbo.WN_Challans bc WITH (NOLOCK)
+        WHERE bc.BookingId = b.Id
+        ORDER BY bc.Id DESC
+    ) ch
+    OUTER APPLY (
+        SELECT
+            MAX(i.BillingPeriodEnd) AS LastPeriodEnd,
+            COUNT(1) AS InvoiceCount,
+            SUM(CASE WHEN x.Bal >= 1 THEN x.Bal ELSE 0 END) AS Outstanding,
+            MIN(CASE WHEN x.Bal >= 1 THEN i.DueOn END) AS FirstUnpaidDueOn
+        FROM dbo.WN_Invoices i WITH (NOLOCK)
+        CROSS APPLY (
+            SELECT CAST(CASE
+                WHEN ISNULL(i.StatusId, 0) = 2 THEN 0
+                WHEN ISNULL(i.StatusId, 0) > 5 AND EXISTS (SELECT 1 FROM dbo.OrderStatus op WITH (NOLOCK) WHERE op.Id = i.StatusId AND LTRIM(RTRIM(op.Description)) = 'Paid') THEN 0
+                ELSE ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0)
+            END AS DECIMAL(18,2)) AS Bal
+        ) x
+        WHERE i.BookingId = b.Id
+          AND ISNULL(i.StatusId, 0) NOT IN (5, 40, ISNULL((SELECT TOP 1 os.Id FROM dbo.OrderStatus os WITH (NOLOCK) WHERE LTRIM(RTRIM(os.Description)) IN ('Cancelled', 'Delete', 'Deleted') ORDER BY os.Id), 5))
+    ) inv_bill
+    CROSS APPLY (
+        SELECT
+            CAST(CASE WHEN st.Name LIKE '%Meeting%' OR st.Name LIKE '%Conference%' OR sc.Code IN ('MeetingRoom', 'Conference') THEN 1 ELSE 0 END AS BIT) AS IsMeeting,
+            CAST(CASE WHEN b.BookingStatusId IN (3, 6, 86) OR bs.Code IN ('Rejected', 'NoShow', 'Cancelled') THEN 1 ELSE 0 END AS BIT) AS IsVoid,
+            CAST(CASE WHEN b.BookingStatusId IN (1, 5) OR bs.Code = 'Pending' THEN 1 ELSE 0 END AS BIT) AS IsPending,
+            COALESCE(
+              NULLIF(b.BillingPeriodMonths, 0),
+              NULLIF(b.AdvanceRentMonths, 0),
+              NULLIF(inv_meta.BillingPeriodMonths, 0),
+              CASE
+                WHEN bp.Code = 'Quarterly' OR bp.Code = '3 Months' OR bp.Label LIKE '%3 Month%' THEN 3
+                WHEN bp.Code = 'SemiAnnual' OR bp.Code = '6 Months' OR bp.Label LIKE '%6 Month%' THEN 6
+                WHEN bp.Code = 'BiMonthly' OR bp.Code = '2 Months' OR bp.Label LIKE '%2 Month%' THEN 2
+                WHEN bp.Code = 'Annual' OR bp.Code = '12 Months' OR bp.Label LIKE '%12 Month%' THEN 12
+                WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private', 'SharedSpace', 'Shared') THEN 3
+                ELSE 1
+              END
+            ) AS CycleMonths,
+            CASE
+              WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+              THEN DATEDIFF(month, b.StartOn, b.EndOn)
+              ELSE 1
+            END AS ContractMonths,
+            CAST(b.StartOn AS DATE) AS StartDay,
+            CASE WHEN b.StartOn IS NULL OR b.EndOn IS NULL THEN NULL
+                 ELSE DATEADD(day, CASE WHEN DAY(b.StartOn) > 1 THEN 1 ELSE 0 END, CAST(b.EndOn AS DATE)) END AS CoverEnd,
+            CAST(
+              COALESCE(
+                NULLIF(b.MonthlyRent, 0.0),
+                NULLIF(
+                  CASE
+                    WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private')
+                    THEN sp.SeatPrice * s.Capacity
+                    ELSE sp.SeatPrice
+                  END, 0.0),
+                CASE
+                  WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+                  THEN NULLIF(b.SubtotalAmount, 0.0) / DATEDIFF(month, b.StartOn, b.EndOn)
+                  ELSE NULLIF(b.SubtotalAmount, 0.0)
+                END,
+                NULLIF(b.TotalAmount, 0.0),
+                35000.00
+              ) AS DECIMAL(18,2)
+            ) AS MonthlyRentValue,
+            (1.0 - (ISNULL(b.DiscountPercentage, 0.0) / 100.0)) AS RentFactor
+    ) bx
+    CROSS APPLY (
+        SELECT CASE
+            WHEN ISNULL(b.MonthlyRent, 0.0) <= 0 THEN 0.0
+            WHEN b.DiscountType IN ('Amount', 'Fixed') THEN b.MonthlyRent - CASE
+                WHEN COALESCE(NULLIF(b.DiscountValue, 0), b.DiscountAmount, 0) <= 0 THEN 0.0
+                WHEN COALESCE(NULLIF(b.DiscountValue, 0), b.DiscountAmount, 0) >= b.MonthlyRent THEN b.MonthlyRent
+                ELSE COALESCE(NULLIF(b.DiscountValue, 0), b.DiscountAmount, 0)
+              END
+            WHEN ISNULL(b.DiscountPercentage, 0.0) <= 0 THEN b.MonthlyRent
+            WHEN b.DiscountPercentage >= 100 THEN 0.0
+            ELSE b.MonthlyRent * (1.0 - b.DiscountPercentage / 100.0)
+        END AS DiscountedMonthlyRent
+    ) sdr
+    CROSS APPLY (
+        SELECT CAST(CASE
+            WHEN ISNULL(b.SecurityDepositRequired, 0.0) > 0 THEN b.SecurityDepositRequired
+            WHEN ISNULL(inv_meta.SecurityDepositAmount, 0.0) > 0 THEN inv_meta.SecurityDepositAmount
+            WHEN ISNULL(b.SecurityDepositMonths, 0) > 0 AND (st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private'))
+            THEN ROUND(b.SecurityDepositMonths * sdr.DiscountedMonthlyRent, 2)
+            ELSE 0.0
+        END AS DECIMAL(18,2)) AS SecurityDepositValue
+    ) sdv
+    CROSS APPLY (
+        SELECT CASE
+            WHEN b.StartOn IS NULL OR b.EndOn IS NULL THEN NULL
+            WHEN inv_bill.LastPeriodEnd IS NOT NULL THEN DATEADD(day, 1, CAST(inv_bill.LastPeriodEnd AS DATE))
+            WHEN ISNULL(inv_bill.InvoiceCount, 0) = 0 AND bx.IsPending = 1 THEN DATEADD(day, CASE WHEN DAY(b.StartOn) > 1 THEN 1 ELSE 0 END, bx.StartDay)
+            WHEN DAY(b.StartOn) > 1 THEN DATEADD(month, bx.CycleMonths + CASE WHEN DAY(b.StartOn) >= 15 THEN 1 ELSE 0 END, DATEFROMPARTS(YEAR(b.StartOn), MONTH(b.StartOn), 1))
+            ELSE DATEADD(month, bx.CycleMonths, bx.StartDay)
+        END AS NextStart
+    ) bn
+    CROSS APPLY (
+        SELECT CASE WHEN bn.NextStart IS NULL OR bx.CoverEnd IS NULL OR bn.NextStart >= bx.CoverEnd THEN NULL ELSE bn.NextStart END AS NextBilling
+    ) bnd
+    CROSS APPLY (
+        SELECT CASE WHEN bnd.NextBilling IS NULL THEN 0
+                    ELSE DATEDIFF(month, bnd.NextBilling, bx.CoverEnd)
+                         - CASE WHEN DATEADD(month, DATEDIFF(month, bnd.NextBilling, bx.CoverEnd), bnd.NextBilling) > bx.CoverEnd THEN 1 ELSE 0 END
+               END AS WholeMonths
+    ) bw
+    CROSS APPLY (
+        SELECT CAST(CASE WHEN bnd.NextBilling IS NULL THEN 0.0
+                         ELSE bw.WholeMonths
+                              + CASE WHEN DATEDIFF(day, DATEADD(month, bw.WholeMonths, bnd.NextBilling), bx.CoverEnd) >= 30 THEN 1.0
+                                     ELSE DATEDIFF(day, DATEADD(month, bw.WholeMonths, bnd.NextBilling), bx.CoverEnd) / 30.0 END
+                    END AS DECIMAL(9,4)) AS UnbilledMonths
+    ) bu;

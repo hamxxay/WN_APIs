@@ -1,0 +1,1498 @@
+-- =====================================================================================================================
+-- CMB_57 booking pages and summaries (combined invoice step 3.5, group B of CMB_INVENTORY): read the BOOKING'S SHARE of an invoice.
+--   Each reader "by booking" swaps dbo.WN_Invoices (matched on the header BookingId) for dbo.WN_vw_BookingInvoiceShares (CMB_56), on the
+--   lines marked CMB_57. Nothing else changes. With no combined invoice the view returns the invoice rows, so every result is the same.
+--   1. dbo.WN_vw_BookingSummary: paid total, paid cycles, outstanding, last invoiced period, first unpaid due date. Read by the bookings
+--      lists (WN_Bookings_GetList, WN_Bookings_GetListFiltered), the customer overview (WN_Customers_GetOverview [1]),
+--      WN_CreateAdvanceInvoice and DbRepository (booking summary row): all of them get the share through it, unchanged themselves.
+--      Its first-invoice read (inv_meta) stays on dbo.WN_Invoices: a first invoice is never combined.
+--   2. dbo.WN_GetBookingBillingSummary: rent invoiced / paid, advance rent paid, deposit invoiced.
+--   3. dbo.WN_Ceo_Discounts [1]: a combined invoice with a discount gives one row per booking, under that booking's room, with its own
+--      discount (the C# counts distinct invoices).
+--   4. dbo.WN_Booking_TransferPreview / dbo.WN_Booking_TransferSpace (their CMB_21 / CMB_22 texts): "did this booking get the offer"
+--      reads the booking's own share (a combined invoice's offer record covers only bookings with the same offer).
+--   Not changed, and why: WN_Bookings_GetList / _GetListFiltered (their own invoice read is the FIRST invoice), WN_Ceo_Records_Bookings
+--   (first invoice), WN_Customers_GetOverview (its invoice set is per invoice and found by user, so a combined invoice counts once;
+--   its bookings come from WN_vw_BookingSummary), WN_Booking_GetBillingSummary (reads dbo.WN_Invoice / Invoice / Invoices, which
+--   do not exist, and nothing calls it).
+-- Base: the SAC400 texts of 15 December 2026. Undo copies: _undo_20261215/WN_vw_BookingSummary.txt, WN_GetBookingBillingSummary.txt,
+--   WN_Ceo_Discounts.txt; the two transfer procedures go back by running CMB_21 and CMB_22 again.
+--   Before running on live, compare each base with the live text and rebuild a differing one from the live text (the CMB_57 lines).
+-- Needs CMB_56 (and so CMB_01, CMB_02), and CMB_21 / CMB_22 already on the database.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file with QUOTED_IDENTIFIER ON (sqlcmd -I, or SSMS);
+--   GO separates the five objects.
+-- =====================================================================================================================
+-- ==============================================================================
+-- 15. dbo.WN_vw_BookingSummary (ALTERED VIEW)
+-- Ensures CustomerEmail and UserEmail are sourced ONLY from dbo.WN_Customers (cust.Email).
+-- ==============================================================================
+CREATE OR ALTER VIEW [dbo].[WN_vw_BookingSummary] AS
+    SELECT
+        b.Id                      AS BookingId,
+        b.IdGUID                  AS BookingPublicId,
+        b.IdGUID                  AS BookingIdGuid,
+        b.StartOn                 AS StartOn,
+        b.StartOn                 AS ContractStartDate,
+        b.EndOn                   AS EndOn,
+        b.EndOn                   AS ContractEndDate,
+        b.BookingStatusId,
+        bs.Code                   AS BookingStatusCode,
+        bs.Label                  AS BookingStatusLabel,
+        b.Notes,
+        b.CancelReason,
+        b.CreatedOn               AS BookedOn,
+        u.Id                      AS UserId,
+        u.IdGUID                  AS UserPublicId,
+        u.IdGUID                  AS UserIdGuid,
+        COALESCE(
+            NULLIF(RTRIM(LTRIM(cust.Company)), ''),
+            NULLIF(RTRIM(LTRIM(ISNULL(cust.FirstName, '') + ' ' + ISNULL(cust.LastName, ''))), ''),
+            NULLIF(u.Name, ''),
+            'Customer'
+        )                         AS UserName,
+        cust.Email                AS UserEmail,
+        COALESCE(
+            NULLIF(RTRIM(LTRIM(cust.Company)), ''),
+            NULLIF(RTRIM(LTRIM(ISNULL(cust.FirstName, '') + ' ' + ISNULL(cust.LastName, ''))), ''),
+            NULLIF(u.Name, ''),
+            'Customer'
+        )                         AS CustomerName,
+        cust.Company              AS CustomerCompany,
+        cust.Email                AS CustomerEmail,
+        b.CustomerCode            AS CustomerCode,
+        cust.PhoneNumber          AS CustomerPhone,
+        s.Id                      AS SpaceId,
+        s.IdGUID                  AS SpacePublicId,
+        s.IdGUID                  AS SpaceIdGuid,
+        s.Code                    AS SpaceCode,
+        ISNULL(NULLIF(s.Code, ''), s.Name) AS SpaceNumber,
+        s.Name                    AS SpaceName,
+        s.Capacity                AS SpaceCapacity,
+        st.Id                     AS SpaceTypeId,
+        st.Name                   AS SpaceTypeName,
+        l.Id                      AS LocationId,
+        l.Name                    AS LocationName,
+        br.Id                     AS BranchId,
+        br.[Description]          AS BranchName,
+        co.Id                     AS CompanyId,
+        co.CompanyName            AS CompanyName,
+        ISNULL(sp.SeatPrice, 0.0) AS SeatPrice,
+        CASE
+          WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+          THEN DATEDIFF(month, b.StartOn, b.EndOn)
+          ELSE 1
+        END AS NumberOfMonths,
+        CASE
+          WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+          THEN DATEDIFF(month, b.StartOn, b.EndOn)
+          ELSE 1
+        END AS ContractDuration,
+        CAST(
+          COALESCE(
+            NULLIF(b.MonthlyRent, 0.0),
+            NULLIF(
+              CASE
+                WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private')
+                THEN sp.SeatPrice * s.Capacity
+                ELSE sp.SeatPrice
+              END, 0.0),
+            CASE
+              WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+              THEN NULLIF(b.SubtotalAmount, 0.0) / DATEDIFF(month, b.StartOn, b.EndOn)
+              ELSE NULLIF(b.SubtotalAmount, 0.0)
+            END,
+            NULLIF(b.TotalAmount, 0.0),
+            35000.00
+          ) AS DECIMAL(18,2)
+        ) AS MonthlyRent,
+        CASE
+          WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private')
+          THEN ISNULL(sp.SeatPrice * s.Capacity, 0.0)
+          ELSE ISNULL(sp.SeatPrice, 0.0)
+        END AS RoomPrice,
+        COALESCE(
+          NULLIF(b.BillingPeriodMonths, 0),
+          NULLIF(b.AdvanceRentMonths, 0),
+          NULLIF(inv_meta.BillingPeriodMonths, 0),
+          CASE
+            WHEN bp.Code = 'Quarterly' OR bp.Code = '3 Months' OR bp.Label LIKE '%3 Month%' THEN 3
+            WHEN bp.Code = 'SemiAnnual' OR bp.Code = '6 Months' OR bp.Label LIKE '%6 Month%' THEN 6
+            WHEN bp.Code = 'BiMonthly' OR bp.Code = '2 Months' OR bp.Label LIKE '%2 Month%' THEN 2
+            WHEN bp.Code = 'Annual' OR bp.Code = '12 Months' OR bp.Label LIKE '%12 Month%' THEN 12
+            WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private', 'SharedSpace', 'Shared') THEN 3
+            ELSE 1
+          END
+        ) AS BillingPeriodMonths,
+        COALESCE(
+          bp.Code,
+          CASE
+            WHEN COALESCE(NULLIF(b.BillingPeriodMonths, 0), NULLIF(b.AdvanceRentMonths, 0), 3) = 3 THEN 'Quarterly'
+            WHEN COALESCE(NULLIF(b.BillingPeriodMonths, 0), NULLIF(b.AdvanceRentMonths, 0), 3) = 6 THEN 'SemiAnnual'
+            WHEN COALESCE(NULLIF(b.BillingPeriodMonths, 0), NULLIF(b.AdvanceRentMonths, 0), 3) = 12 THEN 'Annual'
+            ELSE 'Monthly'
+          END
+        ) AS BillingPeriodCode,
+        COALESCE(
+          bp.Label,
+          CAST(COALESCE(NULLIF(b.BillingPeriodMonths, 0), NULLIF(b.AdvanceRentMonths, 0), NULLIF(inv_meta.BillingPeriodMonths, 0), 3) AS NVARCHAR(10)) + ' Month(s)'
+        ) AS BillingPeriodLabel,
+        COALESCE(
+          bp.Label,
+          CAST(COALESCE(NULLIF(b.BillingPeriodMonths, 0), NULLIF(b.AdvanceRentMonths, 0), NULLIF(inv_meta.BillingPeriodMonths, 0), 3) AS NVARCHAR(10)) + ' Month(s)'
+        ) AS BillingPeriod,
+        CAST(sdv.SecurityDepositValue AS DECIMAL(18,2)) AS SecurityDeposit,
+        CAST(
+          (
+            COALESCE(
+              NULLIF(b.MonthlyRent, 0.0),
+              NULLIF(
+                CASE
+                  WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private')
+                  THEN sp.SeatPrice * s.Capacity
+                  ELSE sp.SeatPrice
+                END, 0.0),
+              CASE
+                WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+                THEN NULLIF(b.SubtotalAmount, 0.0) / DATEDIFF(month, b.StartOn, b.EndOn)
+                ELSE NULLIF(b.SubtotalAmount, 0.0)
+              END,
+              NULLIF(b.TotalAmount, 0.0),
+              35000.00
+            ) * COALESCE(
+                  NULLIF(b.BillingPeriodMonths, 0),
+                  NULLIF(b.AdvanceRentMonths, 0),
+                  NULLIF(inv_meta.BillingPeriodMonths, 0),
+                  CASE
+                    WHEN bp.Code = 'Quarterly' OR bp.Code = '3 Months' OR bp.Label LIKE '%3 Month%' THEN 3
+                    WHEN bp.Code = 'SemiAnnual' OR bp.Code = '6 Months' OR bp.Label LIKE '%6 Month%' THEN 6
+                    WHEN bp.Code = 'BiMonthly' OR bp.Code = '2 Months' OR bp.Label LIKE '%2 Month%' THEN 2
+                    WHEN bp.Code = 'Annual' OR bp.Code = '12 Months' OR bp.Label LIKE '%12 Month%' THEN 12
+                    WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private', 'SharedSpace', 'Shared') THEN 3
+                    ELSE 1
+                  END
+                )
+          ) * (1.0 - (ISNULL(b.DiscountPercentage, 0.0) / 100.0))
+          AS DECIMAL(18,2)
+        ) AS CurrentCycleAmount,
+        CASE WHEN bx.IsMeeting = 1 THEN
+        CAST(
+              ISNULL(
+                NULLIF(b.TotalAmount, 0.0),
+                (
+                  (
+                    COALESCE(
+                      NULLIF(b.MonthlyRent, 0.0),
+                      NULLIF(
+                        CASE
+                          WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private')
+                          THEN sp.SeatPrice * s.Capacity
+                          ELSE sp.SeatPrice
+                        END, 0.0),
+                      CASE
+                        WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+                        THEN NULLIF(b.SubtotalAmount, 0.0) / DATEDIFF(month, b.StartOn, b.EndOn)
+                        ELSE NULLIF(b.SubtotalAmount, 0.0)
+                      END,
+                      35000.00
+                    ) * CASE
+                          WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+                          THEN DATEDIFF(month, b.StartOn, b.EndOn)
+                          ELSE 1
+                        END
+                  ) * (1.0 - (ISNULL(b.DiscountPercentage, 0.0) / 100.0))
+                ) + sdv.SecurityDepositValue
+              ) AS DECIMAL(18,2)
+            )
+        ELSE CAST(bx.MonthlyRentValue * bx.ContractMonths * bx.RentFactor AS DECIMAL(18,2))
+        END AS TotalContractAmount,
+        ISNULL(b.TotalAmount, 0.0) AS TotalAmount,
+        CAST(ISNULL(inv_paid.PaidTotal, 0.0) AS DECIMAL(18,2)) AS TotalPaidAmount,
+        CASE WHEN bx.IsMeeting = 1 THEN
+        CAST(
+              CASE
+                WHEN ISNULL(
+                       NULLIF(b.TotalAmount, 0.0),
+                       ((ISNULL(NULLIF(CASE WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private') THEN ISNULL(sp.SeatPrice * s.Capacity, 0.0) ELSE ISNULL(sp.SeatPrice, 0.0) END, 0.0), 35000.00) * CASE WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0 THEN DATEDIFF(month, b.StartOn, b.EndOn) ELSE 1 END) * (1.0 - (ISNULL(b.DiscountPercentage, 0.0) / 100.0))) + sdv.SecurityDepositValue
+                     ) - ISNULL(inv_paid.PaidTotal, 0.0) > 0
+                THEN ISNULL(
+                       NULLIF(b.TotalAmount, 0.0),
+                       ((ISNULL(NULLIF(CASE WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private') THEN ISNULL(sp.SeatPrice * s.Capacity, 0.0) ELSE ISNULL(sp.SeatPrice, 0.0) END, 0.0), 35000.00) * CASE WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0 THEN DATEDIFF(month, b.StartOn, b.EndOn) ELSE 1 END) * (1.0 - (ISNULL(b.DiscountPercentage, 0.0) / 100.0))) + sdv.SecurityDepositValue
+                     ) - ISNULL(inv_paid.PaidTotal, 0.0)
+                ELSE 0.0
+              END AS DECIMAL(18,2)
+            )
+        WHEN bx.IsVoid = 1 THEN CAST(0 AS DECIMAL(18,2))
+        ELSE CAST(ISNULL(inv_bill.Outstanding, 0) + bu.UnbilledMonths * bx.MonthlyRentValue * bx.RentFactor AS DECIMAL(18,2))
+        END AS BalanceLeft,
+        CAST(CASE
+            WHEN bx.IsVoid = 1 OR bx.IsMeeting = 1 THEN NULL
+            WHEN inv_bill.FirstUnpaidDueOn IS NOT NULL THEN inv_bill.FirstUnpaidDueOn
+            WHEN ISNULL(inv_bill.InvoiceCount, 0) = 0 AND bx.IsPending = 1
+            THEN COALESCE(CASE WHEN b.ValidityDate > ch.ValidUntil OR ch.ValidUntil IS NULL THEN b.ValidityDate ELSE ch.ValidUntil END, bnd.NextBilling)
+            ELSE bnd.NextBilling
+        END AS DATETIME2) AS NextBillDueDate,
+        CAST(CASE WHEN bx.IsVoid = 1 OR bx.IsMeeting = 1 THEN NULL ELSE bnd.NextBilling END AS DATETIME2) AS NextBillingDate,
+        ISNULL(b.DiscountPercentage, 0.0) AS DiscountPercentage,
+        ISNULL(b.DiscountAmount, 0.0)     AS DiscountAmount,
+        ISNULL(b.SubtotalAmount, 0.0)     AS SubtotalAmount,
+        COALESCE(b.ChallanNumber, ch.ChallanNumber) AS ChallanNumber,
+        COALESCE(b.ValidityDate, ch.ValidUntil)     AS ChallanValidUntil,
+        ISNULL(ch.StatusId, 1)                      AS ChallanStatusId,
+        ISNULL(b.SecurityDepositMonths, 0)          AS SecurityDepositMonths,
+        ISNULL(b.SecurityDepositRequired, 0.00)     AS SecurityDepositRequired,
+        ISNULL(b.SecurityDepositPaid, 0.00)         AS SecurityDepositPaid,
+        ISNULL(b.AdvanceRentMonths, 1)              AS AdvanceRentMonths,
+        CAST(2 AS INT) AS BillingRulesVersion,
+        CAST(CASE WHEN bx.IsMeeting = 1 OR bx.IsVoid = 1 THEN 1
+                  WHEN b.StartOn IS NULL OR b.EndOn IS NULL THEN 0
+                  WHEN inv_bill.LastPeriodEnd IS NOT NULL THEN 1
+                  WHEN ISNULL(inv_bill.InvoiceCount, 0) = 0 AND bx.IsPending = 1 THEN 1
+                  ELSE 0 END AS BIT) AS BillingFiguresKnown
+    FROM dbo.WN_Bookings b WITH (NOLOCK)
+    LEFT JOIN dbo.WN_BookingStatuses bs WITH (NOLOCK) ON bs.Id = b.BookingStatusId
+    LEFT JOIN dbo.WN_Customers cust WITH (NOLOCK) ON (cust.Code = b.CustomerCode OR (b.CustomerCode IS NULL AND cust.UserId = b.UserId))
+    LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
+    LEFT JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId
+    LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
+    LEFT JOIN dbo.Branches br WITH (NOLOCK) ON br.Id = l.BranchId
+    LEFT JOIN dbo.Company co WITH (NOLOCK) ON co.Id = br.CompanyId
+    LEFT JOIN dbo.WN_SpacePricing sp WITH (NOLOCK) ON sp.Id = b.PricingId
+    LEFT JOIN dbo.WN_BillingPeriods bp WITH (NOLOCK) ON bp.Id = sp.BillingPeriodId
+    OUTER APPLY (
+        SELECT TOP 1
+            i.BillingPeriodMonths,
+            i.SecurityDepositAmount
+        FROM dbo.WN_Invoices i WITH (NOLOCK)
+        WHERE i.BookingId = b.Id
+        ORDER BY i.Id ASC
+    ) inv_meta
+    OUTER APPLY (
+        SELECT
+            SUM(i.PaidTotal) AS PaidTotal,
+            COUNT(CASE WHEN i.StatusId = 2 THEN 1 END) AS PaidCyclesCount
+        FROM dbo.WN_vw_BookingInvoiceShares i WITH (NOLOCK)   -- CMB_57: the booking's share of each invoice (combined: paid split by share)
+        WHERE i.BookingId = b.Id AND ISNULL(i.StatusId, 0) NOT IN (5, 40)
+    ) inv_paid
+    OUTER APPLY (
+        SELECT TOP 1
+            bc.ChallanNumber,
+            bc.ValidUntil,
+            bc.StatusId
+        FROM dbo.WN_Challans bc WITH (NOLOCK)
+        WHERE bc.BookingId = b.Id
+        ORDER BY bc.Id DESC
+    ) ch
+    OUTER APPLY (
+        SELECT
+            MAX(i.BillingPeriodEnd) AS LastPeriodEnd,
+            COUNT(1) AS InvoiceCount,
+            SUM(CASE WHEN x.Bal >= 1 THEN x.Bal ELSE 0 END) AS Outstanding,
+            MIN(CASE WHEN x.Bal >= 1 THEN i.DueOn END) AS FirstUnpaidDueOn
+        FROM dbo.WN_vw_BookingInvoiceShares i WITH (NOLOCK)   -- CMB_57: the booking's share of each invoice (combined: its share and paid part)
+        CROSS APPLY (
+            SELECT CAST(CASE
+                WHEN ISNULL(i.StatusId, 0) = 2 THEN 0
+                WHEN ISNULL(i.StatusId, 0) > 5 AND EXISTS (SELECT 1 FROM dbo.OrderStatus op WITH (NOLOCK) WHERE op.Id = i.StatusId AND LTRIM(RTRIM(op.Description)) = 'Paid') THEN 0
+                ELSE ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0)
+            END AS DECIMAL(18,2)) AS Bal
+        ) x
+        WHERE i.BookingId = b.Id
+          AND ISNULL(i.StatusId, 0) NOT IN (5, 40, ISNULL((SELECT TOP 1 os.Id FROM dbo.OrderStatus os WITH (NOLOCK) WHERE LTRIM(RTRIM(os.Description)) IN ('Cancelled', 'Delete', 'Deleted') ORDER BY os.Id), 5))
+    ) inv_bill
+    CROSS APPLY (
+        SELECT
+            CAST(CASE WHEN st.Name LIKE '%Meeting%' OR st.Name LIKE '%Conference%' OR sc.Code IN ('MeetingRoom', 'Conference') THEN 1 ELSE 0 END AS BIT) AS IsMeeting,
+            CAST(CASE WHEN b.BookingStatusId IN (3, 6, 86) OR bs.Code IN ('Rejected', 'NoShow', 'Cancelled') THEN 1 ELSE 0 END AS BIT) AS IsVoid,
+            CAST(CASE WHEN b.BookingStatusId IN (1, 5) OR bs.Code = 'Pending' THEN 1 ELSE 0 END AS BIT) AS IsPending,
+            COALESCE(
+              NULLIF(b.BillingPeriodMonths, 0),
+              NULLIF(b.AdvanceRentMonths, 0),
+              NULLIF(inv_meta.BillingPeriodMonths, 0),
+              CASE
+                WHEN bp.Code = 'Quarterly' OR bp.Code = '3 Months' OR bp.Label LIKE '%3 Month%' THEN 3
+                WHEN bp.Code = 'SemiAnnual' OR bp.Code = '6 Months' OR bp.Label LIKE '%6 Month%' THEN 6
+                WHEN bp.Code = 'BiMonthly' OR bp.Code = '2 Months' OR bp.Label LIKE '%2 Month%' THEN 2
+                WHEN bp.Code = 'Annual' OR bp.Code = '12 Months' OR bp.Label LIKE '%12 Month%' THEN 12
+                WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private', 'SharedSpace', 'Shared') THEN 3
+                ELSE 1
+              END
+            ) AS CycleMonths,
+            CASE
+              WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+              THEN DATEDIFF(month, b.StartOn, b.EndOn)
+              ELSE 1
+            END AS ContractMonths,
+            CAST(b.StartOn AS DATE) AS StartDay,
+            CASE WHEN b.StartOn IS NULL OR b.EndOn IS NULL THEN NULL
+                 ELSE DATEADD(day, CASE WHEN DAY(b.StartOn) > 1 THEN 1 ELSE 0 END, CAST(b.EndOn AS DATE)) END AS CoverEnd,
+            CAST(
+              COALESCE(
+                NULLIF(b.MonthlyRent, 0.0),
+                NULLIF(
+                  CASE
+                    WHEN st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private')
+                    THEN sp.SeatPrice * s.Capacity
+                    ELSE sp.SeatPrice
+                  END, 0.0),
+                CASE
+                  WHEN b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND DATEDIFF(month, b.StartOn, b.EndOn) > 0
+                  THEN NULLIF(b.SubtotalAmount, 0.0) / DATEDIFF(month, b.StartOn, b.EndOn)
+                  ELSE NULLIF(b.SubtotalAmount, 0.0)
+                END,
+                NULLIF(b.TotalAmount, 0.0),
+                35000.00
+              ) AS DECIMAL(18,2)
+            ) AS MonthlyRentValue,
+            (1.0 - (ISNULL(b.DiscountPercentage, 0.0) / 100.0)) AS RentFactor
+    ) bx
+    CROSS APPLY (
+        SELECT CASE
+            WHEN ISNULL(b.MonthlyRent, 0.0) <= 0 THEN 0.0
+            WHEN b.DiscountType IN ('Amount', 'Fixed') THEN b.MonthlyRent - CASE
+                WHEN COALESCE(NULLIF(b.DiscountValue, 0), b.DiscountAmount, 0) <= 0 THEN 0.0
+                WHEN COALESCE(NULLIF(b.DiscountValue, 0), b.DiscountAmount, 0) >= b.MonthlyRent THEN b.MonthlyRent
+                ELSE COALESCE(NULLIF(b.DiscountValue, 0), b.DiscountAmount, 0)
+              END
+            WHEN ISNULL(b.DiscountPercentage, 0.0) <= 0 THEN b.MonthlyRent
+            WHEN b.DiscountPercentage >= 100 THEN 0.0
+            ELSE b.MonthlyRent * (1.0 - b.DiscountPercentage / 100.0)
+        END AS DiscountedMonthlyRent
+    ) sdr
+    CROSS APPLY (
+        SELECT CAST(CASE
+            WHEN ISNULL(b.SecurityDepositRequired, 0.0) > 0 THEN b.SecurityDepositRequired
+            WHEN ISNULL(inv_meta.SecurityDepositAmount, 0.0) > 0 THEN inv_meta.SecurityDepositAmount
+            WHEN ISNULL(b.SecurityDepositMonths, 0) > 0 AND (st.Name LIKE '%Private%' OR sc.Code IN ('PrivateOffice', 'Private'))
+            THEN ROUND(b.SecurityDepositMonths * sdr.DiscountedMonthlyRent, 2)
+            ELSE 0.0
+        END AS DECIMAL(18,2)) AS SecurityDepositValue
+    ) sdv
+    CROSS APPLY (
+        SELECT CASE
+            WHEN b.StartOn IS NULL OR b.EndOn IS NULL THEN NULL
+            WHEN inv_bill.LastPeriodEnd IS NOT NULL THEN DATEADD(day, 1, CAST(inv_bill.LastPeriodEnd AS DATE))
+            WHEN ISNULL(inv_bill.InvoiceCount, 0) = 0 AND bx.IsPending = 1 THEN DATEADD(day, CASE WHEN DAY(b.StartOn) > 1 THEN 1 ELSE 0 END, bx.StartDay)
+            WHEN DAY(b.StartOn) > 1 THEN DATEADD(month, bx.CycleMonths + CASE WHEN DAY(b.StartOn) >= 15 THEN 1 ELSE 0 END, DATEFROMPARTS(YEAR(b.StartOn), MONTH(b.StartOn), 1))
+            ELSE DATEADD(month, bx.CycleMonths, bx.StartDay)
+        END AS NextStart
+    ) bn
+    CROSS APPLY (
+        SELECT CASE WHEN bn.NextStart IS NULL OR bx.CoverEnd IS NULL OR bn.NextStart >= bx.CoverEnd THEN NULL ELSE bn.NextStart END AS NextBilling
+    ) bnd
+    CROSS APPLY (
+        SELECT CASE WHEN bnd.NextBilling IS NULL THEN 0
+                    ELSE DATEDIFF(month, bnd.NextBilling, bx.CoverEnd)
+                         - CASE WHEN DATEADD(month, DATEDIFF(month, bnd.NextBilling, bx.CoverEnd), bnd.NextBilling) > bx.CoverEnd THEN 1 ELSE 0 END
+               END AS WholeMonths
+    ) bw
+    CROSS APPLY (
+        SELECT CAST(CASE WHEN bnd.NextBilling IS NULL THEN 0.0
+                         ELSE bw.WholeMonths
+                              + CASE WHEN DATEDIFF(day, DATEADD(month, bw.WholeMonths, bnd.NextBilling), bx.CoverEnd) >= 30 THEN 1.0
+                                     ELSE DATEDIFF(day, DATEADD(month, bw.WholeMonths, bnd.NextBilling), bx.CoverEnd) / 30.0 END
+                    END AS DECIMAL(9,4)) AS UnbilledMonths
+    ) bu;
+GO
+CREATE OR ALTER PROCEDURE [dbo].[WN_GetBookingBillingSummary]
+    @BookingId INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    -- CMB_57: the sums read the booking's share of each invoice (dbo.WN_vw_BookingInvoiceShares), never a combined invoice's whole total.
+    SELECT 
+        b.Id AS BookingId,
+        ISNULL(b.SubtotalAmount, 420000.00) AS TotalContractRent,
+        ISNULL((SELECT SUM(GrandTotal) FROM dbo.WN_vw_BookingInvoiceShares WHERE BookingId = b.Id AND InvoiceTypeId IN (1,2,6) AND ISNULL(StatusId, 0) NOT IN (5, 40)), 0.00) AS RentInvoiced,
+        ISNULL((SELECT SUM(PaidTotal) FROM dbo.WN_vw_BookingInvoiceShares WHERE BookingId = b.Id AND InvoiceTypeId IN (1,2,6) AND ISNULL(StatusId, 0) NOT IN (5, 40)), 0.00) AS RentPaid,
+        ISNULL((SELECT SUM(PaidTotal) FROM dbo.WN_vw_BookingInvoiceShares WHERE BookingId = b.Id AND InvoiceTypeId = 2 AND ISNULL(StatusId, 0) NOT IN (5, 40)), 0.00) AS AdvanceRentPaid,
+        ISNULL(b.SecurityDepositRequired, 0.00) AS SecurityDepositRequired,
+        ISNULL((SELECT SUM(SecurityDepositAmount) FROM dbo.WN_vw_BookingInvoiceShares WHERE BookingId = b.Id AND ISNULL(StatusId, 0) NOT IN (5, 40)), 0.00) AS SecurityDepositInvoiced,
+        ISNULL(b.SecurityDepositPaid, 0.00) AS SecurityDepositPaid,
+        (ISNULL(b.SecurityDepositRequired, 0.00) - ISNULL(b.SecurityDepositPaid, 0.00)) AS SecurityDepositOutstanding
+    FROM dbo.WN_Bookings b
+    WHERE b.Id = @BookingId;
+END;
+GO
+-- =====================================================================================================================
+-- MRQ_63_03: dbo.WN_Ceo_Discounts (Procedure) - [0] returns one row per room of a booking, with the room's own seats, rent and net rent; the invoices part [1] is unchanged (Rule L).
+-- Multi-room booking stage 6, Task 5 (CEO room, seat and discount reports). Reads dbo.WN_BookingRoomLines(<today>) (MRQ_61), one row per
+-- room of a booking, so rooms 2..n of a multi-room booking count too. Status and deleted filters stay on WN_Bookings.
+-- Single-room bookings: one line with b.SpaceId / StartOn / EndOn, IsDetailRoom = 0 and NULL room seats / money, so every COALESCE gives the old expression and [0] returns the same rows
+--   in the same order. Where a list now returns one row per room, [0] BookingId repeats for a multi-room booking (SpaceId / Room differ); the C# counts distinct BookingId.
+-- RoomSeats stays the space's capacity (the C# passes it to PriceSale as the room's seats); SeatsSold = the room's booked seats (Rule $, capped at the capacity).
+-- StartOn / EndOn stay the booking's. A detail room sends DiscountType NULL and DiscountAmount / DiscountValue 0 (its discount is in SoldMonthly) and FixedMonthly 0.
+-- Base: the current definition on SAC400 (sys.sql_modules, read 2026-12-14), blank lines removed (DBeaver). Every changed line carries -- MRQ_6.
+-- Run order: MRQ_03, MRQ_04, then MRQ_61 (creates dbo.WN_BookingRoomLines; this file needs it), then the MRQ_63 files in any order.
+-- BEFORE YOU RUN: save the current text as the undo copy:
+--   SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Ceo_Discounts'))
+-- Test database (SAC400) first, then live. Run the whole file as ONE batch. Live may differ from test: this file replaces the whole
+-- procedure, so compare live's text with this base first.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE dbo.WN_Ceo_Discounts
+    @LocationId    INT = NULL,             -- NULL = all locations (the CEO dashboard location picker)
+    @PMonths       INT = 1,                -- 1 = this month, 3 = this quarter, 12 = this year (to date)
+    @BizNow        DATETIME2(0) = NULL,    -- business (Pakistan) wall-clock time from the app clock
+    @From          DATE = NULL,            -- first day of a custom range (with @To; replaces @PMonths)
+    @To            DATE = NULL,            -- last day of a custom range (included)
+    @VoidStatusIds NVARCHAR(400) = NULL    -- invoice StatusIds void / cancelled, CSV (as the CEO dashboard)
+AS
+BEGIN
+    -- DD_01 CEO dashboard, Discounts (read-only). Same period rules and the same bookings as dbo.WN_Ceo_RoomReport
+    -- (Rooms section) so the two sections agree:
+    --   rooms = active spaces (WN_Spaces.Status = 1) sold monthly: category PrivateOffice or SharedSpace;
+    --   bookings = confirmed (BookingStatusId 2, 33, not deleted) on those rooms, running in the period (ending after
+    --   the period start and starting before its end; CP_02: calendar periods too);
+    --   list price per seat = the room own price (WN_Spaces.Price when priced monthly and above 0, RM_01), else the
+    --   booking own Monthly pricing row (PricingId), else the room active Monthly WN_SpacePricing.SeatPrice today;
+    --   MonthlyRent = WN_Bookings.MonthlyRent, when NULL / 0 the one of dbo.WN_vw_BookingSummary;
+    --   SoldMonthly = MonthlyRent x (1 - DiscountPercentage / 100) less the fixed PKR a month (the room report money, CP_02);
+    --   Shift = WN_Bookings.ShiftType normalised (morning / evening / else 24/7) and ShiftDiscountCapPct =
+    --   WN_OfferingType.DiscountCap of the room location for that shift (the API compares 24/7 with the full price,
+    --   Morning / Evening with the price less this cap);
+    --   DiscountType / DiscountAmount / DiscountValue = the booking fixed PKR discount (the API counts it a month when
+    --   the booking has no DiscountPercentage);
+    --   seller = who made the converted quotation of the booking (WN_Quotations.CreatedById, as the Team section), else
+    --   who created the booking (WN_Bookings.CreatedById); role = WN_Roles.DisplayName.
+    --   invoices = not void, CP_01: billing period starting in the period (period start <= PeriodOn < first day after
+    --   it; PeriodOn = BillingPeriodStart, else the date after Period in Notes, else IssuedOn), with a discount
+    --   (WN_Invoices.DiscountTotal > 0), located by booking -> space.
+    -- Result sets: [0] bookings (by location, room, start), [1] invoices with a discount (newest first).
+    SET NOCOUNT ON;
+    IF @PMonths IS NULL OR @PMonths NOT IN (1, 3, 12) SET @PMonths = 1;
+    IF @LocationId <= 0 SET @LocationId = NULL;
+    DECLARE @Custom BIT = CASE WHEN @From IS NOT NULL AND @To IS NOT NULL AND @From <= @To THEN 1 ELSE 0 END;
+    DECLARE @Now DATETIME2(0) = ISNULL(@BizNow, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0)));
+    DECLARE @Today DATE = CAST(@Now AS DATE);
+    DECLARE @PStart DATE = CASE @PMonths
+        WHEN 12 THEN DATEFROMPARTS(YEAR(@Today), 1, 1)
+        WHEN 3  THEN DATEFROMPARTS(YEAR(@Today), ((MONTH(@Today) - 1) / 3) * 3 + 1, 1)
+        ELSE DATEFROMPARTS(YEAR(@Today), MONTH(@Today), 1) END;
+    IF @Custom = 1 SET @PStart = @From;
+    DECLARE @PEnd DATE = CASE WHEN @Custom = 1 THEN DATEADD(DAY, 1, @To) ELSE DATEADD(MONTH, @PMonths, @PStart) END;   -- first day after the period
+    DECLARE @PFrom DATETIME2(0) = CAST(@PStart AS DATETIME2(0));
+    DECLARE @PEndAt DATETIME2(0) = CASE WHEN @Custom = 1 THEN CAST(@PEnd AS DATETIME2(0)) END;                          -- custom range end, exclusive
+    DECLARE @Void TABLE (Id INT PRIMARY KEY);
+    INSERT INTO @Void (Id)
+    SELECT DISTINCT TRY_CAST(value AS INT) FROM STRING_SPLIT(ISNULL(@VoidStatusIds, N''), N',') WHERE TRY_CAST(value AS INT) IS NOT NULL;
+    -- Rooms in scope with their own price and today list price per seat (as the room report).
+    DECLARE @Rooms TABLE (Id INT PRIMARY KEY, Name NVARCHAR(200) NULL, Code NVARCHAR(100) NULL, LocationId INT NULL,
+                          Location NVARCHAR(200) NULL, SpaceType NVARCHAR(200) NULL, Capacity INT NOT NULL,
+                          ListSeatPrice DECIMAL(18,2) NULL, SpaceSeatPrice DECIMAL(18,2) NULL);
+    INSERT INTO @Rooms (Id, Name, Code, LocationId, Location, SpaceType, Capacity, ListSeatPrice, SpaceSeatPrice)
+    SELECT s.Id, CAST(COALESCE(NULLIF(s.Name, N''), s.Code) AS NVARCHAR(200)), CAST(s.Code AS NVARCHAR(100)), s.LocationId,
+           COALESCE(NULLIF(LTRIM(RTRIM(CAST(l.Name AS NVARCHAR(200)))), N''), CASE WHEN s.LocationId IS NOT NULL THEN CONCAT(N'Location ', s.LocationId) END),
+           CAST(COALESCE(NULLIF(st.Name, N''), NULLIF(CAST(st.Description AS NVARCHAR(200)), N''), sc.Label) AS NVARCHAR(200)),
+           ISNULL(s.Capacity, 0), COALESCE(sp.SeatPrice, lp.SeatPrice), sp.SeatPrice
+      FROM dbo.WN_Spaces s WITH (NOLOCK)
+      JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
+      JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId
+      LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
+      LEFT JOIN dbo.WN_BillingPeriods sbp WITH (NOLOCK) ON sbp.Id = s.BillingPeriodId
+     CROSS APPLY (SELECT CAST(CASE WHEN s.Price > 0 AND (s.BillingPeriodId IS NULL OR sbp.Code = N'Monthly')
+                                   THEN s.Price END AS DECIMAL(18,2)) AS SeatPrice) sp
+     OUTER APPLY (SELECT TOP 1 p.SeatPrice
+                    FROM dbo.WN_SpacePricing p WITH (NOLOCK)
+                    JOIN dbo.WN_BillingPeriods bp WITH (NOLOCK) ON bp.Id = p.BillingPeriodId
+                   WHERE p.SpaceId = s.Id AND p.IsActive = 1 AND bp.Code = N'Monthly' AND p.SeatPrice > 0
+                     AND (p.EffectiveFrom IS NULL OR p.EffectiveFrom <= @Today) AND (p.EffectiveTo IS NULL OR p.EffectiveTo > @Today)
+                   ORDER BY p.EffectiveFrom DESC, p.Id DESC) lp
+     WHERE s.Status = 1 AND sc.Code IN (N'PrivateOffice', N'SharedSpace')
+       AND (@LocationId IS NULL OR s.LocationId = @LocationId);
+    -- [0] bookings: confirmed, on those rooms, running in the period
+    SELECT b.Id AS BookingId, rl.SpaceId, r.Name AS Room, r.Code, r.LocationId, r.Location, r.SpaceType, r.Capacity AS RoomSeats,  -- MRQ_6: rl.SpaceId = the room's space, one row per room (was b.SpaceId)
+           r.ListSeatPrice AS RoomListSeatPrice,
+           COALESCE(NULLIF(cust.Name, N''), NULLIF(u.Name, N''), NULLIF(u.UserName, N''), NULLIF(u.Email, N''), N'Customer') AS Customer,
+           b.ShiftType AS ShiftRaw, sh.Shift,
+           CASE WHEN r.Capacity > 0 AND bs.Seats > r.Capacity THEN r.Capacity ELSE bs.Seats END AS SeatsSold,   -- CP_02: booking, else quotation, else room seats; at most the room's
+           b.StartOn, b.EndOn,
+           COALESCE(r.SpaceSeatPrice, bpr.SeatPrice, r.ListSeatPrice) AS ListSeatPriceAtSale,
+           COALESCE(rl.RoomMonthlyRent, mr.MonthlyRent) AS MonthlyRent,  -- MRQ_6: the room's rent (Rule $)
+           CAST(CASE
+               WHEN ISNULL(b.DiscountPercentage, 0) > 0 THEN b.DiscountPercentage
+               WHEN mr.MonthlyRent > 0 AND ISNULL(b.DiscountAmount, 0) > 0
+                   THEN ROUND((ISNULL(b.DiscountAmount, 0) / mr.MonthlyRent) * 100.0, 2)
+               WHEN mr.MonthlyRent > 0 AND b.DiscountType = 'Amount' AND ISNULL(b.DiscountValue, 0) > 0
+                   THEN ROUND((ISNULL(b.DiscountValue, 0) / mr.MonthlyRent) * 100.0, 2)
+               WHEN mr.MonthlyRent > 0 AND b.DiscountType = 'Percentage' AND ISNULL(b.DiscountValue, 0) > 0
+                   THEN b.DiscountValue
+               ELSE 0.00
+           END AS DECIMAL(5,2)) AS DiscountPct,
+           COALESCE(rl.RoomNetMonthly, CAST(ROUND(mr.MonthlyRent * (1 - ISNULL(b.DiscountPercentage, 0) / 100.0) - fx.FixedMonthly, 2) AS DECIMAL(18,2))) AS SoldMonthly,   -- CP_02: as the room report (RM_02); MRQ_6: the room's net rent first (Rule $)
+           ISNULL(cap.DiscountCap, 0) AS ShiftDiscountCapPct,
+           CASE WHEN rl.IsDetailRoom = 1 THEN NULL ELSE b.DiscountType END AS DiscountType,  -- MRQ_6: the booking's fixed PKR discount is a single-room rule; a detail room carries none (Rule $)
+           CASE WHEN rl.IsDetailRoom = 1 THEN 0 ELSE ISNULL(b.DiscountAmount, 0) END AS DiscountAmount, CASE WHEN rl.IsDetailRoom = 1 THEN 0 ELSE ISNULL(b.DiscountValue, 0) END AS DiscountValue,
+           sl.SellerId, COALESCE(NULLIF(su.Name, N''), NULLIF(su.UserName, N''), su.Email) AS Seller,
+           su.RoleId AS SellerRoleId, COALESCE(NULLIF(sr.DisplayName, N''), sr.RoleName) AS SellerRole, sl.SellerSource,
+           fx.FixedMonthly, ISNULL(b.DiscountPercentage, 0) AS BookingDiscountPercentage   -- CP_02: fixed PKR a month; the booking's own %
+      FROM dbo.WN_Bookings b WITH (NOLOCK)
+      JOIN dbo.WN_BookingRoomLines(@Today) rl ON rl.BookingId = b.Id  -- MRQ_6: every room of the booking
+      JOIN @Rooms r ON r.Id = rl.SpaceId  -- MRQ_6: the room's space (was b.SpaceId)
+      LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId
+     OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, N''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, N' ', cu.LastName))), N''), cu.Email) AS Name
+                    FROM dbo.WN_Customers cu WITH (NOLOCK)
+                   WHERE (b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode)
+                      OR (b.UserId IS NOT NULL AND cu.UserId = b.UserId)
+                      OR (u.Email IS NOT NULL AND cu.Email = u.Email)
+                   ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0
+                                 WHEN cu.UserId = b.UserId THEN 1 ELSE 2 END, cu.Id) cust
+     CROSS APPLY (SELECT LOWER(LTRIM(RTRIM(ISNULL(b.ShiftType, N'')))) AS S) s0
+     CROSS APPLY (SELECT CASE WHEN s0.S LIKE N'morning%' OR s0.S LIKE N'shift[_]morning%' OR s0.S = N'2' THEN N'Morning'
+                              WHEN s0.S LIKE N'evening%' OR s0.S LIKE N'night%' OR s0.S LIKE N'shift[_]evening%'
+                                OR s0.S LIKE N'shift[_]night%' OR s0.S = N'3' THEN N'Evening'
+                              ELSE N'24/7' END AS Shift) sh
+     OUTER APPLY (SELECT TOP 1 p.SeatPrice
+                    FROM dbo.WN_SpacePricing p WITH (NOLOCK)
+                    JOIN dbo.WN_BillingPeriods bp WITH (NOLOCK) ON bp.Id = p.BillingPeriodId
+                   WHERE p.Id = b.PricingId AND p.SeatPrice > 0 AND bp.Code = N'Monthly') bpr
+     OUTER APPLY (SELECT TOP 1 v.MonthlyRent
+                    FROM dbo.WN_vw_BookingSummary v WITH (NOLOCK)
+                   WHERE ISNULL(b.MonthlyRent, 0) = 0 AND v.BookingId = b.Id) vr
+     CROSS APPLY (SELECT CAST(COALESCE(NULLIF(b.MonthlyRent, 0), vr.MonthlyRent) AS DECIMAL(18,2)) AS MonthlyRent) mr
+     OUTER APPLY (SELECT TOP 1 o.DiscountCap
+                    FROM dbo.WN_OfferingType o WITH (NOLOCK)
+                   WHERE o.LocationId = r.LocationId
+                     AND (   (sh.Shift = N'24/7' AND (LOWER(LTRIM(o.Description)) LIKE N'24/7%' OR LOWER(LTRIM(o.Description)) LIKE N'24[_]7%'))
+                          OR (sh.Shift = N'Morning' AND LOWER(LTRIM(o.Description)) LIKE N'morning%')
+                          OR (sh.Shift = N'Evening' AND (LOWER(LTRIM(o.Description)) LIKE N'evening%' OR LOWER(LTRIM(o.Description)) LIKE N'night%')))
+                   ORDER BY CASE WHEN o.Status = 1 THEN 0 ELSE 1 END, o.Id) cap
+     CROSS APPLY (SELECT CAST(CASE WHEN rl.IsDetailRoom = 1 THEN 0                  -- MRQ_6: the fixed PKR discount is a single-room rule, 0 for a detail room (Rule $)
+                                   WHEN ISNULL(b.DiscountPercentage, 0) = 0                  -- CP_02: as dbo.WN_Ceo_RoomReport (RM_02)
+                                    AND LOWER(LTRIM(RTRIM(ISNULL(b.DiscountType, N'')))) IN (N'amount', N'fixed')
+                                    AND ISNULL(mr.MonthlyRent, 0) > 0
+                               THEN CASE WHEN COALESCE(NULLIF(b.DiscountValue, 0), b.DiscountAmount, 0) > mr.MonthlyRent THEN mr.MonthlyRent
+                                         ELSE COALESCE(NULLIF(b.DiscountValue, 0), b.DiscountAmount, 0) END
+                               ELSE 0 END AS DECIMAL(18,2)) AS FixedMonthly) fx   -- fixed PKR discount a month
+     OUTER APPLY (SELECT TOP 1 q.Capacity                                                  -- CP_02: seats of the booking's quotation
+                    FROM dbo.WN_Quotations q WITH (NOLOCK)
+                   WHERE q.BookingId = b.Id AND q.Capacity > 0
+                   ORDER BY CASE WHEN q.Status = N'Converted' THEN 0 ELSE 1 END, CASE WHEN ISNULL(q.IsActive, 1) = 1 THEN 0 ELSE 1 END,
+                            q.Version DESC, q.Id DESC) qc
+     CROSS APPLY (SELECT COALESCE(rl.RoomSeats, CASE WHEN b.Capacity > 0 THEN b.Capacity WHEN qc.Capacity > 0 THEN qc.Capacity
+                              ELSE r.Capacity END) AS Seats) bs                                  -- CP_02: booking, else quotation, else room seats
+     OUTER APPLY (SELECT TOP 1 q.CreatedById
+                    FROM dbo.WN_Quotations q WITH (NOLOCK)
+                   WHERE q.BookingId = b.Id AND q.CreatedById IS NOT NULL
+                   ORDER BY CASE WHEN q.Status = N'Converted' THEN 0 ELSE 1 END, CASE WHEN ISNULL(q.IsActive, 1) = 1 THEN 0 ELSE 1 END,
+                            q.Version DESC, q.Id DESC) qs
+     CROSS APPLY (SELECT COALESCE(qs.CreatedById, b.CreatedById) AS SellerId,
+                         CASE WHEN qs.CreatedById IS NOT NULL THEN N'quotation' WHEN b.CreatedById IS NOT NULL THEN N'booking' END AS SellerSource) sl
+      LEFT JOIN dbo.WN_Users su WITH (NOLOCK) ON su.Id = sl.SellerId
+      LEFT JOIN dbo.WN_Roles sr WITH (NOLOCK) ON sr.Id = su.RoleId
+     WHERE ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN (2, 33) AND rl.RoomEndOn > @PFrom  -- MRQ_6: the room's end (was b.EndOn)
+       AND (rl.RoomStartOn IS NULL OR rl.RoomStartOn < CAST(@PEnd AS DATETIME2(0)))  -- MRQ_6: the room's start (was b.StartOn)   -- CP_02: starting before the period end (calendar periods too)
+     ORDER BY r.Location, r.Code, r.Name, b.StartOn, b.Id;  -- MRQ_6: unchanged; a multi-room booking's rooms differ in r.Code / r.Name
+    -- [1] invoices with a discount, billing period starting in the period (CP_01), not void
+    SELECT i.Id AS InvoiceId, i.InvoiceNumber, i.BookingId, i.InvoiceTypeId,
+           COALESCE(NULLIF(cust.Name, N''), NULLIF(u.Name, N''), NULLIF(u.UserName, N''), NULLIF(u.Email, N''), N'Customer') AS Customer,
+           s.LocationId,
+           COALESCE(NULLIF(LTRIM(RTRIM(CAST(l.Name AS NVARCHAR(200)))), N''), CASE WHEN s.LocationId IS NOT NULL THEN CONCAT(N'Location ', s.LocationId) END) AS Location,
+           CAST(COALESCE(NULLIF(s.Name, N''), s.Code) AS NVARCHAR(200)) AS Room,
+           i.IssuedOn, ISNULL(i.SubTotal, 0) AS SubTotal, ISNULL(i.DiscountTotal, 0) AS DiscountTotal, ISNULL(i.GrandTotal, 0) AS GrandTotal,
+           i.StatusId, CAST(os.Description AS NVARCHAR(100)) AS Status,
+           pd.PeriodOn AS PeriodStart, CAST(i.BillingPeriodEnd AS DATE) AS PeriodEnd   -- CP_02: the billing period
+      FROM dbo.WN_vw_BookingInvoiceShares i WITH (NOLOCK)   -- CMB_57: a combined invoice gives one row per booking, with that booking's discount and room
+      LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
+      LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+      LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
+      LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = ISNULL(b.UserId, i.UserId)
+      LEFT JOIN dbo.OrderStatus os WITH (NOLOCK) ON os.Id = i.StatusId
+     OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, N''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, N' ', cu.LastName))), N''), cu.Email) AS Name
+                    FROM dbo.WN_Customers cu WITH (NOLOCK)
+                   WHERE (b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode)
+                      OR (u.Id IS NOT NULL AND cu.UserId = u.Id)
+                      OR (u.Email IS NOT NULL AND cu.Email = u.Email)
+                   ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0
+                                 WHEN cu.UserId = u.Id THEN 1 ELSE 2 END, cu.Id) cust
+     CROSS APPLY (SELECT COALESCE(CAST(i.BillingPeriodStart AS DATE), TRY_CONVERT(DATE, SUBSTRING(i.Notes, NULLIF(PATINDEX(N'%Period [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%', i.Notes), 0) + 7, 10), 23), i.IssuedOn) AS PeriodOn) pd   -- CP_01
+     WHERE ISNULL(i.DiscountTotal, 0) > 0 AND i.StatusId IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM @Void v WHERE v.Id = i.StatusId) AND ISNULL(i.StatusId, 0) <> 40
+       AND pd.PeriodOn >= @PStart AND pd.PeriodOn < @PEnd   -- CP_01: by billing period
+       AND (@LocationId IS NULL OR s.LocationId = @LocationId)
+     ORDER BY i.IssuedOn DESC, i.Id DESC;
+END;
+GO
+-- =====================================================================================================================
+-- CMB_21 dbo.WN_Booking_TransferPreview: previews a space transfer: unpaid invoices of the booking, the invoiced period, months invoiced ahead, offer invoices.
+--   Change: "which invoices cover this booking" reads dbo.WN_vw_InvoiceBookings (CMB_02) in place of dbo.WN_Invoices,
+--   on the lines marked CMB_21. Nothing else is changed. On a combined invoice the view gives one row per booking on it,
+--   with that booking's own months, so this procedure sees the combined invoice as covering this booking.
+--   With no combined invoice the view returns exactly what the table did: the result is unchanged (CMB_39_compare).
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_Booking_TransferPreview.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Booking_TransferPreview'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
+-- Undo: run _undo_20261215/WN_Booking_TransferPreview.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE dbo.WN_Booking_TransferPreview
+    @BookingId      INT,
+    @NewSpaceId     INT,
+    @EffectiveDate  DATE,
+    @TransferFee    DECIMAL(18, 2) = 0.00,
+    @PerSeatPrice   DECIMAL(18, 2) = NULL   -- TRF_02: price per seat for the new space (NULL = the client's current price per seat)
+AS
+BEGIN
+    -- TRF_02_REDESIGN
+    SET NOCOUNT ON;
+
+    DECLARE @IsValid BIT = 1;
+    DECLARE @ErrorMessage NVARCHAR(500) = NULL;
+
+    -- 1. Fetch old booking
+    DECLARE @OldSpaceId INT, @OldLocationId INT, @OldStartOn DATETIME2, @OldEndOn DATETIME2;
+    DECLARE @OldMonthlyRent DECIMAL(18, 2), @OldDiscountPct DECIMAL(5, 2), @OldOfferingType NVARCHAR(50), @OldShiftType NVARCHAR(20);
+    DECLARE @OldStatusId TINYINT, @OldSecPaid DECIMAL(18, 2);
+    DECLARE @OldBPStart DATE, @OldBPEnd DATE;
+    DECLARE @CustomerName NVARCHAR(250), @CustomerEmail NVARCHAR(256), @CustomerCode NVARCHAR(50);
+    DECLARE @OldSpaceName NVARCHAR(200), @OldSpaceCode NVARCHAR(50), @LocationName NVARCHAR(200);
+
+    SELECT 
+        @OldSpaceId         = b.SpaceId,
+        @OldStartOn         = b.StartOn,
+        @OldEndOn           = b.EndOn,
+        @OldMonthlyRent     = COALESCE(NULLIF(b.MonthlyRent, 0), NULLIF(b.MonthlyBasePrice, 0), 0.00),
+        @OldDiscountPct     = ISNULL(b.DiscountPercentage, 0.00),
+        @OldOfferingType    = b.OfferingType,
+        @OldShiftType       = ISNULL(b.ShiftType, N'24_7'),
+        @OldStatusId        = b.BookingStatusId,
+        @OldSecPaid         = ISNULL(b.SecurityDepositPaid, 0.00),
+        @OldBPStart         = CAST(b.BillingPeriodStart AS DATE),
+        @OldBPEnd           = CAST(b.BillingPeriodEnd AS DATE),
+        @CustomerCode       = b.CustomerCode
+    FROM dbo.WN_Bookings b WITH (NOLOCK)
+    WHERE b.Id = @BookingId AND ISNULL(b.IsDeleted, 0) = 0;
+
+    -- TRF_02: the client's current price per seat (base rent before discount / seats of the booking).
+    DECLARE @OldPerSeat DECIMAL(18, 2) = (
+        SELECT ROUND(COALESCE(NULLIF(b.PerSeatBasePrice, 0),
+                              COALESCE(NULLIF(b.MonthlyRent, 0), NULLIF(b.MonthlyBasePrice, 0), 0.00)
+                              / NULLIF(COALESCE(NULLIF(b.Capacity, 0), (SELECT NULLIF(os.Capacity, 0) FROM dbo.WN_Spaces os WITH (NOLOCK) WHERE os.Id = b.SpaceId), 1), 0)), 2)
+        FROM dbo.WN_Bookings b WITH (NOLOCK) WHERE b.Id = @BookingId);
+
+    IF @OldSpaceId IS NULL
+    BEGIN
+        SELECT CAST(0 AS BIT) AS IsValid, N'Booking not found.' AS ErrorMessage;
+        RETURN;
+    END
+
+    -- Check active status: 1, 2, 5, 33 (Confirmed is 33)
+    IF @OldStatusId NOT IN (1, 2, 5, 33)
+    BEGIN
+        SET @IsValid = 0;
+        SET @ErrorMessage = N'Booking is not active (StatusId: ' + CAST(@OldStatusId AS NVARCHAR(10)) + N').';
+    END
+
+    -- Lookup old space & location
+    SELECT 
+        @OldLocationId  = s.LocationId,
+        @OldSpaceName   = s.Name,
+        @OldSpaceCode   = s.Code,
+        @LocationName   = l.Name
+    FROM dbo.WN_Spaces s WITH (NOLOCK)
+    LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
+    WHERE s.Id = @OldSpaceId;
+
+    -- Lookup customer details
+    SELECT TOP 1
+        @CustomerName  = COALESCE(NULLIF(LTRIM(RTRIM(CONCAT(c.FirstName, N' ', c.LastName))), N''), u.Name, u.Email),
+        @CustomerEmail = COALESCE(c.Email, u.Email)
+    FROM dbo.WN_Bookings b WITH (NOLOCK)
+    LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Code = b.CustomerCode OR c.UserId = b.UserId
+    LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId
+    WHERE b.Id = @BookingId;
+
+    -- 2. Fetch new space
+    DECLARE @NewLocationId INT, @NewSpaceName NVARCHAR(200), @NewSpaceCode NVARCHAR(50), @NewCapacity INT;
+    DECLARE @NewMonthlyRate DECIMAL(18, 2), @NewMaxDiscountPct DECIMAL(5, 2);
+
+    SELECT 
+        @NewLocationId      = s.LocationId,
+        @NewSpaceName       = s.Name,
+        @NewSpaceCode       = s.Code,
+        @NewCapacity        = ISNULL(s.Capacity, 1),
+        @NewMonthlyRate     = ISNULL(s.Price, 0.00),
+        @NewMaxDiscountPct  = ISNULL(s.MaxDiscountPercent, 10.00)
+    FROM dbo.WN_Spaces s WITH (NOLOCK)
+    WHERE s.Id = @NewSpaceId AND ISNULL(s.IsActive, 1) = 1;
+
+    -- TRF_02: WN_Spaces.Price is per seat. The new monthly rent = price per seat x seats of the new space.
+    DECLARE @ListPerSeat DECIMAL(18, 2) = @NewMonthlyRate;
+    DECLARE @AppliedPerSeat DECIMAL(18, 2) = COALESCE(NULLIF(@PerSeatPrice, 0), NULLIF(@OldPerSeat, 0), @ListPerSeat);
+    SET @NewMonthlyRate = ROUND(@AppliedPerSeat * ISNULL(@NewCapacity, 1), 2);
+
+    IF @NewLocationId IS NULL
+    BEGIN
+        SET @IsValid = 0;
+        SET @ErrorMessage = ISNULL(@ErrorMessage + N' ', N'') + N'Target space not found or is inactive.';
+    END
+
+    -- Same location check
+    IF @NewLocationId IS NOT NULL AND @OldLocationId IS NOT NULL AND @NewLocationId <> @OldLocationId
+    BEGIN
+        SET @IsValid = 0;
+        SET @ErrorMessage = ISNULL(@ErrorMessage + N' ', N'') + N'New space must be in the same location (' + ISNULL(@LocationName, N'') + N').';
+    END
+
+    -- Effective date validation
+    IF @EffectiveDate IS NULL SET @EffectiveDate = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+    IF @EffectiveDate < CAST(@OldStartOn AS DATE) OR @EffectiveDate > CAST(@OldEndOn AS DATE)
+    BEGIN
+        SET @IsValid = 0;
+        SET @ErrorMessage = ISNULL(@ErrorMessage + N' ', N'') + N'Effective date must be between booking start (' + CONVERT(NVARCHAR(10), @OldStartOn, 23) + N') and end (' + CONVERT(NVARCHAR(10), @OldEndOn, 23) + N').';
+    END
+
+    -- Overlap logic on target space for remaining term
+    DECLARE @NormalizedShift NVARCHAR(20) = CASE 
+        WHEN @OldShiftType IN ('24_7', '24/7', '24-by-7', '1', '') OR @OldShiftType IS NULL THEN '24_7'
+        WHEN LOWER(@OldShiftType) IN ('morning', 'morning_shift', 'shift_morning', '2') THEN 'morning'
+        WHEN LOWER(@OldShiftType) IN ('evening', 'evening_shift', 'shift_evening', 'night', '3') THEN 'evening'
+        ELSE LOWER(@OldShiftType)
+    END;
+
+    IF EXISTS (
+        SELECT 1 FROM dbo.WN_Bookings bk WITH (NOLOCK)
+        WHERE bk.SpaceId = @NewSpaceId
+          AND ISNULL(bk.IsDeleted, 0) = 0
+          AND bk.BookingStatusId IN (1, 2, 5, 33)
+          AND bk.Id <> @BookingId
+          AND CAST(@EffectiveDate AS DATETIME2) < bk.EndOn
+          AND @OldEndOn > bk.StartOn
+          AND (
+              @NormalizedShift = '24_7'
+              OR ISNULL(bk.ShiftType, '24_7') = '24_7'
+              OR @NormalizedShift = ISNULL(bk.ShiftType, '24_7')
+          )
+    )
+    BEGIN
+        SET @IsValid = 0;
+        SET @ErrorMessage = ISNULL(@ErrorMessage + N' ', N'') + N'New space is not available for the remaining booking term.';
+    END
+
+    -- 3. Check for blocking unpaid invoices
+    DECLARE @BlockingInvoiceCount INT = 0;
+    DECLARE @BlockingInvoices TABLE (
+        InvoiceId INT,
+        InvoiceNumber NVARCHAR(50),
+        Amount DECIMAL(18, 2),
+        DueOn DATE,
+        PublicId UNIQUEIDENTIFIER
+    );
+
+    INSERT INTO @BlockingInvoices (InvoiceId, InvoiceNumber, Amount, DueOn, PublicId)
+    SELECT 
+        i.Id,
+        i.InvoiceNumber,
+        (i.GrandTotal - i.PaidTotal - ISNULL(i.WHTAmount, 0) /* TRF_03: WHT is not owed */) AS Amount,
+        i.DueOn,
+        i.PublicId
+    FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)   -- CMB_21: the booking covered (view)
+    WHERE i.BookingId = @BookingId
+      AND ISNULL(i.StatusId, 0) NOT IN (5, 40)
+      AND (i.GrandTotal - i.PaidTotal - ISNULL(i.WHTAmount, 0) /* TRF_03: WHT is not owed */) > 0
+      AND i.StatusId <> 2
+      AND ISNULL(i.ApprovalStatus, N'Approved') = N'Approved';
+
+    SELECT @BlockingInvoiceCount = COUNT(*) FROM @BlockingInvoices;
+    IF @BlockingInvoiceCount > 0
+    BEGIN
+        SET @IsValid = 0;
+        SET @ErrorMessage = ISNULL(@ErrorMessage + N' ', N'') + N'Booking has ' + CAST(@BlockingInvoiceCount AS NVARCHAR(10)) + N' issued, unpaid invoice(s). All unpaid invoices must be collected before transfer.';
+    END
+
+    -- 4. Re-validate discount against target space's Offering Type cap
+    DECLARE @OfferingCap DECIMAL(5, 2) = 10.00;
+    SELECT TOP 1 @OfferingCap = ISNULL(DiscountCap, 10.00)
+    FROM dbo.WN_OfferingType WITH (NOLOCK)
+    WHERE (Id = TRY_CAST(@OldOfferingType AS INT) OR Description = @OldOfferingType)
+      AND (LocationId IS NULL OR LocationId = @NewLocationId);
+
+    DECLARE @DiscountExceeded BIT = 0;
+    IF @OldDiscountPct > @OfferingCap
+    BEGIN
+        SET @DiscountExceeded = 1;
+        SET @IsValid = 0;
+        SET @ErrorMessage = ISNULL(@ErrorMessage + N' ', N'') + N'Current discount (' + CAST(@OldDiscountPct AS NVARCHAR(10)) + N'%) exceeds the new space offering type cap of ' + CAST(@OfferingCap AS NVARCHAR(10)) + N'%.';
+    END
+
+    -- 5. Resolve Current Billing Period
+    DECLARE @PeriodStart DATE = @OldBPStart;
+    DECLARE @PeriodEnd DATE = @OldBPEnd;
+
+    IF @PeriodStart IS NULL OR @PeriodEnd IS NULL OR @EffectiveDate < @PeriodStart OR @EffectiveDate > @PeriodEnd
+    BEGIN
+        SELECT TOP 1 @PeriodStart = CAST(i.BillingPeriodStart AS DATE), @PeriodEnd = CAST(i.BillingPeriodEnd AS DATE)
+        FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)   -- CMB_21: the booking covered (view)
+        WHERE i.BookingId = @BookingId
+          AND i.BillingPeriodStart IS NOT NULL
+          AND i.BillingPeriodEnd IS NOT NULL
+          AND CAST(i.BillingPeriodStart AS DATE) <= @EffectiveDate
+          AND CAST(i.BillingPeriodEnd AS DATE) >= @EffectiveDate
+        ORDER BY i.Id DESC;
+    END
+
+    IF @PeriodStart IS NULL OR @PeriodEnd IS NULL
+    BEGIN
+        SET @PeriodStart = DATEFROMPARTS(YEAR(@EffectiveDate), MONTH(@EffectiveDate), 1);
+        SET @PeriodEnd = EOMONTH(@EffectiveDate);
+    END
+
+    -- TRF_02: months already invoiced AHEAD on separate invoices (e.g. 6 months paid on 6 monthly invoices) are settled too:
+    -- the period runs to the last day already invoiced, so those months move to the new rate (credit or charge) and the new
+    -- booking's billing starts after them (no month is billed twice).
+    DECLARE @InvoicedUntil DATE = (SELECT MAX(CAST(i.BillingPeriodEnd AS DATE)) FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)   -- CMB_21: the booking covered (view)
+        WHERE i.BookingId = @BookingId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86) AND ISNULL(i.ApprovalStatus, N'Approved') = N'Approved' AND i.BillingPeriodEnd IS NOT NULL
+          AND CAST(i.BillingPeriodEnd AS DATE) >= @EffectiveDate);
+    IF @InvoicedUntil IS NOT NULL AND @InvoicedUntil > @PeriodEnd SET @PeriodEnd = @InvoicedUntil;
+
+    -- 6. Settlement Calculation
+    /* OFFER_01 BEGIN */
+    -- OFFER_01: a booking with an offer is settled on what was actually invoiced (offer and manual discount taken off),
+    -- not on the list rate. A first-period offer counts only while the transfer date is inside an invoice that got the offer.
+    DECLARE @OfrFinalRent DECIMAL(18, 2) = NULL;
+    SELECT @OfrFinalRent = b.FinalMonthlyRent
+      FROM dbo.WN_Bookings b WITH (NOLOCK)
+     WHERE b.Id = @BookingId AND b.OfferId IS NOT NULL AND ISNULL(b.FinalMonthlyRent, 0) > 0
+       AND (b.OfferApplyTo = 'WHOLE_TERM'
+            OR EXISTS (SELECT 1 FROM dbo.WN_vw_BookingInvoiceShares i WITH (NOLOCK)   -- CMB_57: did THIS booking get the offer (a combined invoice: its share)
+                        WHERE i.BookingId = b.Id AND i.HasOffer = 1 AND ISNULL(i.StatusId, 0) NOT IN (5, 40)
+                          AND CAST(i.BillingPeriodStart AS DATE) <= @EffectiveDate AND CAST(i.BillingPeriodEnd AS DATE) >= @EffectiveDate));
+    IF @OfrFinalRent IS NOT NULL SET @OldMonthlyRent = @OfrFinalRent;
+    /* OFFER_01 END */
+    DECLARE @DailyRateA DECIMAL(18, 4) = @OldMonthlyRent / 30.0000;
+    DECLARE @DailyRateB DECIMAL(18, 4) = @NewMonthlyRate / 30.0000;
+    DECLARE @DaysUsed INT = DATEDIFF(DAY, @PeriodStart, @EffectiveDate);
+    IF @DaysUsed < 0 SET @DaysUsed = 0;
+    DECLARE @RemainingDays INT = DATEDIFF(DAY, @EffectiveDate, @PeriodEnd) + 1;   -- TRF_01: the period end is a billed day too
+    IF @RemainingDays < 0 SET @RemainingDays = 0;
+
+    DECLARE @CreditAtA DECIMAL(18, 2) = ROUND(@RemainingDays * @DailyRateA, 2);
+    DECLARE @RepricedAtB DECIMAL(18, 2) = ROUND(@RemainingDays * @DailyRateB, 2);
+    DECLARE @Adjustment DECIMAL(18, 2) = @RepricedAtB - @CreditAtA;
+    DECLARE @SettlementOutcome NVARCHAR(50) = CASE 
+        WHEN @Adjustment > 0 THEN N'Billed'
+        WHEN @Adjustment < 0 THEN N'CreditStored'
+        ELSE N'NoAdjustment'
+    END;
+    DECLARE @TotalDue DECIMAL(18, 2) = CASE WHEN @Adjustment > 0 THEN @Adjustment ELSE 0.00 END + ISNULL(@TransferFee, 0.00);
+
+    -- Result Set 1: Overall Status
+    SELECT 
+        @IsValid AS IsValid,
+        @ErrorMessage AS ErrorMessage;
+
+    -- Result Set 2: Current Booking & Target Space Summary
+    SELECT 
+        @BookingId AS BookingId,
+        @CustomerName AS CustomerName,
+        @CustomerEmail AS CustomerEmail,
+        @CustomerCode AS CustomerCode,
+        @OldSpaceId AS CurrentSpaceId,
+        @OldSpaceName AS CurrentSpaceName,
+        @OldSpaceCode AS CurrentSpaceCode,
+        @OldLocationId AS LocationId,
+        @LocationName AS LocationName,
+        @OldStartOn AS StartOn,
+        @OldEndOn AS EndOn,
+        @OldMonthlyRent AS MonthlyRent,
+        @OldDiscountPct AS DiscountPercentage,
+        @OldOfferingType AS OfferingType,
+        @OldSecPaid AS SecurityDepositPaid,
+        @NewSpaceId AS TargetSpaceId,
+        @NewSpaceName AS TargetSpaceName,
+        @NewSpaceCode AS TargetSpaceCode,
+        @NewCapacity AS TargetCapacity,
+        @NewMonthlyRate AS TargetMonthlyRate,
+        @NewMaxDiscountPct AS TargetMaxDiscountPct,
+        @OfferingCap AS OfferingTypeDiscountCap,
+        @DiscountExceeded AS DiscountExceeded,
+        @OldPerSeat AS CurrentPerSeatPrice,      -- TRF_02
+        @ListPerSeat AS ListPerSeatPrice,
+        @AppliedPerSeat AS PerSeatPrice;
+
+    -- Result Set 3: Blocking Invoices
+    SELECT InvoiceId, InvoiceNumber, Amount, DueOn, PublicId
+    FROM @BlockingInvoices
+    ORDER BY DueOn ASC;
+
+    -- Result Set 4: Settlement Result
+    SELECT 
+        @PeriodStart AS PeriodStart,
+        @PeriodEnd AS PeriodEnd,
+        @EffectiveDate AS EffectiveDate,
+        @OldMonthlyRent AS OldMonthlyRate,
+        @NewMonthlyRate AS NewMonthlyRate,
+        @DaysUsed AS DaysUsed,
+        @RemainingDays AS RemainingDays,
+        @CreditAtA AS CreditAtA,
+        @RepricedAtB AS RepricedAtB,
+        @Adjustment AS Adjustment,
+        ISNULL(@TransferFee, 0.00) AS TransferFee,
+        @TotalDue AS TotalDue,
+        @SettlementOutcome AS Outcome;
+END;
+GO
+-- =====================================================================================================================
+-- CMB_22 dbo.WN_Booking_TransferSpace: moves a booking to another space: refused with unpaid invoices; settles the invoiced period and months invoiced ahead.
+--   Change: "which invoices cover this booking" reads dbo.WN_vw_InvoiceBookings (CMB_02) in place of dbo.WN_Invoices,
+--   on the lines marked CMB_22. Nothing else is changed. On a combined invoice the view gives one row per booking on it,
+--   with that booking's own months, so this procedure sees the combined invoice as covering this booking.
+--   With no combined invoice the view returns exactly what the table did: the result is unchanged (CMB_39_compare).
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_Booking_TransferSpace.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Booking_TransferSpace'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
+-- Undo: run _undo_20261215/WN_Booking_TransferSpace.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE dbo.WN_Booking_TransferSpace
+    @OldBookingId       INT,
+    @NewSpaceId         INT,
+    @EffectiveDate      DATE,
+    @TransferFee        DECIMAL(18, 2)  = 0.00,
+    @Notes              NVARCHAR(MAX),
+    @UpdatedById        INT             = NULL,
+    @UserEmail          NVARCHAR(256)   = NULL,
+    @PerSeatPrice       DECIMAL(18, 2)  = NULL,  -- TRF_02: price per seat for the new space (NULL = the client's current price per seat)
+    @NewDeposit         DECIMAL(18, 2)  = NULL,  -- new booking SecurityDepositRequired (NULL = the old booking's)
+    @SettleRent         DECIMAL(18, 2)  = NULL,  -- plan settlement: rent after discount incl. service charge (NOT NULL = replaces the daily-rate settlement)
+    @SettleServiceCharge DECIMAL(18, 2) = NULL,  -- plan settlement: the service-charge part of @SettleRent
+    @SettleTax          DECIMAL(18, 2)  = NULL,  -- plan settlement: tax
+    @CreditAmount       DECIMAL(18, 2)  = NULL,  -- plan: TransferCreditBalance of the new booking (replaces the computed one)
+    @NextBillingDate    DATE            = NULL,  -- plan: NextBillingDate of the new booking (BillingPeriodEnd = the day before)
+    @ScheduleJson       NVARCHAR(MAX)   = NULL,  -- plan: rent schedule rows of the new booking
+    @TransferRequestId  INT             = NULL   -- plan: dbo.WN_SpaceTransferRequests row to mark Approved
+AS
+BEGIN
+    -- TRF_02_REDESIGN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    BEGIN TRANSACTION;
+    BEGIN TRY
+        -- 1. Lock and read Old Booking
+        DECLARE @OldSpaceId INT, @OldLocationId INT, @OldStartOn DATETIME2, @OldEndOn DATETIME2;
+        DECLARE @OldMonthlyRent DECIMAL(18, 2), @OldDiscountPct DECIMAL(5, 2), @OldDiscountAmt DECIMAL(18, 2), @OldDiscountType NVARCHAR(20);
+        DECLARE @OldOfferingType NVARCHAR(50), @OldShiftType NVARCHAR(20), @OldStatusId TINYINT;
+        DECLARE @OldSecReq DECIMAL(18, 2), @OldSecPaid DECIMAL(18, 2), @OldSecMonths INT;
+        DECLARE @OldBPStart DATE, @OldBPEnd DATE, @BillingPeriodMonths INT;
+        DECLARE @UserId INT, @CustomerCode NVARCHAR(50), @CustomerEmail NVARCHAR(256);
+        DECLARE @SendWHTInvoice BIT, @WHTaxId INT;
+        DECLARE @RentAccountId INT, @AccountReceivableId INT, @ServicesIncomeId INT, @SalesTaxId INT, @SecurityReceivedId INT;
+        DECLARE @OldNotes NVARCHAR(MAX);
+
+        SELECT 
+            @OldSpaceId             = b.SpaceId,
+            @OldStartOn             = b.StartOn,
+            @OldEndOn               = b.EndOn,
+            @OldMonthlyRent         = COALESCE(NULLIF(b.MonthlyRent, 0), NULLIF(b.MonthlyBasePrice, 0), 0.00),
+            @OldDiscountPct         = ISNULL(b.DiscountPercentage, 0.00),
+            @OldDiscountAmt         = ISNULL(b.DiscountAmount, 0.00),
+            @OldDiscountType        = ISNULL(b.DiscountType, N'Percentage'),
+            @OldOfferingType        = b.OfferingType,
+            @OldShiftType           = ISNULL(b.ShiftType, N'24_7'),
+            @OldStatusId            = b.BookingStatusId,
+            @OldSecReq              = ISNULL(b.SecurityDepositRequired, 0.00),
+            @OldSecPaid             = ISNULL(b.SecurityDepositPaid, 0.00),
+            @OldSecMonths           = ISNULL(b.SecurityDepositMonths, 0),
+            @OldBPStart             = CAST(b.BillingPeriodStart AS DATE),
+            @OldBPEnd               = CAST(b.BillingPeriodEnd AS DATE),
+            @BillingPeriodMonths    = ISNULL(b.BillingPeriodMonths, 1),
+            @UserId                 = b.UserId,
+            @CustomerCode           = b.CustomerCode,
+            @SendWHTInvoice         = ISNULL(b.SendWHTInvoice, 0),
+            @WHTaxId                = b.WHTaxId,
+            @RentAccountId          = b.RentAccountId,
+            @AccountReceivableId    = b.AccountReceivableId,
+            @ServicesIncomeId       = b.ServicesIncomeId,
+            @SalesTaxId             = b.SalesTaxId,
+            @SecurityReceivedId     = b.SecurityReceivedId,
+            @OldNotes               = b.Notes
+        FROM dbo.WN_Bookings b WITH (UPDLOCK, HOLDLOCK)
+        WHERE b.Id = @OldBookingId AND ISNULL(b.IsDeleted, 0) = 0;
+
+        -- TRF_02: the client's current price per seat (base rent before discount / seats of the booking).
+        DECLARE @OldPerSeat DECIMAL(18, 2) = (
+            SELECT ROUND(COALESCE(NULLIF(b.PerSeatBasePrice, 0),
+                                  COALESCE(NULLIF(b.MonthlyRent, 0), NULLIF(b.MonthlyBasePrice, 0), 0.00)
+                                  / NULLIF(COALESCE(NULLIF(b.Capacity, 0), (SELECT NULLIF(os.Capacity, 0) FROM dbo.WN_Spaces os WITH (NOLOCK) WHERE os.Id = b.SpaceId), 1), 0)), 2)
+            FROM dbo.WN_Bookings b WITH (NOLOCK) WHERE b.Id = @OldBookingId);
+
+        IF @OldSpaceId IS NULL
+        BEGIN
+            ROLLBACK TRANSACTION;
+            RAISERROR('Old booking not found.', 16, 1);
+            RETURN;
+        END
+
+        IF @OldStatusId NOT IN (1, 2, 5, 33)
+        BEGIN
+            ROLLBACK TRANSACTION;
+            RAISERROR('Booking is not in an active status.', 16, 1);
+            RETURN;
+        END
+
+        -- Read old space location & company
+        DECLARE @OldCompanyId INT;
+        SELECT 
+            @OldLocationId = s.LocationId,
+            @OldCompanyId  = l.CompanyId
+        FROM dbo.WN_Spaces s WITH (NOLOCK)
+        LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
+        WHERE s.Id = @OldSpaceId;
+
+        -- 2. Lock and read New Space
+        DECLARE @NewLocationId INT, @NewCompanyId INT, @NewMonthlyRate DECIMAL(18, 2), @NewFloorId INT, @NewCapacity INT, @NewSpaceName NVARCHAR(200);
+        SELECT 
+            @NewLocationId  = s.LocationId,
+            @NewCompanyId   = l.CompanyId,
+            @NewMonthlyRate = ISNULL(s.Price, 0.00),
+            @NewFloorId     = s.FloorId,
+            @NewCapacity    = ISNULL(s.Capacity, 1),
+            @NewSpaceName   = s.Name
+        FROM dbo.WN_Spaces s WITH (UPDLOCK, HOLDLOCK)
+        LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
+        WHERE s.Id = @NewSpaceId AND ISNULL(s.IsActive, 1) = 1;
+
+        -- TRF_02: WN_Spaces.Price is per seat. The new monthly rent = price per seat x seats of the new space.
+        DECLARE @ListPerSeat DECIMAL(18, 2) = @NewMonthlyRate;
+        DECLARE @AppliedPerSeat DECIMAL(18, 2) = COALESCE(NULLIF(@PerSeatPrice, 0), NULLIF(@OldPerSeat, 0), @ListPerSeat);
+        SET @NewMonthlyRate = ROUND(@AppliedPerSeat * ISNULL(@NewCapacity, 1), 2);
+
+        IF @NewLocationId IS NULL
+        BEGIN
+            ROLLBACK TRANSACTION;
+            RAISERROR('Target space not found or is inactive.', 16, 1);
+            RETURN;
+        END
+
+        IF @NewLocationId <> @OldLocationId
+        BEGIN
+            ROLLBACK TRANSACTION;
+            RAISERROR('New space must be located in the same location as current booking.', 16, 1);
+            RETURN;
+        END
+
+        IF @EffectiveDate IS NULL SET @EffectiveDate = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+        IF @EffectiveDate < CAST(@OldStartOn AS DATE) OR @EffectiveDate > CAST(@OldEndOn AS DATE)
+        BEGIN
+            ROLLBACK TRANSACTION;
+            RAISERROR('Effective date must fall between booking start and end date.', 16, 1);
+            RETURN;
+        END
+
+        -- 3. Overlap check on target space
+        DECLARE @NormalizedShift NVARCHAR(20) = CASE 
+            WHEN @OldShiftType IN ('24_7', '24/7', '24-by-7', '1', '') OR @OldShiftType IS NULL THEN '24_7'
+            WHEN LOWER(@OldShiftType) IN ('morning', 'morning_shift', 'shift_morning', '2') THEN 'morning'
+            WHEN LOWER(@OldShiftType) IN ('evening', 'evening_shift', 'shift_evening', 'night', '3') THEN 'evening'
+            ELSE LOWER(@OldShiftType)
+        END;
+
+        IF EXISTS (
+            SELECT 1 FROM dbo.WN_Bookings bk WITH (UPDLOCK, HOLDLOCK)
+            WHERE bk.SpaceId = @NewSpaceId
+              AND ISNULL(bk.IsDeleted, 0) = 0
+              AND bk.BookingStatusId IN (1, 2, 5, 33)
+              AND bk.Id <> @OldBookingId
+              AND CAST(@EffectiveDate AS DATETIME2) < bk.EndOn
+              AND @OldEndOn > bk.StartOn
+              AND (
+                  @NormalizedShift = '24_7'
+                  OR ISNULL(bk.ShiftType, '24_7') = '24_7'
+                  OR @NormalizedShift = ISNULL(bk.ShiftType, '24_7')
+              )
+        )
+        BEGIN
+            ROLLBACK TRANSACTION;
+            RAISERROR('Target space is not available for the remaining term.', 16, 1);
+            RETURN;
+        END
+
+        -- 4. Unpaid invoices check
+        IF EXISTS (
+            SELECT 1 FROM dbo.WN_vw_InvoiceBookings i WITH (UPDLOCK, HOLDLOCK)   -- CMB_22: the booking covered (view)
+            WHERE i.BookingId = @OldBookingId
+              AND ISNULL(i.StatusId, 0) NOT IN (5, 40)
+              AND (i.GrandTotal - i.PaidTotal - ISNULL(i.WHTAmount, 0) /* TRF_03: WHT is not owed */) > 0
+              AND i.StatusId <> 2
+              AND ISNULL(i.ApprovalStatus, N'Approved') = N'Approved'
+        )
+        BEGIN
+            ROLLBACK TRANSACTION;
+            RAISERROR('Booking has issued, unpaid invoices. All unpaid invoices must be collected before transfer.', 16, 1);
+            RETURN;
+        END
+
+        -- 5. Discount Cap re-validation
+        DECLARE @OfferingCap DECIMAL(5, 2) = 10.00;
+        SELECT TOP 1 @OfferingCap = ISNULL(DiscountCap, 10.00)
+        FROM dbo.WN_OfferingType WITH (NOLOCK)
+        WHERE (Id = TRY_CAST(@OldOfferingType AS INT) OR Description = @OldOfferingType)
+          AND (LocationId IS NULL OR LocationId = @NewLocationId);
+
+        IF @OldDiscountPct > @OfferingCap
+        BEGIN
+            ROLLBACK TRANSACTION;
+            RAISERROR('Current booking discount exceeds the target space offering type cap.', 16, 1);
+            RETURN;
+        END
+
+        -- 6. Settlement Calculation
+        DECLARE @PeriodStart DATE = @OldBPStart;
+        DECLARE @PeriodEnd DATE = @OldBPEnd;
+
+        IF @PeriodStart IS NULL OR @PeriodEnd IS NULL OR @EffectiveDate < @PeriodStart OR @EffectiveDate > @PeriodEnd
+        BEGIN
+            SELECT TOP 1 @PeriodStart = CAST(i.BillingPeriodStart AS DATE), @PeriodEnd = CAST(i.BillingPeriodEnd AS DATE)
+            FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)   -- CMB_22: the booking covered (view)
+            WHERE i.BookingId = @OldBookingId
+              AND i.BillingPeriodStart IS NOT NULL
+              AND i.BillingPeriodEnd IS NOT NULL
+              AND CAST(i.BillingPeriodStart AS DATE) <= @EffectiveDate
+              AND CAST(i.BillingPeriodEnd AS DATE) >= @EffectiveDate
+            ORDER BY i.Id DESC;
+        END
+
+        IF @PeriodStart IS NULL OR @PeriodEnd IS NULL
+        BEGIN
+            SET @PeriodStart = DATEFROMPARTS(YEAR(@EffectiveDate), MONTH(@EffectiveDate), 1);
+            SET @PeriodEnd = EOMONTH(@EffectiveDate);
+        END
+
+        -- TRF_02: months already invoiced AHEAD on separate invoices (e.g. 6 months paid on 6 monthly invoices) are settled too:
+        -- the period runs to the last day already invoiced, so those months move to the new rate (credit or charge) and the new
+        -- booking's billing starts after them (no month is billed twice).
+        DECLARE @InvoicedUntil DATE = (SELECT MAX(CAST(i.BillingPeriodEnd AS DATE)) FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)   -- CMB_22: the booking covered (view)
+            WHERE i.BookingId = @OldBookingId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86) AND ISNULL(i.ApprovalStatus, N'Approved') = N'Approved' AND i.BillingPeriodEnd IS NOT NULL
+              AND CAST(i.BillingPeriodEnd AS DATE) >= @EffectiveDate);
+        IF @InvoicedUntil IS NOT NULL AND @InvoicedUntil > @PeriodEnd SET @PeriodEnd = @InvoicedUntil;
+
+        /* OFFER_01 BEGIN */
+        -- OFFER_01: a booking with an offer is settled on what was actually invoiced (offer and manual discount taken off),
+        -- not on the list rate. A first-period offer counts only while the transfer date is inside an invoice that got the offer.
+        DECLARE @OfrFinalRent DECIMAL(18, 2) = NULL;
+        SELECT @OfrFinalRent = b.FinalMonthlyRent
+          FROM dbo.WN_Bookings b WITH (NOLOCK)
+         WHERE b.Id = @OldBookingId AND b.OfferId IS NOT NULL AND ISNULL(b.FinalMonthlyRent, 0) > 0
+           AND (b.OfferApplyTo = 'WHOLE_TERM'
+                OR EXISTS (SELECT 1 FROM dbo.WN_vw_BookingInvoiceShares i WITH (NOLOCK)   -- CMB_57: did THIS booking get the offer (a combined invoice: its share)
+                            WHERE i.BookingId = b.Id AND i.HasOffer = 1 AND ISNULL(i.StatusId, 0) NOT IN (5, 40)
+                              AND CAST(i.BillingPeriodStart AS DATE) <= @EffectiveDate AND CAST(i.BillingPeriodEnd AS DATE) >= @EffectiveDate));
+        IF @OfrFinalRent IS NOT NULL SET @OldMonthlyRent = @OfrFinalRent;
+        /* OFFER_01 END */
+        DECLARE @DailyRateA DECIMAL(18, 4) = @OldMonthlyRent / 30.0000;
+        DECLARE @DailyRateB DECIMAL(18, 4) = @NewMonthlyRate / 30.0000;
+        DECLARE @DaysUsed INT = DATEDIFF(DAY, @PeriodStart, @EffectiveDate);
+        IF @DaysUsed < 0 SET @DaysUsed = 0;
+        DECLARE @RemainingDays INT = DATEDIFF(DAY, @EffectiveDate, @PeriodEnd) + 1;   -- TRF_01: the period end is a billed day too
+        IF @RemainingDays < 0 SET @RemainingDays = 0;
+
+        DECLARE @CreditAtA DECIMAL(18, 2) = ROUND(@RemainingDays * @DailyRateA, 2);
+        DECLARE @RepricedAtB DECIMAL(18, 2) = ROUND(@RemainingDays * @DailyRateB, 2);
+        DECLARE @Adjustment DECIMAL(18, 2) = @RepricedAtB - @CreditAtA;
+        DECLARE @SettlementOutcome NVARCHAR(50) = CASE 
+            WHEN @Adjustment > 0 THEN N'Billed'
+            WHEN @Adjustment < 0 THEN N'CreditStored'
+            ELSE N'NoAdjustment'
+        END;
+        DECLARE @TransferCreditBalance DECIMAL(18, 2) = CASE WHEN @Adjustment < 0 THEN ABS(@Adjustment) ELSE 0.00 END;
+
+        -- TRF_02_REDESIGN: plan inputs (all NULL = the daily-rate settlement above)
+        DECLARE @UsePlan BIT = CASE WHEN @SettleRent IS NOT NULL THEN 1 ELSE 0 END;
+        DECLARE @SettleSC DECIMAL(18, 2) = ISNULL(@SettleServiceCharge, 0.00);
+        DECLARE @SettleTx DECIMAL(18, 2) = ISNULL(@SettleTax, 0.00);
+        IF @UsePlan = 1
+        BEGIN
+            IF @SettleRent < 0 OR @SettleSC < 0 OR @SettleTx < 0 OR ISNULL(@TransferFee, 0) < 0
+                THROW 50101, N'Transfer: settlement rent, service charge, tax and transfer fee cannot be negative.', 1;
+            IF @SettleSC > @SettleRent
+                THROW 50102, N'Transfer: the settlement service charge cannot be more than the settlement rent.', 1;
+            -- the plan replaces the daily-rate adjustment
+            SET @Adjustment = CASE WHEN @SettleRent + @SettleTx > 0 THEN @SettleRent + @SettleTx ELSE -ISNULL(@CreditAmount, 0.00) END;
+            SET @SettlementOutcome = CASE WHEN @SettleRent + @SettleTx + ISNULL(@TransferFee, 0) > 0 THEN N'Billed'
+                                          WHEN ISNULL(@CreditAmount, 0) > 0 THEN N'CreditStored' ELSE N'NoAdjustment' END;
+        END
+        IF @CreditAmount IS NOT NULL
+        BEGIN
+            IF @CreditAmount < 0 THROW 50103, N'Transfer: the credit amount cannot be negative.', 1;
+            SET @TransferCreditBalance = @CreditAmount;
+        END
+        IF @NewDeposit IS NOT NULL AND @NewDeposit < 0 THROW 50104, N'Transfer: the new security deposit cannot be negative.', 1;
+        IF @PerSeatPrice IS NOT NULL AND @PerSeatPrice <= 0 THROW 50105, N'Transfer: the price per seat must be more than 0.', 1;
+        IF @NextBillingDate IS NOT NULL AND @NextBillingDate <= @EffectiveDate
+            THROW 50106, N'Transfer: the next billing date must be after the effective date.', 1;
+
+        DECLARE @Sched TABLE (
+            RowNo INT NOT NULL, PeriodStart DATE NOT NULL, PeriodEnd DATE NOT NULL, MonthFraction DECIMAL(9, 6) NOT NULL,
+            MonthlyRent DECIMAL(18, 2) NOT NULL, ServiceCharge DECIMAL(18, 2) NOT NULL, RoomRent DECIMAL(18, 2) NOT NULL,
+            DiscountType NVARCHAR(40) NOT NULL, DiscountValue DECIMAL(18, 4) NOT NULL, DiscountAmount DECIMAL(18, 2) NOT NULL,
+            RentAfterDiscount DECIMAL(18, 2) NOT NULL, Tax DECIMAL(18, 2) NOT NULL, SecurityDeposit DECIMAL(18, 2) NULL,
+            Total DECIMAL(18, 2) NOT NULL, PaidRent DECIMAL(18, 2) NULL, PaidServiceCharge DECIMAL(18, 2) NULL,
+            PaidTax DECIMAL(18, 2) NULL, TransferSettled BIT NOT NULL);
+        IF @ScheduleJson IS NOT NULL
+        BEGIN
+            IF ISJSON(@ScheduleJson) <> 1
+                THROW 50110, N'Transfer: the schedule is not valid JSON.', 1;
+            IF OBJECT_ID(N'dbo.WN_BookingSchedule', N'U') IS NULL OR COL_LENGTH(N'dbo.WN_BookingSchedule', N'TransferSettled') IS NULL
+                THROW 50111, N'Transfer: dbo.WN_BookingSchedule (with the TRF_02 columns) is missing: the rent schedule script has not been run on this database.', 1;
+            INSERT INTO @Sched (RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue,
+                                DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, PaidRent, PaidServiceCharge, PaidTax, TransferSettled)
+            SELECT j.rowNo, j.periodStart, j.periodEnd, ISNULL(j.monthFraction, 1), ISNULL(j.monthlyRent, 0), ISNULL(j.serviceCharge, 0), ISNULL(j.roomRent, 0),
+                   ISNULL(NULLIF(j.discountType, N''), N'Percentage'), ISNULL(j.discountValue, 0), ISNULL(j.discountAmount, 0),
+                   ISNULL(j.rentAfterDiscount, 0), ISNULL(j.tax, 0), j.securityDeposit, ISNULL(j.total, 0),
+                   j.paidRent, j.paidServiceCharge, j.paidTax, ISNULL(j.transferSettled, 0)
+            FROM OPENJSON(@ScheduleJson) WITH (
+                rowNo INT '$.rowNo', periodStart DATE '$.periodStart', periodEnd DATE '$.periodEnd', monthFraction DECIMAL(9, 6) '$.monthFraction',
+                monthlyRent DECIMAL(18, 2) '$.monthlyRent', serviceCharge DECIMAL(18, 2) '$.serviceCharge', roomRent DECIMAL(18, 2) '$.roomRent',
+                discountType NVARCHAR(40) '$.discountType', discountValue DECIMAL(18, 4) '$.discountValue', discountAmount DECIMAL(18, 2) '$.discountAmount',
+                rentAfterDiscount DECIMAL(18, 2) '$.rentAfterDiscount', tax DECIMAL(18, 2) '$.tax', securityDeposit DECIMAL(18, 2) '$.securityDeposit',
+                total DECIMAL(18, 2) '$.total', paidRent DECIMAL(18, 2) '$.paidRent', paidServiceCharge DECIMAL(18, 2) '$.paidServiceCharge',
+                paidTax DECIMAL(18, 2) '$.paidTax', transferSettled BIT '$.transferSettled') j
+            WHERE j.rowNo IS NOT NULL AND j.periodStart IS NOT NULL AND j.periodEnd IS NOT NULL;
+
+            DECLARE @JsonRows INT = (SELECT COUNT(*) FROM OPENJSON(@ScheduleJson));
+            IF @JsonRows = 0
+                THROW 50112, N'Transfer: the schedule has no rows.', 1;
+            IF (SELECT COUNT(*) FROM @Sched) <> @JsonRows
+                THROW 50113, N'Transfer: every schedule row needs rowNo, periodStart and periodEnd.', 1;
+            IF EXISTS (SELECT 1 FROM @Sched GROUP BY RowNo HAVING COUNT(*) > 1)
+                THROW 50114, N'Transfer: the schedule has a repeated row number.', 1;
+            IF EXISTS (SELECT 1 FROM @Sched WHERE PeriodEnd < PeriodStart)
+                THROW 50115, N'Transfer: a schedule row ends before it starts.', 1;
+            IF (SELECT TOP 1 PeriodStart FROM @Sched ORDER BY RowNo) <> @EffectiveDate
+                THROW 50116, N'Transfer: the schedule must start on the effective date.', 1;
+            IF EXISTS (SELECT 1 FROM (SELECT PeriodStart, LAG(PeriodEnd) OVER (ORDER BY RowNo) AS PrevEnd FROM @Sched) x
+                       WHERE x.PrevEnd IS NOT NULL AND x.PeriodStart <> DATEADD(DAY, 1, x.PrevEnd))
+                THROW 50117, N'Transfer: the schedule rows must be contiguous (each row starts the day after the previous one ends, no gaps or overlaps).', 1;
+            IF (SELECT MAX(PeriodEnd) FROM @Sched) > CAST(@OldEndOn AS DATE)
+                THROW 50118, N'Transfer: the schedule runs past the end of the booking.', 1;
+        END
+
+        -- 7. Get Status 'Transferred' Id
+        DECLARE @TransferredStatusId TINYINT = (SELECT TOP 1 Id FROM dbo.WN_BookingStatuses WHERE Code = N'Transferred');
+        IF @TransferredStatusId IS NULL SET @TransferredStatusId = 86; -- fallback to Cancelled if missing
+
+        -- 8. Create New Booking (with staff note and linkage)
+        DECLARE @NewBookingId INT;
+        DECLARE @NewBookingGuid UNIQUEIDENTIFIER = NEWID();
+        DECLARE @NewSubtotal DECIMAL(18, 2) = @NewMonthlyRate * @BillingPeriodMonths;
+        DECLARE @NewTotalAmount DECIMAL(18, 2) = @NewSubtotal - (@OldDiscountAmt);
+        IF @NewTotalAmount < 0 SET @NewTotalAmount = 0;
+
+        DECLARE @NewBookingNote NVARCHAR(MAX) = CONCAT(@Notes, N' (Transferred from Booking #', @OldBookingId, N')');
+
+        INSERT INTO dbo.WN_Bookings (
+            IdGUID, BookingDate, CustomerCode, TotalAmount, Notes,
+            CreatedOn, UpdatedOn, ValidityDate, UserId, SpaceId, PricingId,
+            StartOn, EndOn, BookingStatusId, IsDeleted, CreatedById, UpdatedById,
+            DiscountPercentage, SubtotalAmount, IsFree, DiscountType, DiscountAmount,
+            FloorId, AdvanceRentMonths, SecurityDepositMonths, SecurityDepositRequired,
+            SecurityDepositPaid, BillingPeriodMonths, SecurityDepositCharged,
+            BillingPeriodStart, BillingPeriodEnd, NextBillingDate, MonthlyRent,
+            MonthlyBasePrice, PerSeatBasePrice, Capacity, OfferingType, ShiftType, SendWHTInvoice, WHTaxId,
+            RentAccountId, AccountReceivableId, ServicesIncomeId, SalesTaxId, SecurityReceivedId,
+            TransferredFromBookingId, TransferCreditBalance
+        )
+        VALUES (
+            @NewBookingGuid, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0)), @CustomerCode, @NewTotalAmount, @NewBookingNote,
+            SYSUTCDATETIME(), SYSUTCDATETIME(), @OldEndOn, @UserId, @NewSpaceId, 0,
+            CAST(@EffectiveDate AS DATETIME2), @OldEndOn, 33, 0, @UpdatedById, @UpdatedById,
+            @OldDiscountPct, @NewSubtotal, 0, @OldDiscountType, @OldDiscountAmt,
+            @NewFloorId, 0, @OldSecMonths, ISNULL(@NewDeposit, @OldSecReq),
+            @OldSecPaid, @BillingPeriodMonths, 1,
+            @EffectiveDate, ISNULL(DATEADD(DAY, -1, @NextBillingDate), @PeriodEnd), ISNULL(@NextBillingDate, @PeriodEnd), @NewMonthlyRate,
+            @NewMonthlyRate, @AppliedPerSeat, @NewCapacity, @OldOfferingType, @OldShiftType, @SendWHTInvoice, @WHTaxId,
+            @RentAccountId, @AccountReceivableId, @ServicesIncomeId, @SalesTaxId, @SecurityReceivedId,
+            @OldBookingId, @TransferCreditBalance
+        );
+        SET @NewBookingId = SCOPE_IDENTITY();
+
+        -- 9. End Old Booking (with staff note and linkage)
+        DECLARE @UpdatedOldNote NVARCHAR(MAX) = CASE 
+            WHEN NULLIF(@OldNotes, N'') IS NULL THEN CONCAT(N'[Transfer to #', @NewBookingId, N']: ', @Notes)
+            ELSE CONCAT(@OldNotes, CHAR(13), CHAR(10), N'[Transfer to #', @NewBookingId, N']: ', @Notes)
+        END;
+
+        UPDATE dbo.WN_Bookings SET
+            EndOn                   = CAST(@EffectiveDate AS DATETIME2),
+            BookingStatusId         = @TransferredStatusId,
+            TransferredToBookingId  = @NewBookingId,
+            SecurityDepositRequired = 0.00,
+            SecurityDepositPaid     = 0.00,
+            Notes                   = @UpdatedOldNote,
+            UpdatedOn               = SYSUTCDATETIME(),
+            UpdatedById             = @UpdatedById
+        WHERE Id = @OldBookingId;
+
+        -- 10. Re-link existing WN_SecurityDeposits to New Booking
+        UPDATE dbo.WN_SecurityDeposits SET
+            BookingId   = @NewBookingId,
+            UpdatedById = @UpdatedById
+        WHERE BookingId = @OldBookingId;
+
+        -- 11. Bill Settlement Adjustment and Transfer Fee if due
+        DECLARE @SettlementInvoiceId INT = NULL;
+        DECLARE @SettlementInvoiceNumber NVARCHAR(50) = NULL;
+        DECLARE @InvoiceAmount DECIMAL(18, 2) = CASE WHEN @UsePlan = 1
+            THEN @SettleRent + @SettleTx + ISNULL(@TransferFee, 0.00)   -- plan: rent + tax + transfer fee
+            ELSE (CASE WHEN @Adjustment > 0 THEN @Adjustment ELSE 0.00 END) + ISNULL(@TransferFee, 0.00) END;
+
+        -- plan: room rent (incl. the transfer fee) + service charge + tax = grand total; daily-rate: no tax, no breakdown
+        DECLARE @InvTax DECIMAL(18, 2) = CASE WHEN @UsePlan = 1 THEN @SettleTx ELSE 0.00 END;
+        DECLARE @InvSub DECIMAL(18, 2) = @InvoiceAmount - @InvTax;
+        DECLARE @InvRoom DECIMAL(18, 2) = CASE WHEN @UsePlan = 1 THEN @SettleRent - @SettleSC + ISNULL(@TransferFee, 0.00) ELSE NULL END;
+        DECLARE @InvSvc DECIMAL(18, 2) = CASE WHEN @UsePlan = 1 THEN @SettleSC ELSE NULL END;
+        DECLARE @InvTaxSvc DECIMAL(18, 2) = CASE WHEN @UsePlan = 1 THEN @SettleTx ELSE NULL END;
+
+        IF @InvoiceAmount > 0
+        BEGIN
+            DECLARE @TodayDate DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+            DECLARE @DueDate DATE = EOMONTH(@TodayDate);
+            DECLARE @InvNotes NVARCHAR(MAX) = N'Space Transfer Settlement: moved from space #' + CAST(@OldSpaceId AS NVARCHAR(10)) 
+                + N' to space #' + CAST(@NewSpaceId AS NVARCHAR(10)) 
+                + CASE WHEN @TransferFee > 0 THEN N' (includes PKR ' + CAST(@TransferFee AS NVARCHAR(20)) + N' transfer fee)' ELSE N'' END;
+
+            EXEC dbo.WN_Invoices_Insert
+                @UserId                 = @UserId,
+                @BookingId              = @NewBookingId,
+                @IssuedOn               = @TodayDate,
+                @DueOn                  = @DueDate,
+                @SubTotal               = @InvSub,
+                @DiscountTotal          = 0.00,
+                @TaxTotal               = @InvTax,
+                @GrandTotal             = @InvoiceAmount,
+                @PaidTotal              = 0.00,
+                @CurrencyCode           = N'PKR',
+                @Notes                  = @InvNotes,
+                @InvoiceTypeId          = 4, -- Custom / Settlement
+                @SecurityDepositAmount  = 0.00,
+                @AccountsCoaId          = @RentAccountId,
+                @CreatedById            = @UpdatedById,
+                @SyncCustomerVendor     = 1,
+                @PostToLedger           = 1,
+                @RoomRentExclTax        = @InvRoom,      -- NULL (daily-rate settlement) = WN_Invoices_Insert derives the breakdown
+                @ServiceCharges         = @InvSvc,
+                @TaxOnServiceCharges    = @InvTaxSvc,
+                @InvoiceId              = @SettlementInvoiceId OUTPUT,
+                @GeneratedInvoiceNumber = @SettlementInvoiceNumber OUTPUT;
+
+            -- Add line item to WN_InvoiceLines
+            INSERT INTO dbo.WN_InvoiceLines (
+                InvoiceId, ChargeTypeId, Description, Quantity, UnitPrice, DiscountAmount, TaxRate, AccountId, SortOrder
+            )
+            VALUES (
+                @SettlementInvoiceId, 1, @InvNotes, 1, @InvSub, 0.00,
+                CASE WHEN @InvTax > 0 THEN CAST(ROUND(@InvTax / NULLIF(@InvSub, 0), 4) AS DECIMAL(6, 4)) ELSE 0.00 END,
+                @RentAccountId, 1
+            );
+        END
+
+        -- TRF_02_REDESIGN: rent schedule of the new booking (rows settled at transfer carry the settlement invoice)
+        IF @ScheduleJson IS NOT NULL
+            INSERT INTO dbo.WN_BookingSchedule (
+                BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue,
+                DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, PaidRent, PaidServiceCharge, PaidTax, TransferSettled)
+            SELECT @NewBookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue,
+                   DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total,
+                   CASE WHEN TransferSettled = 1 THEN @SettlementInvoiceId ELSE NULL END,
+                   PaidRent, PaidServiceCharge, PaidTax, TransferSettled
+            FROM @Sched ORDER BY RowNo;
+
+        -- TRF_02_REDESIGN: credit ledger (+ added)
+        IF @TransferCreditBalance > 0
+            INSERT INTO dbo.WN_TransferCreditMovements (BookingId, InvoiceId, Amount, Reason)
+            VALUES (@NewBookingId, NULL, @TransferCreditBalance, N'Space transfer from booking #' + CAST(@OldBookingId AS NVARCHAR(20)));
+
+        -- 12. Insert Transfer Record in dbo.WN_BookingTransfers (with Company IDs)
+        DECLARE @TransferId INT;
+        INSERT INTO dbo.WN_BookingTransfers (
+            OldBookingId, NewBookingId, OldSpaceId, NewSpaceId, LocationId,
+            OldCompanyId, NewCompanyId,
+            EffectiveDate, PeriodStartDate, PeriodEndDate, OldMonthlyRate, NewMonthlyRate,
+            DaysUsed, RemainingDays, CreditAtOldRate, RepricedAtNewRate, Adjustment,
+            SettlementOutcome, SettlementInvoiceId, TransferFee, Notes,
+            InitiatedById, InitiatedByEmail, CreatedOn
+        )
+        VALUES (
+            @OldBookingId, @NewBookingId, @OldSpaceId, @NewSpaceId, @NewLocationId,
+            @OldCompanyId, @NewCompanyId,
+            @EffectiveDate, @PeriodStart, @PeriodEnd, @OldMonthlyRent, @NewMonthlyRate,
+            @DaysUsed, @RemainingDays, @CreditAtA, @RepricedAtB, @Adjustment,
+            @SettlementOutcome, @SettlementInvoiceId, ISNULL(@TransferFee, 0.00), @Notes,
+            @UpdatedById, @UserEmail, SYSUTCDATETIME()
+        );
+        SET @TransferId = SCOPE_IDENTITY();
+
+        -- TRF_02_REDESIGN: the approved request (manager approval) is done
+        IF @TransferRequestId IS NOT NULL
+        BEGIN
+            DECLARE @ReqBookingId INT, @ReqStatus VARCHAR(20);
+            SELECT @ReqBookingId = r.BookingId, @ReqStatus = r.Status
+            FROM dbo.WN_SpaceTransferRequests r WITH (UPDLOCK, HOLDLOCK) WHERE r.Id = @TransferRequestId;
+            IF @ReqBookingId IS NULL
+                THROW 50120, N'Transfer: the transfer request was not found.', 1;
+            IF @ReqBookingId <> @OldBookingId
+                THROW 50121, N'Transfer: the transfer request belongs to another booking.', 1;
+            IF @ReqStatus <> 'Pending'
+                THROW 50122, N'Transfer: the transfer request is not Pending (already decided).', 1;
+            UPDATE dbo.WN_SpaceTransferRequests
+               SET Status = 'Approved', NewBookingId = @NewBookingId, DecidedAt = SYSUTCDATETIME(),
+                   DecidedById = ISNULL(@UpdatedById, DecidedById)
+             WHERE Id = @TransferRequestId;
+        END
+
+        -- 13. Write Audit Log
+        DECLARE @AuditJson NVARCHAR(MAX) = (
+            SELECT 
+                @TransferId AS TransferId,
+                @OldBookingId AS OldBookingId,
+                @NewBookingId AS NewBookingId,
+                @OldSpaceId AS OldSpaceId,
+                @NewSpaceId AS NewSpaceId,
+                @EffectiveDate AS EffectiveDate,
+                @Adjustment AS Adjustment,
+                @SettlementOutcome AS Outcome,
+                @SettlementInvoiceId AS SettlementInvoiceId
+            FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
+        );
+
+        INSERT INTO dbo.WN_AuditLog (
+            EntityName, RecordId, Operation, OldValues, NewValues,
+            ErrorMessage, ErrorSeverity, StackTrace, ChangedByUserId, ChangedByUserEmail, ChangedAt, SourceApp
+        )
+        VALUES (
+            N'WN_BookingTransfers', CAST(@TransferId AS NVARCHAR(64)), N'I',
+            NULL, @AuditJson,
+            NULL, NULL, NULL, @UpdatedById, @UserEmail, SYSUTCDATETIME(), N'SpaceTransfer'
+        );
+
+        COMMIT TRANSACTION;
+
+        -- Return output
+        SELECT 
+            @TransferId AS TransferId,
+            @OldBookingId AS OldBookingId,
+            @NewBookingId AS NewBookingId,
+            @SettlementInvoiceId AS SettlementInvoiceId,
+            @SettlementInvoiceNumber AS SettlementInvoiceNumber,
+            @TransferCreditBalance AS CreditBalance,
+            @TransferCreditBalance AS CreditAmount,
+            @Adjustment AS Adjustment,
+            @SettlementOutcome AS Outcome;
+
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        THROW;
+    END CATCH;
+END;
+GO

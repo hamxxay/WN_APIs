@@ -583,6 +583,35 @@ When the booking combines, the answer names the combined invoice. Today `generat
 - Add the offer readers found in 2.5.
 - **Done when:** booking #430's page shows 30,000 for April, not 80,000.
 
+> **Status 2026-12-15: done on SAC400.**
+> - **Paid split (owner's decision, 15 Dec 2026):** a combined invoice's paid amount counts for each booking as paid × the booking's share ÷ the invoice total. It is for display only and is never posted. It is worked out in one place, the view below.
+> - **`CMB_56_booking_invoice_shares_view`** (new view `WN_vw_BookingInvoiceShares`): every invoice per booking, with the columns named as on `WN_Invoices`.
+>   - A combined invoice gives one row per booking with that booking's share: total, rent, discount, offer part and tax, no deposit, and paid and WHT times `ShareRatio`.
+>   - Every other invoice is one row, exactly as it is.
+> - **`CMB_57_booking_share_readers`** makes five readers read the view instead of `WN_Invoices` (the lines marked CMB_57):
+>   - `WN_vw_BookingSummary`: paid, outstanding, last period and first unpaid due date. Through it, `WN_Bookings_GetList` / `_GetListFiltered`, `WN_Customers_GetOverview` and `WN_CreateAdvanceInvoice` get the shares too.
+>   - `WN_GetBookingBillingSummary`: rent invoiced and paid.
+>   - `WN_Ceo_Discounts` [1]: one row per booking.
+>   - `WN_Booking_TransferPreview` / `TransferSpace`: "did this booking get the offer" now reads its own share.
+>   - Not changed, with the reasons in the script header: `WN_Ceo_Records_Bookings` and the bookings lists' own read (first invoice only), and `WN_Booking_GetBillingSummary` (it reads tables that do not exist; nothing calls it).
+>   - The old texts are in `_undo_20261215`.
+> - **C#:**
+>   - `DbRepository` paid amounts (cancel check, transfer) read the shares once the view exists. A payment on a combined invoice counts by share.
+>   - `CeoDiscountsService` counts invoices by distinct id.
+>   - The PDF prints each booking's offer in its section, and not in the totals.
+>   - `GET api/invoice/{id}` lists the `bookings`, each with its share and offer. When there is no offer record, it and the approval queue add up the shares' offers.
+> - **Unit tests:** 5 new (`CombinedInvoiceShareTests`); 213 pass, and the 6 that fail are the known stale ones.
+> - **`CMB_58_shares_check` on SAC400: ALL PASS 135/135.**
+>   - Before and after the deploy, 15 calls give the same results: every booking summary, billing summary, bookings list, customer overview, six CEO periods, the transfer previews and the C# paid amounts.
+>   - With the combined invoice:
+>     - **Done when, on SAC400's data:** 592's page shows 315,000 for April and 598's shows 875,000. The old code gave 1,190,000 and nothing.
+>     - Half, odd and full payments split by share and add up.
+>     - The CEO discounts count the invoice once.
+>     - The transfer offer is per booking.
+>     - The invoice detail, the approval queue and the PDF are right.
+>   - The first run had one difference, on the customer overview, right after the deploy. It is row order: that procedure's timeline ends `ORDER BY SortOn` with no tie-breaker. It did not repeat in six rounds (three on fresh plans), and the rerun passed in full. Integrity is identical to the baseline.
+> - **Note:** CMB_56/57 were first deployed by another session without a before-snapshot. They were undone from the undo copies (the texts were checked to be identical), the snapshot was taken, and they were deployed again.
+
 ### 3.6 Customer bills
 - `BookingService.GetMyBillsAsync` (`api/invoice/my`) returns a combined invoice once, with both spaces.
 - The door-suspension notice names every booking on it.

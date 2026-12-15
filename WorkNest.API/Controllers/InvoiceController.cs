@@ -762,6 +762,18 @@ namespace WorkNest.API.Controllers
                 invoice["lines"] = lines;
                 var invOffer = await OfferSnapshotStore.ReadOneAsync(conn, OfferEntity.Invoice, id);
                 invoice["OfferId"] = invOffer?.OfferId; invoice["OfferName"] = invOffer?.OfferName; invoice["OfferDiscountAmount"] = invOffer?.OfferDiscountAmount;
+                // Combined invoice (step 3.5): its bookings, each with its share; no key at all for any other invoice. With no offer record of
+                // its own, the offer shown is the bookings' offer parts added up. A failed read leaves the invoice as it was.
+                try
+                {
+                    var combined = await InvoiceBookingsReader.DetailAsync(conn, id);
+                    if (combined is { } cb)
+                    {
+                        invoice["bookings"] = cb.Bookings;
+                        if (invOffer == null && cb.Offer is { } so) { invoice["OfferName"] = so.Names; invoice["OfferDiscountAmount"] = so.Amount; }
+                    }
+                }
+                catch (SqlException ex) { HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()?.LogWarning(ex, "Bookings of invoice {Id} not read.", id); }
                 // Multi-room invoice (MRQ_41): its room lines and rooms label; no key at all for any other invoice.
                 var roomLines = await MultiRoomInvoiceRepository.GetInvoiceRoomLinesAsync(conn, id);
                 if (roomLines.Count > 0)
@@ -1474,6 +1486,17 @@ namespace WorkNest.API.Controllers
                 {
                     queueOffers.TryGetValue(Convert.ToInt32(row["Id"]), out var qo);
                     row["OfferId"] = qo?.OfferId; row["OfferName"] = qo?.OfferName; row["OfferDiscountAmount"] = qo?.OfferDiscountAmount;
+                    // Combined invoice with no offer record of its own (step 3.5): the offer parts of its bookings' shares. Only rows that list
+                    // more than one booking (BookingNumbers, CMB_54) are read again.
+                    if (qo == null && row.TryGetValue("BookingNumbers", out var bns) && bns is string bnText && bnText.Contains(','))
+                    {
+                        try
+                        {
+                            var combined = await InvoiceBookingsReader.DetailAsync(conn, Convert.ToInt32(row["Id"]));
+                            if (combined is { Offer: { } so }) { row["OfferName"] = so.Names; row["OfferDiscountAmount"] = so.Amount; }
+                        }
+                        catch (SqlException ex) { HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()?.LogWarning(ex, "Offers of invoice {Id} not read.", row["Id"]); }
+                    }
                 }
 
                 return Ok(new { isSuccessful = true, data = results });

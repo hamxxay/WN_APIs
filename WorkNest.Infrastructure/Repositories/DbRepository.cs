@@ -2151,6 +2151,38 @@ WHERE q.Id = @Id";
                                 WHERE pp.StatusId = 2
                                   AND (pp.BookingIdInt = b.Id
                                        OR pp.InvoiceId IN (SELECT pi2.Id FROM dbo.WN_Invoices pi2 WITH (NOLOCK) WHERE pi2.BookingId = b.Id AND ISNULL(pi2.StatusId, 0) <> 40))) paid_pay";
+
+        // The same with combined invoices (CMB_56, step 3.5): the booking's share of each invoice it is on. A combined invoice's PaidTotal,
+        // and a payment made on it, count for each booking times its share (share total / invoice total; the owner's decision of
+        // 15 Dec 2026, display only). Every other invoice and payment counts exactly as above.
+        private const string BookingPaidApplySharesSql = @"
+                  OUTER APPLY (SELECT ISNULL(SUM(ISNULL(pi.PaidTotal, 0)), 0) AS InvoicePaid
+                                 FROM dbo.WN_vw_BookingInvoiceShares pi WITH (NOLOCK) WHERE pi.BookingId = b.Id AND ISNULL(pi.StatusId, 0) <> 40) paid_inv
+                  OUTER APPLY (SELECT ISNULL(SUM(ISNULL(pp.Amount, 0) * ISNULL(ps.ShareRatio, 1)), 0) AS PaymentsPaid
+                                 FROM dbo.WN_Payments pp WITH (NOLOCK)
+                                 OUTER APPLY (SELECT TOP 1 s.ShareRatio FROM dbo.WN_vw_BookingInvoiceShares s WITH (NOLOCK)
+                                               WHERE s.Id = pp.InvoiceId AND s.BookingId = b.Id AND s.IsCombined = 1 AND ISNULL(s.StatusId, 0) <> 40) ps
+                                WHERE pp.StatusId = 2
+                                  AND (ps.ShareRatio IS NOT NULL
+                                       OR (NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings cb WITH (NOLOCK) WHERE cb.InvoiceId = pp.InvoiceId)
+                                           AND (pp.BookingIdInt = b.Id
+                                                OR pp.InvoiceId IN (SELECT pi2.Id FROM dbo.WN_Invoices pi2 WITH (NOLOCK) WHERE pi2.BookingId = b.Id AND ISNULL(pi2.StatusId, 0) <> 40))))) paid_pay";
+
+        private static volatile bool _bookingSharesView;
+        private static long _bookingSharesViewChecked;
+
+        /// <summary>The paid-on-a-booking APPLY for this database: share-aware once CMB_56 is there (re-checked each minute until then).</summary>
+        private static async Task<string> BookingPaidApplyAsync(SqlConnection c)
+        {
+            if (!_bookingSharesView && DateTime.UtcNow.Ticks - Interlocked.Read(ref _bookingSharesViewChecked) >= TimeSpan.FromMinutes(1).Ticks)
+            {
+                await using var chk = new SqlCommand("SELECT CASE WHEN OBJECT_ID(N'dbo.WN_vw_BookingInvoiceShares', N'V') IS NOT NULL THEN 1 ELSE 0 END", c);
+                _bookingSharesView = Convert.ToInt32(await chk.ExecuteScalarAsync()) == 1;
+                Interlocked.Exchange(ref _bookingSharesViewChecked, DateTime.UtcNow.Ticks);
+            }
+            return _bookingSharesView ? BookingPaidApplySharesSql : BookingPaidApplySql;
+        }
+
         private const string BookingPaidAmountSql =
             "CAST(CASE WHEN paid_inv.InvoicePaid > paid_pay.PaymentsPaid THEN paid_inv.InvoicePaid ELSE paid_pay.PaymentsPaid END AS DECIMAL(18,2))";
 
@@ -2158,10 +2190,10 @@ WHERE q.Id = @Id";
         {
             await using var c = await Open();
             // Same owner rule as WN_Bookings_Cancel (the booking's user has this email).
-            const string sql = @"
+            var sql = @"
                 SELECT b.BookingStatusId, " + BookingPaidAmountSql + @" AS TotalPaid
                   FROM dbo.WN_Bookings b WITH (NOLOCK)
-                  JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId" + BookingPaidApplySql + @"
+                  JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId" + await BookingPaidApplyAsync(c) + @"
                  WHERE b.Id = @Id AND b.IsDeleted = 0 AND u.Email = @Email;";
             await using var cmd = new SqlCommand(sql, c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = bookingId;
@@ -2180,7 +2212,7 @@ WHERE q.Id = @Id";
             // Booking ids are ints read from the database, never user text.
             var sql = @"
                 SELECT b.Id, " + BookingPaidAmountSql + @" AS TotalPaid
-                  FROM dbo.WN_Bookings b WITH (NOLOCK)" + BookingPaidApplySql + $@"
+                  FROM dbo.WN_Bookings b WITH (NOLOCK)" + await BookingPaidApplyAsync(c) + $@"
                  WHERE b.Id IN ({string.Join(",", ids)});";
             await using var cmd = new SqlCommand(sql, c);
             await using var r = await cmd.ExecuteReaderAsync();

@@ -1,0 +1,96 @@
+Combined invoice: database scripts (E:\WN_APIs\Database\CombinedInvoice, branch feature/combined-invoice, 15 Dec 2026)
+
+The Desktop folder CombinedInvoice_Scripts holds ONLY the scripts under "Order" below, and nothing else: their CMB numbers are the
+run order, so sorted by name they are in order. The checks, this file, CMB_INVENTORY and the undo copies are kept here only.
+
+All of these have been run on SAC400 only. Do NOT run anything on live until the owner says so.
+Run every script with QUOTED_IDENTIFIER ON. SSMS and DBeaver set it by default. With sqlcmd, add -I.
+Run each file as ONE batch (select all, execute).
+
+Order
+  CMB_00_check.txt          READ ONLY. Lists the customers whose bookings would combine, and why others would not.
+                            Live needs the owner's permission.
+  CMB_01_tables.txt         Adds the share table WN_InvoiceBookings, WN_InvoiceLines.BookingId and
+                            WN_Customers.KeepInvoicesSeparate, plus the setting CombineInvoices = 'false'.
+                            Safe to run again.
+  CMB_02_view.txt           Creates the view WN_vw_InvoiceBookings, which coverage queries read by booking.
+  CMB_10 ... CMB_34         The 25 procedures changed to read the view. Run them in number order.
+  CMB_40_resolve_accounts.txt  Adds the function dbo.WN_Invoice_ResolveAccounts: the ledger heads a booking's rent
+                            invoice posts to (step 2.3). Changes nothing else. Undo: DROP FUNCTION dbo.WN_Invoice_ResolveAccounts.
+  CMB_42_post_combined_voucher.txt  Adds the procedure dbo.WN_Invoice_PostCombinedVoucher: the voucher of a combined
+                            invoice (step 2.4). Nothing calls it yet. Undo: DROP PROCEDURE dbo.WN_Invoice_PostCombinedVoucher.
+  CMB_43_insert_invoice_line.txt  Adds an optional last parameter @BookingId to dbo.WN_InsertInvoiceLine, so each line of a
+                            combined invoice names its booking (step 2.5). Callers that do not pass it are unchanged.
+                            Undo: run _undo_20261215\WN_InsertInvoiceLine.txt with CREATE changed to CREATE OR ALTER.
+  CMB_44_customer_option.txt  Adds an optional last parameter @KeepInvoicesSeparate to dbo.WN_Customers_Update, so staff can
+                            keep a customer's invoices separate (step 2.8). NULL (every existing caller) leaves it unchanged.
+                            Needs CMB_01. Undo: run _undo_20261215\WN_Customers_Update.txt with CREATE changed to CREATE OR ALTER.
+  CMB_45_WN_InvoiceBookings_GetByInvoice.txt  Adds the procedure dbo.WN_InvoiceBookings_GetByInvoice: the bookings of a
+                            combined invoice for its PDF (step 3.2). Reads only. Needs CMB_01.
+                            Undo: DROP PROCEDURE dbo.WN_InvoiceBookings_GetByInvoice.
+  CMB_54_invoice_lists.txt    Adds a BookingNumbers column and a booking-number search to five invoice lists: WN_Invoices_GetList,
+                            WN_GetInvoicesListFiltered, WN_GetInvoicesList, WN_Invoices_GetApprovalQueue, WN_FeeReceipts_GetUnpaidInvoices
+                            (step 3.4). Needs CMB_01, CMB_02. GO separates the five. Built from the SAC400 texts: on live, compare each
+                            with the live text first (see the header; WN_GetInvoicesList very likely differs).
+                            Undo: run _undo_20261215\<procedure>.txt for each, with CREATE changed to CREATE OR ALTER.
+  CMB_56_booking_invoice_shares_view.txt  Adds the view dbo.WN_vw_BookingInvoiceShares: every invoice per booking, with the
+                            booking's share of a combined invoice (its total, discount, offer part; the paid split by share, the
+                            owner's decision of 15 Dec 2026, display only) (step 3.5). Needs CMB_01, CMB_02.
+                            Undo (after CMB_57's undo): DROP VIEW dbo.WN_vw_BookingInvoiceShares.
+  CMB_57_booking_share_readers.txt  Makes five readers "by booking" read the share view: WN_vw_BookingSummary,
+                            WN_GetBookingBillingSummary, WN_Ceo_Discounts, WN_Booking_TransferPreview, WN_Booking_TransferSpace
+                            (step 3.5). Needs CMB_56, CMB_21, CMB_22. GO separates the five. Built from the SAC400 texts: on live,
+                            compare each with the live text first (see the header).
+                            Undo: run _undo_20261215\WN_vw_BookingSummary.txt, WN_GetBookingBillingSummary.txt and
+                            WN_Ceo_Discounts.txt with CREATE changed to CREATE OR ALTER, and CMB_21 and CMB_22 again.
+
+Checks (they change nothing or roll everything back, except CMB_47 to CMB_58: see below)
+  CMB_35_repository_check\    A C# console check of the combined-invoice repository (step 2.2). See the README inside it.
+                              Expect 23 passed.
+  CMB_36_csharp_compare.txt   Checks that the C# queries give the same answer through the view as through the table.
+  CMB_37_csharp_rollback.txt  Tests the C# queries with a combined invoice. Rolled back. Expect 9/9 PASS.
+  CMB_38_test_rollback.txt    Tests the procedures with a combined invoice. Rolled back. Expect 9/9 PASS.
+  CMB_39_compare.txt          Compares the procedures before and after: same output for 515 read-only calls.
+  CMB_41_check_resolver.txt   READ ONLY. Compares the CMB_40 function with what each invoice's voucher posted, over 12 months.
+                              SAC400: 11 differences, all 6-8 Oct 2026 and explained (see the build plan, step 2.3).
+  CMB_46_test_voucher_rollback.txt  Tests the combined voucher on hand-made invoices. Rolled back. Expect ALL PASS 20/20.
+  CMB_47_builder_check\       A C# console test of the combined-invoice builder (step 2.5). SAC400 ONLY: it COMMITS for a few
+                              seconds (switch on, one schedule row moved, one real combined invoice for 592 + 598), then
+                              removes all of it and checks that nothing is left. See the README inside it. Expect ALL PASS 53/53.
+  CMB_48_billing_job_check\   A C# console test of the billing job with combined invoices (step 2.6). SAC400 ONLY: it COMMITS for a
+                              few seconds (four runs over 592, 598 and 554), removing every invoice after each run, then checks that
+                              nothing is left. See the README inside it. Expect ALL PASS 35/35.
+  CMB_49_manual_buttons_check\ A C# console test of the two manual buttons (generate-recurring-invoice and generate-next-invoice)
+                              with combined invoices (step 2.7). SAC400 ONLY: it COMMITS for a few seconds per scenario over 592
+                              and 598, removing every invoice after each, then checks that nothing is left. See the README inside
+                              it. Expect ALL PASS 49/49.
+  CMB_50_settings_check\       A C# console test of the switch (api/admin/billing-settings) and the customer option (step 2.8).
+                              SAC400 ONLY, needs CMB_44: it COMMITS for a few seconds (the switch, WN00003's option, one combined
+                              invoice), restores and removes it all, then checks. See the README inside it. Expect ALL PASS 44/44.
+  CMB_51_forecast_check\       A C# console test of the forecast staff see when a booking is made (step 3.1). SAC400 ONLY: reads,
+                              except the switch, WN00003's option and 592's March row for a moment (all restored). Expect ALL PASS 16/16.
+  CMB_52_pdf_check\            A C# console test of the combined invoice PDF (step 3.2). SAC400 ONLY, needs CMB_45 and pdftotext: it
+                              COMMITS for a few seconds (one combined invoice, the switch, 592's March row, location 2's 1Bill switch;
+                              all removed or restored). Run render_old first: see the README inside. Expect ALL PASS 52/52.
+  CMB_53_email_check\          A C# console test of the invoice e-mail (step 3.3). SAC400 ONLY, needs CMB_45; sends NO e-mail (fakes).
+                              It COMMITS for a few seconds (one combined invoice, one delivery-queue row at example.invalid, the switch,
+                              592's March row; all removed or restored). Expect ALL PASS 33/33.
+  CMB_55_lists_check\          A C# console test of the invoice lists (step 3.4). SAC400 ONLY. Take its snapshot BEFORE CMB_54, then
+                              deploy CMB_54, then run its check: see the README inside. It COMMITS for a few seconds (one combined
+                              invoice, the switch, 592's March row; all removed or restored). Expect ALL PASS 114/114.
+  CMB_58_shares_check\         A C# console test of the booking shares (step 3.5). SAC400 ONLY. Take its snapshot BEFORE CMB_56 and
+                              CMB_57, deploy them, then run its check: see the README inside. It COMMITS for a few seconds (one
+                              combined invoice, a test payment, the switch, 592's March row, offer columns of 592 and 598; all removed
+                              or restored). Expect ALL PASS 135/135.
+  CMB_INVENTORY.txt           Lists every database object and C# place that reads invoices by booking.
+
+Undo
+  _undo_20261215\<procedure>.txt holds each procedure as it was on SAC400 before the change.
+  To undo one, run its file with CREATE changed to CREATE OR ALTER.
+  CMB_01 and CMB_02 only add objects. While the switch stays 'false', nothing uses the share table.
+
+The SAC400 test data in CMB_37 and CMB_38 (invoices 578 and 579, bookings 546 and 547) must be changed
+before running those tests on another database.
+
+Found on SAC400 in step 2.5: FK_WN_InvoiceLines_Invoice is DISABLED, so deleting an invoice does not delete its lines.
+Check it on live:  SELECT name, is_disabled FROM sys.foreign_keys WHERE name = N'FK_WN_InvoiceLines_Invoice';
