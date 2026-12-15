@@ -54,7 +54,7 @@ JSON is camelCase, including dictionary-based answers.
 
 ## 3. When a booking is made (staff site)
 
-These fields are on `POST api/agreements/{id}/upload-signed` and `POST api/agreements/{id}/mark-signed`. They sit next to `data` and `message` and are worked out once the booking exists. The same fields are on `GET api/booking/{id}` for staff, worked out when read.
+These fields are on the two calls that make the booking: `POST api/agreements/{id}/sign` (signed date plus the signed copy) and `POST api/agreements/{id}/mark-signed`. `upload-signed` only stores the PDF, makes no booking and does not return them. They sit next to `data` and `message` and are worked out once the booking exists. The same fields are on `GET api/booking/{id}` for staff, worked out when read.
 
 | Field | Type | Present when |
 |---|---|---|
