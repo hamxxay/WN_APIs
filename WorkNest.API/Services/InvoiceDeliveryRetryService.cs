@@ -150,7 +150,7 @@ namespace WorkNest.API.Services
                     }
 
                     if (invoiceFound)   // multi-room invoice: every room
-                        spaceName = await WorkNest.Infrastructure.Repositories.MultiRoomInvoiceRepository.RoomsLabelForInvoiceAsync(conn, item.InvoiceId, stoppingToken) ?? spaceName;
+                        spaceName = await WorkNest.Infrastructure.Repositories.InvoiceBookingsReader.SpacesLabelForInvoiceAsync(conn, item.InvoiceId, stoppingToken) ?? spaceName;
 
                     if (!invoiceFound || string.IsNullOrWhiteSpace(targetEmail))
                     {

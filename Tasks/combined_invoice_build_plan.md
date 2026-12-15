@@ -544,6 +544,20 @@ When the booking combines, the answer names the combined invoice. Today `generat
 - Use one helper for both, in the same place as `MultiRoomInvoiceRepository.RoomsLabelForInvoiceAsync`.
 - **Done when:** the approval email of a combined invoice names both spaces.
 
+> **Status 2026-12-15: done on SAC400.**
+> - **One helper:** `InvoiceBookingsReader.SpacesLabelForInvoiceAsync`, next to the PDF reader of 3.2. It is used by `SendInvoiceEmailCoreAsync` (approve, send, auto-send) and the retry loop.
+>   - A combined invoice gives "Office 345 (#592), Office 343 (#598)", in the invoice's order.
+>   - A multi-room invoice still gives its rooms, through `RoomsLabelForInvoiceAsync`.
+>   - Any other invoice keeps the space name from `WN_GetInvoiceEmailData`.
+>   - If the combined read fails, the multi-room answer is used, and the e-mail still goes.
+> - "The approval email" is the invoice e-mail sent on approval. `SendApprovalEmailAsync` is not used anywhere.
+> - **Unit tests:** 4 new (`CombinedInvoiceEmailTests`); 206 pass, and the 6 that fail are the known stale ones.
+> - **`CMB_53_email_check` on SAC400: ALL PASS 33/33.** No e-mail was sent: the e-mail service was a recording fake.
+>   - Invoice 599 keeps its space name.
+>   - On the send path and through the real retry loop, the combined invoice names both spaces with their booking numbers and has its PDF attached. Before 3.2's fix, the retry PDF always failed.
+>   - The retry row ends Sent.
+>   - Nothing else changed.
+
 ### 3.4 Invoice lists and approval queue
 - Add a `BookingNumbers` column (for example "412, 430") to:
   - `WN_Invoices_GetList`, `WN_GetInvoicesListFiltered`, `WN_GetInvoicesList`

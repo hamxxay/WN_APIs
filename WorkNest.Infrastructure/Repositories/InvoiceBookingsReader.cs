@@ -79,6 +79,27 @@ namespace WorkNest.Infrastructure.Repositories
             }).ToList();
         }
 
+        /// <summary>The spaces of a combined invoice with their booking numbers, in the invoice's order: "Office 345 (#592), Office 343 (#598)".</summary>
+        public static string SpacesLabel(IEnumerable<InvoiceBookingOnInvoice> bookings) =>
+            string.Join(", ", bookings.Select(b => $"{(string.IsNullOrWhiteSpace(b.SpaceName) ? "Space" : b.SpaceName.Trim())} (#{b.BookingId})"));
+
+        /// <summary>
+        /// The space name for an invoice's e-mail (step 3.3), one helper for InvoiceController.SendInvoiceEmailCoreAsync and
+        /// InvoiceDeliveryRetryService: a combined invoice names every booking's space with its number; a multi-room invoice names every
+        /// room (<see cref="MultiRoomInvoiceRepository.RoomsLabelForInvoiceAsync"/>, as before); any other invoice gets null, and the
+        /// caller keeps the space name it read. If the combined read fails, the multi-room answer is used: the e-mail still goes.
+        /// </summary>
+        public static async Task<string?> SpacesLabelForInvoiceAsync(SqlConnection c, int invoiceId, CancellationToken ct = default)
+        {
+            try
+            {
+                var read = await ReadAsync(c, invoiceId, ct);
+                if (read.IsCombined) return SpacesLabel(read.Bookings);
+            }
+            catch (SqlException) { }
+            return await MultiRoomInvoiceRepository.RoomsLabelForInvoiceAsync(c, invoiceId, ct);
+        }
+
         /// <summary>Reads and applies in one step, for the PDF builders.</summary>
         public static async Task AddSectionsAsync(SqlConnection c, int invoiceId, StatementInvoicePdfDto dto, CancellationToken ct = default)
             => ApplyTo(dto, await ReadAsync(c, invoiceId, ct));

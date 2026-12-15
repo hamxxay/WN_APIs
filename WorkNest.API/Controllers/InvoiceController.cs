@@ -1282,7 +1282,7 @@ namespace WorkNest.API.Controllers
 
             if (!found)
                 return (false, "Invoice not found.");
-            spaceName = await MultiRoomInvoiceRepository.RoomsLabelForInvoiceAsync(conn, id) ?? spaceName;   // multi-room: every room
+            spaceName = await InvoiceBookingsReader.SpacesLabelForInvoiceAsync(conn, id) ?? spaceName;   // combined: every booking's space; multi-room: every room
 
             if (string.IsNullOrWhiteSpace(targetEmail))
                 return (false, CustomerEmailMissingMessage);
