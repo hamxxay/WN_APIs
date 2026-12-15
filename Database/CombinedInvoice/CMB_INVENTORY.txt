@@ -61,7 +61,17 @@ B. PER-BOOKING AMOUNT  (use the booking's share; phase 3, step 3.5)
   WN_GetBookingBillingSummary                  rent invoiced / paid per booking
   WN_Bookings_GetList / WN_Bookings_GetListFiltered   per-booking invoice sums (lines 21 / 25)
   WN_Booking_TransferPreview / _TransferSpace  line 217: approved paid periods give the transfer credit
-  WN_Ceo_Discounts                             offer discount per invoice and booking: per share (step 2.5, offers)
+  WN_Ceo_Discounts                             offer discount per invoice and booking: per share (step 2.5, offers).
+                                               It lists invoices with DiscountTotal > 0 by i.BookingId (the header booking) and
+                                               its space: a combined invoice shows once, under the header booking's room.
+  Readers of the invoice OFFER record (OFFER_01 columns on WN_Invoices), found in step 2.5. A combined invoice carries one
+  offer record (written only when every booking with an offer part this month has the same offer, with the parts added up;
+  otherwise none); each booking's own offer part is on its share (WN_InvoiceBookings.OfferDiscount). Phase 3 reads the shares:
+    WN_Booking_TransferPreview line 231 / WN_Booking_TransferSpace line 233: "has the booking an invoice with the offer"
+                                               by i.BookingId: misses a combined invoice for a booking that is not the header.
+    C#: InvoiceController line 680 (invoice PDF "Offer applied"), line 755 (invoice detail), line 1464 (approval queue),
+        StatementInvoicePdfGenerator line 447: one offer line per invoice; for a combined invoice, per booking section.
+    WN_Invoice_CreateRecurring line 316 writes the record (single bookings only; never on a combined invoice).
   WN_SDA_Context                               deposit adjustment context: cap at the share (step 4.5)
   WN_Customers_GetOverview                     invoices of the customer's bookings (finds it by user too; amounts per booking)
   C#: DbRepository.cs line 2140 BookingPaidApplySql: "amount paid on a booking", used by the customer cancel check and

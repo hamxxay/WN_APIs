@@ -348,6 +348,36 @@ Steps, in this order:
 - two bookings produce one invoice with correct shares, lines, schedule marks and voucher;
 - running the builder again makes nothing.
 
+> **Status 2026-12-15: done on SAC400.** Built as `CombinedInvoiceBuilder` (`ICombinedInvoiceBuilder`, registered in `Program.cs`), with its money side in `WorkNest.Application/Services/CombinedInvoices/CombinedInvoiceShares.cs`.
+> - **`CMB_43_insert_invoice_line`:** deployed with QUOTED_IDENTIFIER on. `WN_InsertInvoiceLine` takes `@BookingId INT = NULL`, the MRQ_42 pattern. The original is in `_undo_20261215`. A rolled-back check gave: old-style call → BookingId NULL, new call → 598.
+> - **What the builder does:**
+>   - It follows steps 1–7 above. `TryBillAsync(bookingId, today, mode, periodMonth)`: when `periodMonth` is given, it bills only that month. Exact-period mode needs the month.
+>   - It answers with one of four outcomes:
+>     - NotCombined: the caller bills as today;
+>     - Billed: the result lists the bookings billed;
+>     - Skipped: a lock is held, or the bookings changed under the locks;
+>     - Failed: everything was rolled back; the message says why.
+>   - The invoice gets the header booking's heads from `WN_Invoice_ResolveAccounts`. It passes them to both `WN_Invoices_Insert` and `WN_UpdateInvoiceBreakdown`, so the stored columns equal the voucher. The single path stores the booking's own heads, which is the "overwrite" found in 2.3.
+>   - It checks the header against the shares before posting (total, room rent, service charge, tax, no deposit).
+> - **What the single path does, found before building (step 5.7 and the shares):**
+>   - **Withholding tax:** the single path has no step of its own. `WN_Invoices_Insert` (13.0b), `WN_InsertInvoiceLine` and `WN_UpdateInvoiceBreakdown` each gross up from the net figures. The builder passes net figures the same way. It grosses up each share as 13.0b does and puts any rounding difference on the first share's rent (unit tests: 10% and 7.5%).
+>   - **One-time discounts:** `WN_Invoices_Insert` (13.0) claims a pending one-time discount of `@BookingId` only, the header booking. On a combined invoice that would unbalance the shares. **Until 4.6**, a booking with a one-time discount waiting for the month is billed on its own. The builder also refuses an invoice where one was applied anyway.
+> - **Also billed on their own:** a month with a deposit (the voucher procedure refuses one), a month that already has an invoice (the single path links it), and a different sales tax rate from the anchor's.
+> - **Offers:** each booking's offer part is on its share. The invoice's offer record is written only when every booking with an offer part has the same offer, with the parts added up. The readers are listed in `CMB_INVENTORY.txt` group B, for 3.5.
+> - **Unit tests:** 19 new (`CombinedInvoiceBuilderTests`), 52 combined-invoice tests in all. The full suite gives 137 pass and the same 6 known stale TransferSettlementCalculator failures.
+> - **`CMB_47_builder_check` on SAC400: ALL PASS 53/53.**
+>   - SAC400 has no pair that combines (CMB_00). So the test lines up 592 and 598 for a few seconds, by pointing 592's March row at 598's March invoice, and switches CombineInvoices on.
+>   - It bills April for real: one invoice INV-REC-C592-20270401 for 592 + 598, total 1,190,000.
+>     - Header, shares and heads are correct; the lines are tagged with their booking.
+>     - Rows 592:3 and 598:5 are marked.
+>     - The voucher is 2958 Dr 1,190,000 / 609 Cr 1,122,000 / 1978 Cr 68,000, balanced, with texts in the `WN_Invoices_Insert` format. The customer ledger has one debit.
+>     - The view gives one row per booking. Both bookings' April counts as invoiced, and their next month is May.
+>   - Running again for April, from either booking and in either mode, makes nothing.
+>   - The not-combined and skipped cases write nothing.
+>   - Afterwards it removes the invoice and every trace, and restores the row, the switch and the option. All touched tables are as before, and the 1.5 integrity checks are identical to the baseline.
+> - **Found on SAC400: `FK_WN_InvoiceLines_Invoice` is disabled and untrusted**, so deleting an invoice does not delete its lines. The first test run left 2 orphan lines; they were removed, and SAC400 now has 0 orphan lines. Anything that deletes a combined invoice (phase 4) must delete its lines itself. **Check this foreign key on live** before phase 4.
+> - Not covered on SAC400, for lack of data: tax above 0, withholding tax, transfer credit and multi-room bookings in a real builder run. Tax and withholding tax on the voucher are covered by CMB_46, and the share math by unit tests. Phase 5 must include them.
+
 ### 2.6 Hook into the billing job
 In `BillingAutomationService.ProcessRecurringBillingAsync`:
 - **Before** `RentScheduleJobInvoicer.TryBillNextRowAsync`, call `CombinedInvoiceBuilder.TryBillAsync`.
