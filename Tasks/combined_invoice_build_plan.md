@@ -638,6 +638,8 @@ When the booking combines, the answer names the combined invoice. Today `generat
 Write `Tasks/combined_invoice_frontend_changes.md`, listing every new or changed API field from this phase. The staff site and the customer app are separate projects and were not reviewed for this plan.
 - **Done when:** the note is complete and the owner has passed it on.
 
+> **Status 2026-12-15: note written** (`Tasks/combined_invoice_frontend_changes.md`): the switch, the customer option, the booking-time message, the two buttons, `bookingNumbers` and booking-number search, the invoice detail `bookings` and offers, per-booking amounts, the customer bills and door notice, and a checklist per screen. Waiting for the owner to pass it on.
+
 ---
 
 ## Phase 4: Ending a booking and other features
