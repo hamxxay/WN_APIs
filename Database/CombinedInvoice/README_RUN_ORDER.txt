@@ -43,8 +43,16 @@ Order
                             compare each with the live text first (see the header).
                             Undo: run _undo_20261215\WN_vw_BookingSummary.txt, WN_GetBookingBillingSummary.txt and
                             WN_Ceo_Discounts.txt with CREATE changed to CREATE OR ALTER, and CMB_21 and CMB_22 again.
+  CMB_61_transfer_messages.txt  Transfer refusals name a combined invoice (step 4.3): adds the function
+                            dbo.WN_CombinedInvoiceBlockNote, and the refusal message of seven transfer procedures adds it
+                            (WN_Booking_TransferPreview, WN_Booking_TransferSpace, WN_BookingRoom_Transfer, WN_TransferRequest_Create,
+                            _AcceptWithSpace, _FinalizeInternal; WN_BookingRoom_TransferPreview gets a last column CombinedInvoiceNote).
+                            Every other refusal reads as before. Needs CMB_01, CMB_02, CMB_21 to CMB_27 and CMB_57. GO separates the
+                            objects. Built from the SAC400 texts after CMB_57: on live, compare each with the live text first.
+                            Undo: run _undo_20261215\<procedure>_before_CMB_61.txt for each with CREATE changed to CREATE OR ALTER,
+                            then DROP FUNCTION dbo.WN_CombinedInvoiceBlockNote.
 
-Checks (they change nothing or roll everything back, except CMB_47 to CMB_60: see below)
+Checks (they change nothing or roll everything back, except CMB_47 to CMB_62: see below)
   CMB_35_repository_check\    A C# console check of the combined-invoice repository (step 2.2). See the README inside it.
                               Expect 23 passed.
   CMB_36_csharp_compare.txt   Checks that the C# queries give the same answer through the view as through the table.
@@ -88,6 +96,9 @@ Checks (they change nothing or roll everything back, except CMB_47 to CMB_60: se
   CMB_60_end_check\            A C# console test of ending a booking on a combined invoice (step 4.1; no script to deploy). SAC400
                               ONLY: it COMMITS for a few seconds per case (invoices, end records; all removed, schedule rows and
                               bookings written back); door removal is faked. Expect ALL PASS 94/94.
+  CMB_62_transfer_messages_check\  A C# console test of the transfer and customer-change refusals (step 4.3, after CMB_61). SAC400 ONLY:
+                              it COMMITS for a few seconds per case (an invoice; all removed); each procedure runs inside a
+                              transaction that is always rolled back. Expect ALL PASS 51/51.
   CMB_INVENTORY.txt           Lists every database object and C# place that reads invoices by booking.
 
 Undo

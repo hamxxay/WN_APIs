@@ -678,10 +678,28 @@ In `BookingEndService.EndAsync`, when the invoice removed by the end plan is com
 Same change in `BookingRoomEndService` when the invoice it removes is combined.
 - **Done when:** ending one room of a multi-room booking that is on a combined invoice rebuilds the combined invoice correctly.
 
+> **Status 2026-12-15: code done (shared with 4.1); the SAC400 run waits for test data.**
+> - `BookingRoomEndService` reads invoices through `WN_vw_InvoiceBookings` (ending and cancelling), so it finds a combined invoice under any booking on it.
+> - It re-bills each removed month through `RecurringInvoicer` with an exact period, in period order. Since 4.1 that rebuilds the month as one combined invoice, with the ended room cut. No change was needed in the room-end code.
+> - **Not run on SAC400:** SAC400 has no running multi-room booking. The only ones are cancelled, with no room schedule, as already noted in 2.2 and 2.5. The run is Phase 5 test 33 (with test 11), once a multi-room test booking is made there.
+
 ### 4.3 Customer change and transfers
 - **Customer change** (`WN_BookingCustomerChange_Run`, MRQ_14 text): refused while the booking is on an unpaid combined invoice, with a message naming the invoice.
 - **Transfers:** their unpaid-invoice checks already read the view (1.3). Only the messages change, to name the invoice.
 - **Done when:** both refusals appear on SAC400 with clear messages.
+
+> **Status 2026-12-15: done on SAC400 (script CMB_61, C#).**
+> - **Customer change:** already done in phase 1 (CMB_28). It is refused in both modes, and the message names the invoice.
+> - **Transfers:** `CMB_61_transfer_messages.txt` adds `dbo.WN_CombinedInvoiceBlockNote` and appends its sentence to the refusal of seven transfer procedures: " Invoice INV-REC-C592-20270401 is one invoice for bookings #592, #598: it must be paid in full before any of them can be transferred."
+>   - The note is empty when no unpaid combined invoice blocks, so every other refusal reads exactly as before.
+>   - The room-transfer preview returns it as a new last column. `RoomTransferRepository` reads it when present, and `RoomTransferRules` adds it to its "Transfer blocked" line.
+>   - Built from the SAC400 texts after CMB_57. Undo copies: `_undo_20261215/<procedure>_before_CMB_61.txt`. On SAC400 the only differences from them are the CMB_61 lines.
+> - **`CMB_62_transfer_messages_check` on SAC400: ALL PASS 51/51.** Each procedure runs inside a transaction that is always rolled back.
+>   - Without a combined invoice, every refusal is unchanged.
+>   - With one, the preview, space transfer, customer request, accept and finalise all name it, and the customer change refuses in both modes.
+>   - Paid in full, the note is gone.
+> - **Unit tests:** 3 new (`CombinedInvoiceTransferTests`); 218 pass, and the 6 that fail are the known stale ones. Integrity is identical to the baseline.
+> - **Not run on SAC400:** the two room-transfer procedures, which need a multi-room booking (Phase 5). Their text was checked.
 
 ### 4.4 Custom invoice replacement
 `WN_CustomInvoice_GetReplaceable` leaves out combined invoices, and `WN_CustomInvoice_Insert` refuses one with a message.

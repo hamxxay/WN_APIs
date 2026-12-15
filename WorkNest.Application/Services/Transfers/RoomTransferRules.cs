@@ -25,7 +25,7 @@ namespace WorkNest.Application.Services.Transfers
             if (f.NewLocationId != f.LocationId) errors.Add($"The new space must be at the same location ({f.LocationName}).");
             if (eff <= f.RoomStart.Date || eff > f.ContractEnd.Date)
                 errors.Add($"The effective date must be after the room's start ({f.RoomStart:yyyy-MM-dd}) and on or before the booking's end ({f.ContractEnd:yyyy-MM-dd}).");
-            if (f.BlockingInvoiceCount > 0) errors.Add($"Transfer blocked: {f.BlockingInvoiceCount} unpaid invoice(s) exist on this booking.");
+            if (f.BlockingInvoiceCount > 0) errors.Add($"Transfer blocked: {f.BlockingInvoiceCount} unpaid invoice(s) exist on this booking.{f.CombinedInvoiceNote}");
             if ((req.PrepaidMode ?? "atonce").Trim().ToLowerInvariant() == "monthly") errors.Add(MonthlyNotAllowed);
             var pct = RoomDiscountPercent(f);
             if (pct > f.TargetDiscountCap) errors.Add($"The discount ({pct:0.##}%) is above the {f.TargetDiscountCap:0.##}% cap of the new space.");

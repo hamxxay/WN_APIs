@@ -1,0 +1,125 @@
+-- =====================================================================================================================
+-- CMB_25 dbo.WN_TransferRequest_Create: a customer's transfer request: refused with unpaid invoices.
+--   Change: "which invoices cover this booking" reads dbo.WN_vw_InvoiceBookings (CMB_02) in place of dbo.WN_Invoices,
+--   on the lines marked CMB_25. Nothing else is changed. On a combined invoice the view gives one row per booking on it,
+--   with that booking's own months, so this procedure sees the combined invoice as covering this booking.
+--   With no combined invoice the view returns exactly what the table did: the result is unchanged (CMB_39_compare).
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_TransferRequest_Create.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_TransferRequest_Create'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
+-- Undo: run _undo_20261215/WN_TransferRequest_Create.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+
+-- =========================================================================================
+-- Stored Procedure: dbo.WN_TransferRequest_Create
+-- Validates active booking & unpaid invoice blocker, creates pending branch transfer request
+-- =========================================================================================
+CREATE   PROCEDURE dbo.WN_TransferRequest_Create
+    @BookingId          INT,
+    @ToLocationId       INT,
+    @RequestedCapacity  INT,
+    @EffectiveDate      DATE,
+    @Notes              NVARCHAR(MAX) = NULL,
+    @TransferFee        DECIMAL(18, 2) = 0.00,
+    @CreatedById        INT,
+    @CreatedByEmail     NVARCHAR(256)
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    -- Validate booking
+    DECLARE @FromLocationId INT, @FromCompanyId INT, @OldStatusId TINYINT;
+    SELECT 
+        @FromLocationId = s.LocationId,
+        @FromCompanyId  = l.CompanyId,
+        @OldStatusId    = b.BookingStatusId
+    FROM dbo.WN_Bookings b WITH (NOLOCK)
+    JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
+    WHERE b.Id = @BookingId AND ISNULL(b.IsDeleted, 0) = 0;
+
+    IF @FromLocationId IS NULL
+    BEGIN
+        RAISERROR('Booking not found.', 16, 1);
+        RETURN;
+    END
+
+    IF @OldStatusId NOT IN (1, 2, 5, 33)
+    BEGIN
+        RAISERROR('Booking is not in an active status.', 16, 1);
+        RETURN;
+    END
+
+    -- Validate ToLocation & different company
+    DECLARE @ToCompanyId INT;
+    SELECT @ToCompanyId = l.CompanyId
+    FROM dbo.WN_Locations l WITH (NOLOCK)
+    WHERE l.Id = @ToLocationId AND ISNULL(l.IsActive, 1) = 1;
+
+    IF @ToCompanyId IS NULL
+    BEGIN
+        RAISERROR('Destination location not found or is inactive.', 16, 1);
+        RETURN;
+    END
+
+    IF @ToCompanyId = @FromCompanyId
+    BEGIN
+        RAISERROR('Branch transfer must be to a different company. For same-company transfers, use Space Change.', 16, 1);
+        RETURN;
+    END
+
+    -- Check unpaid invoices blocker
+    IF EXISTS (
+        SELECT 1 FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)   -- CMB_25: the booking covered (view)
+        WHERE i.BookingId = @BookingId
+          AND ISNULL(i.StatusId, 0) NOT IN (5, 40)
+          AND (i.GrandTotal - i.PaidTotal) > 0
+          AND i.StatusId <> 2
+          AND ISNULL(i.ApprovalStatus, N'Approved') = N'Approved'
+    )
+    BEGIN
+        RAISERROR('Transfer blocked: booking has issued, unpaid invoices.', 16, 1);
+        RETURN;
+    END
+
+    IF @EffectiveDate IS NULL SET @EffectiveDate = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+    IF @RequestedCapacity IS NULL OR @RequestedCapacity <= 0 SET @RequestedCapacity = 1;
+
+    DECLARE @ExpiresAt DATETIME2(7) = DATEADD(HOUR, 72, SYSUTCDATETIME());
+
+    INSERT INTO dbo.WN_TransferRequests (
+        OldBookingId, FromLocationId, FromCompanyId, ToLocationId, ToCompanyId,
+        RequestedCapacity, EffectiveDate, Notes, TransferFee, Status,
+        CreatedById, CreatedByEmail, CreatedAt, ExpiresAt
+    )
+    VALUES (
+        @BookingId, @FromLocationId, @FromCompanyId, @ToLocationId, @ToCompanyId,
+        @RequestedCapacity, @EffectiveDate, @Notes, ISNULL(@TransferFee, 0.00), N'pending',
+        @CreatedById, @CreatedByEmail, SYSUTCDATETIME(), @ExpiresAt
+    );
+
+    DECLARE @NewRequestId INT = SCOPE_IDENTITY();
+
+    -- Audit log
+    INSERT INTO dbo.WN_AuditLog (
+        EntityName, RecordId, Operation, OldValues, NewValues, ChangedByUserId, ChangedByUserEmail, ChangedAt, SourceApp
+    )
+    VALUES (
+        N'WN_TransferRequests', CAST(@NewRequestId AS NVARCHAR(64)), 'I',
+        NULL, (SELECT @NewRequestId AS RequestId, @BookingId AS BookingId, @ToLocationId AS ToLocationId, N'pending' AS Status FOR JSON PATH, WITHOUT_ARRAY_WRAPPER),
+        @CreatedById, @CreatedByEmail, SYSUTCDATETIME(), N'BranchTransfer'
+    );
+
+    SELECT 
+        @NewRequestId AS RequestId,
+        N'pending' AS Status,
+        @ExpiresAt AS ExpiresAt;
+END;
+
+
