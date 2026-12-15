@@ -240,12 +240,23 @@ namespace WorkNest.API.Controllers
         /// </summary>
         [HttpGet("api/unifi/scope")]
         [AnyUnifiLocation]
-        public async Task<IActionResult> GetScope() => Ok(new
+        public async Task<IActionResult> GetScope([FromServices] INetworkDashboardService network)
         {
-            locationIds = await _unifi.GetLocationIdsAsync(),
-            allowed = await UnifiScope.AllowsAsync(_unifi, User),
-            canEdit = User.IsSuperAdmin()
-        });
+            // The sites this user may open (main one first): the Network pages send the chosen one as ?site=.
+            var all = await network.GetSiteLocationsAsync(false);
+            var main = _unifi.MainSiteId();
+            var sites = all.Sites.Where(s => UnifiScope.AllowsSite(all, s.Id, User))
+                .OrderByDescending(s => s.Id == main).ThenBy(s => s.Name)
+                .Select(s => new { id = s.Id, name = s.Name, locationIds = s.LocationIds, source = s.Source, main = s.Id == main })
+                .ToList();
+            return Ok(new
+            {
+                locationIds = await _unifi.GetLocationIdsAsync(),
+                allowed = sites.Count > 0 || await UnifiScope.AllowsAsync(_unifi, User),
+                canEdit = User.IsSuperAdmin(),
+                sites
+            });
+        }
 
         /// <summary>Saves the locations the UniFi network belongs to: body { locationIds: [1] }; empty = every location. Super admin only.</summary>
         [HttpPut("api/unifi/scope")]

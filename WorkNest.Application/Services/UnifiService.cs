@@ -451,6 +451,14 @@ namespace WorkNest.Application.Services
             var isp = NormaliseIsp();
             HistorySample[] history;
             lock (_historyLock) history = _history.ToArray();
+            if (_chosen.Value is { } chosen)
+            {
+                // One site: its own devices, lines and issues, and its own client counts over time.
+                sites = sites.Where(s => ToStr(s["id"]) == chosen.SiteId).ToList();
+                devices = devices.Where(d => ToStr(d["hostId"]) == chosen.HostId).ToList();
+                isp = isp.Where(i => ToStr(i["siteId"]) == chosen.SiteId).ToList();
+                history = history.Select(h => SampleOf(h, chosen.SiteId)).OfType<HistorySample>().ToArray();
+            }
 
             return new JsonObject
             {
@@ -464,6 +472,18 @@ namespace WorkNest.Application.Services
                 ["history"] = new JsonArray(history.Select(h => (JsonNode?)HistoryJson(h)).ToArray()),
                 ["alerts"] = BuildAlerts(sites, devices, isp),
             };
+        }
+
+        /// <summary>One site's part of a history sample; null when the sample has no figures for it. Devices online / offline are stored for the whole network only, so they stay 0.</summary>
+        private static HistorySample? SampleOf(HistorySample h, string siteId)
+        {
+            foreach (var kv in h.Sites)
+            {
+                if (kv.Key != siteId) continue;
+                int At(int i) => kv.Value.Length > i && double.IsFinite(kv.Value[i]) ? (int)kv.Value[i] : 0;
+                return new HistorySample(h.T, At(0), At(1), At(2), 0, 0, new[] { kv });
+            }
+            return null;
         }
 
         public async Task<JsonObject> GetSummaryAsync()
@@ -585,6 +605,7 @@ namespace WorkNest.Application.Services
         // and an expired entry is refreshed in the background (one refresh at a time).
         private async Task<T> Cached<T>(string key, TimeSpan ttl, Func<Task<T>> fn)
         {
+            key = ConsoleKey(key);
             Task<object?> pending;
             lock (_cacheLock)
             {
@@ -634,14 +655,50 @@ namespace WorkNest.Application.Services
 
         private void DropCache(params string[] keys)
         {
-            lock (_cacheLock) foreach (var k in keys) _netCache.Remove(k);
+            lock (_cacheLock) foreach (var k in keys) _netCache.Remove(ConsoleKey(k));
         }
 
-        private string? ConsoleId()
+        /// <summary>Every cached read belongs to one console, so two sites never share an answer.</summary>
+        private string ConsoleKey(string key) => $"{ConsoleId()}|{key}";
+
+        /// <summary>The console and site this call chain reads (<see cref="UseSite"/>); null = the main console, every site in the summary.</summary>
+        private readonly AsyncLocal<(string HostId, string SiteId)?> _chosen = new();
+
+        public bool UseSite(string? siteId)
+        {
+            if (string.IsNullOrWhiteSpace(siteId)) { _chosen.Value = null; return true; }
+            var site = Find(_sites, s => string.Equals(Str(P(s, "siteId")), siteId.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (Str(P(site, "hostId")) is not { Length: > 0 } hostId) return false;
+            _chosen.Value = (hostId, Str(P(site, "siteId"))!);
+            return true;
+        }
+
+        private string? ConsoleId() => _chosen.Value?.HostId ?? MainConsoleId();
+
+        /// <summary>
+        /// The main console: of the consoles the API key's account owns (else of all), the one with the most devices, so a
+        /// second console on the account does not take its place when the cloud lists the consoles in another order.
+        /// </summary>
+        private string? MainConsoleId()
         {
             var hosts = _hosts;
-            var host = Find(hosts, h => Truthy(P(h, "owner"))) ?? (hosts.Count > 0 ? hosts[0] : null);
-            return Str(P(host, "id"));
+            var owned = hosts.Where(h => Truthy(P(h, "owner"))).ToList();
+            var candidates = owned.Count > 0 ? owned : hosts;
+            if (candidates.Count == 0) return null;
+            if (candidates.Count == 1) return Str(P(candidates[0], "id"));
+            var sites = _sites;
+            double DevicesOf(JsonElement h)
+            {
+                var id = Str(P(h, "id"));
+                return sites.Where(s => Str(P(s, "hostId")) == id).Sum(s => D(P(P(s, "statistics", "counts"), "totalDevice")) ?? 0);
+            }
+            return Str(P(candidates.OrderByDescending(DevicesOf).First(), "id")); // stable sort: a tie keeps the cloud's order
+        }
+
+        public string? MainSiteId()
+        {
+            var id = MainConsoleId();
+            return id == null ? null : DefaultSiteOf(id);
         }
 
         private async Task<JsonElement> Net(string path, object? body = null)
@@ -1697,7 +1754,7 @@ namespace WorkNest.Application.Services
         // =====================================================================
 
         private sealed record SpeedtestRun(string Wan, string Ifname, double StartedAt);
-        private volatile SpeedtestRun? _speedtestRun;
+        private readonly ConcurrentDictionary<string, SpeedtestRun> _speedtestRuns = new(); // by console
 
         private static JsonObject RunJson(SpeedtestRun r) => new() { ["wan"] = r.Wan, ["ifname"] = r.Ifname, ["startedAt"] = N(r.StartedAt) };
 
@@ -1706,20 +1763,20 @@ namespace WorkNest.Application.Services
             var gw = await GatewayDevice();
             var port = gw is { } g ? P(g, (wan ?? "").ToLowerInvariant()) : null;
             if (gw == null || !Truthy(P(port, "ifname"))) throw new InvalidOperationException($"Unknown WAN {wan}");
-            var running = _speedtestRun;
+            var running = _speedtestRuns.GetValueOrDefault(ConsoleId() ?? "");
             if (running != null && NowMs() - running.StartedAt < 120_000)
                 throw new InvalidOperationException($"A speed test is already running on {running.Wan}");
 
             var ifname = Str(P(port, "ifname"))!;
             await Net("/api/s/default/cmd/devmgr", new { cmd = "speedtest", mac = Str(P(gw.Value, "mac")), interface_name = ifname });
             var run = new SpeedtestRun((wan ?? "").ToUpperInvariant(), ifname, NowMs());
-            _speedtestRun = run;
+            _speedtestRuns[ConsoleId() ?? ""] = run;
             return RunJson(run);
         }
 
         public async Task<JsonObject> GetSpeedtestStatusAsync()
         {
-            var run = _speedtestRun;
+            var run = _speedtestRuns.GetValueOrDefault(ConsoleId() ?? "");
             if (run == null) return new JsonObject { ["running"] = false };
             var r = await Net("/api/s/default/cmd/devmgr", new { cmd = "speedtest-status" });
             var st = Arr(P(r, "data")).Select(x => (JsonElement?)x).FirstOrDefault();
@@ -1745,7 +1802,7 @@ namespace WorkNest.Application.Services
             };
             if (!stillRunning)
             {
-                _speedtestRun = null;
+                _speedtestRuns.TryRemove(ConsoleId() ?? "", out _);
                 // Drop cached data so the cards pick up the new result immediately.
                 DropCache("speedtests", "devices");
             }
@@ -2208,7 +2265,11 @@ namespace WorkNest.Application.Services
         private string? ConsoleSiteId()
         {
             var consoleId = ConsoleId();
-            if (consoleId == null) return null;
+            return consoleId == null ? null : DefaultSiteOf(consoleId);
+        }
+
+        private string? DefaultSiteOf(string consoleId)
+        {
             var onConsole = _sites.Where(s => Str(P(s, "hostId")) == consoleId).ToList();
             if (onConsole.Count == 0) return null;
             var site = onConsole.FirstOrDefault(s => string.Equals(Str(P(s, "meta", "name")), "default", StringComparison.OrdinalIgnoreCase));
@@ -2352,6 +2413,9 @@ namespace WorkNest.Application.Services
             // The main console's live data, read in parallel and waited for at most clientsWait: its client list (client
             // types) and its gateway's WAN ports (line speeds). Both are the cached calls the Clients page and the Network
             // Overview line cards already make (client list 20 s; devices 20 s, 5-minute traffic 2 min, speed tests 10 min).
+            // A location served by another console only (F-7 2nd Floor): that console's data instead of the main one's.
+            var mainSite = MainSiteId();
+            if (_chosen.Value == null && sites.Count > 0 && (mainSite == null || !ids.Contains(mainSite))) UseSite(ToStr(sites[0]["id"]));
             var consoleSite = ConsoleSiteId();
             var consoleVisible = consoleSite != null && ids.Contains(consoleSite);
             var clientsTask = consoleVisible ? NetClients() : null;

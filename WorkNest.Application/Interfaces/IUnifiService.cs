@@ -29,6 +29,14 @@ namespace WorkNest.Application.Interfaces
         /// </summary>
         Task WarmDashboardAsync();
 
+        /// <summary>
+        /// Chooses the UniFi site (its console) that the rest of this call chain reads and changes; empty = the main console,
+        /// with every site in the summary. False when the site is not on the network (nothing is changed then).
+        /// </summary>
+        bool UseSite(string? siteId) => string.IsNullOrWhiteSpace(siteId);
+        /// <summary>The site read when none is chosen; null before the first cloud poll.</summary>
+        string? MainSiteId() => null;
+
         // --- Dashboard payloads ---
         Task<JsonObject> GetSummaryAsync();
         Task<JsonObject> RefreshAsync();
