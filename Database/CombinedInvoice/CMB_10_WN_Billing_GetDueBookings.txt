@@ -1,0 +1,115 @@
+-- =====================================================================================================================
+-- CMB_10 dbo.WN_Billing_GetDueBookings: the bookings the billing job bills next (latest billed period, no later invoice).
+--   Change: "which invoices cover this booking" reads dbo.WN_vw_InvoiceBookings (CMB_02) in place of dbo.WN_Invoices,
+--   on the lines marked CMB_10. Nothing else is changed. On a combined invoice the view gives one row per booking on it,
+--   with that booking's own months, so this procedure sees the combined invoice as covering this booking.
+--   With no combined invoice the view returns exactly what the table did: the result is unchanged (CMB_39_compare).
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_Billing_GetDueBookings.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Billing_GetDueBookings'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
+-- Undo: run _undo_20261215/WN_Billing_GetDueBookings.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+
+-- =========================================================================================
+-- 6. CREATE OR ALTER PROCEDURE: dbo.WN_Billing_GetDueBookings
+-- =========================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_Billing_GetDueBookings]
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+    DECLARE @EndOfCurrentMonth DATE = EOMONTH(@Today);
+    DECLARE @DayOfMonth INT = DAY(@Today);
+
+    DECLARE @GenerationDay INT = 15;
+    IF OBJECT_ID(N'dbo.WN_BillingSettings', N'U') IS NOT NULL
+    BEGIN
+        SELECT TOP 1 @GenerationDay = TRY_CAST(SettingValue AS INT)
+        FROM dbo.WN_BillingSettings WITH (NOLOCK)
+        WHERE SettingKey = 'GenerationDayOfMonth';
+    END
+    IF @GenerationDay IS NULL OR @GenerationDay < 1 OR @GenerationDay > 28 SET @GenerationDay = 15;
+
+    DECLARE @CancelledStatusId TINYINT = ISNULL(
+        (SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id),
+        5
+    );
+
+    -- Fetch active bookings due for next billing cycle (trigger on configured generation day)
+    -- CI_01: custom invoices (InvoiceTypeId 7 / IsCustom = 1) never decide the billing cycle.
+    SELECT
+        b.Id AS BookingId,
+        b.UserId,
+        b.SpaceId,
+        b.StartOn AS ContractStart,
+        b.EndOn AS ContractEnd,
+        COALESCE(
+            NULLIF(b.MonthlyRent, 0),
+            NULLIF(b.MonthlyBasePrice, 0),
+            CASE WHEN ISNULL(b.BillingPeriodMonths, 3) > 0 AND ISNULL(b.SubtotalAmount, 0) > 0 THEN b.SubtotalAmount / b.BillingPeriodMonths ELSE NULLIF(b.SubtotalAmount, 0) END,
+            b.TotalAmount,
+            0.00
+        ) AS MonthlyRent,
+        b.TotalAmount AS ContractTotalAmount,
+        ISNULL(NULLIF(b.BillingPeriodMonths, 0), 3) AS BillingPeriodMonths,
+        ISNULL(b.SecurityDepositMonths, 2) AS SecurityDepositMonths,
+        CAST(1 AS BIT) AS SecurityDepositCharged,
+        latestInv.BillingPeriodStart AS CurrentPeriodStart,
+        latestInv.BillingPeriodEnd AS CurrentPeriodEnd,
+        DATEADD(day, 1, latestInv.BillingPeriodEnd) AS NextBillingDate
+    FROM dbo.WN_Bookings b WITH (NOLOCK)
+    CROSS APPLY (
+        SELECT TOP 1
+            i.BillingPeriodStart,
+            i.BillingPeriodEnd
+        FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)   -- CMB_10: the booking covered (view)
+        WHERE i.BookingId = b.Id
+          AND i.BillingPeriodEnd IS NOT NULL
+          AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7)
+          AND ISNULL(i.IsCustom, 0) = 0
+          AND ISNULL(i.StatusId, 0) <> 40
+          AND (
+              ISNULL(i.StatusId, 0) NOT IN (5, 86, @CancelledStatusId)
+              OR EXISTS (SELECT 1 FROM dbo.WN_CustomInvoices ci WITH (NOLOCK) WHERE ci.ReplacedInvoiceId = i.Id)
+          )
+        ORDER BY i.BillingPeriodEnd DESC, i.Id DESC
+    ) latestInv
+    WHERE ISNULL(b.IsDeleted, 0) = 0
+      AND b.BookingStatusId IN (1, 2, 5, 33)
+      AND ISNULL(b.BookingKind, N'') <> N'DayPass'   -- DP_01_DAYPASS: a day pass is not a monthly booking
+      AND latestInv.BillingPeriodEnd IS NOT NULL
+      AND latestInv.BillingPeriodEnd < b.EndOn
+      AND (
+          (@DayOfMonth >= @GenerationDay AND latestInv.BillingPeriodEnd <= @EndOfCurrentMonth)
+          OR
+          (latestInv.BillingPeriodEnd <= DATEADD(day, 14, @Today))
+      )
+      -- Exclude if an Issued notice has ExitDate before or on the next period start
+      AND NOT EXISTS (
+          SELECT 1
+          FROM dbo.WN_NoticePeriods np WITH (NOLOCK)
+          WHERE np.BookingId = b.Id
+            AND np.Status = 'Issued'
+            AND np.ExitDate IS NOT NULL
+            AND DATEADD(day, 1, latestInv.BillingPeriodEnd) > np.ExitDate
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM dbo.WN_vw_InvoiceBookings nextInv WITH (NOLOCK)   -- CMB_10: the booking covered (view)
+          WHERE nextInv.BookingId = b.Id
+            AND nextInv.BillingPeriodStart > latestInv.BillingPeriodEnd
+            AND ISNULL(nextInv.InvoiceTypeId, 1) NOT IN (5, 7)
+            AND ISNULL(nextInv.IsCustom, 0) = 0
+            AND ISNULL(nextInv.StatusId, 0) <> 40
+            AND (
+                ISNULL(nextInv.StatusId, 0) NOT IN (5, 86, @CancelledStatusId)
+                OR EXISTS (SELECT 1 FROM dbo.WN_CustomInvoices ci WITH (NOLOCK) WHERE ci.ReplacedInvoiceId = nextInv.Id)
+            )
+      );
+END;
+

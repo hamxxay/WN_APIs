@@ -1,0 +1,146 @@
+-- =====================================================================================================================
+-- CMB_31 dbo.WN_RecordInvoicePayment: records a payment on an invoice and opens the booking's access cards.
+--   Change: after a payment, access is opened (or, on a void, flagged for review) for EVERY booking on a combined invoice,
+--   each to the end of its own months (dbo.WN_InvoiceBookings), not only for the invoice's first booking. Lines marked CMB_31.
+--   The existing statements for the invoice's booking are unchanged except one added condition, "the invoice has no share rows",
+--   which is always true for an ordinary invoice; a new statement after each handles a combined invoice. With no combined
+--   invoice the new statements change nothing, so the result is exactly as before.
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_RecordInvoicePayment.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_RecordInvoicePayment'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
+-- Undo: run _undo_20261215/WN_RecordInvoicePayment.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_RecordInvoicePayment]
+    @InvoiceId INT,
+    @PaidAmount DECIMAL(18,4),
+    @PaymentMethod NVARCHAR(50) = 'Cash',
+    @TransactionRef NVARCHAR(100) = NULL,
+    @Notes NVARCHAR(MAX) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    BEGIN TRANSACTION;
+
+    DECLARE @GrandTotal DECIMAL(18,4), @CurrentPaid DECIMAL(18,4), @UserId INT, @BookingId INT;
+    DECLARE @BillingPeriodStart DATETIME2, @BillingPeriodEnd DATETIME2, @MonthlyRent DECIMAL(18,4);
+    DECLARE @ApprovalStatus NVARCHAR(50);
+
+    SELECT 
+        @GrandTotal = i.GrandTotal, 
+        @CurrentPaid = i.PaidTotal, 
+        @UserId = i.UserId, 
+        @BookingId = i.BookingId,
+        @BillingPeriodStart = ISNULL(i.BillingPeriodStart, b.StartOn),
+        @BillingPeriodEnd = ISNULL(i.BillingPeriodEnd, b.EndOn),
+        @MonthlyRent = ISNULL(NULLIF(i.GrandTotal, 0), b.TotalAmount),
+        @ApprovalStatus = i.ApprovalStatus
+    FROM dbo.WN_Invoices i WITH (UPDLOCK) 
+    LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
+    WHERE i.Id = @InvoiceId;
+
+    IF @GrandTotal IS NULL
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR('Invoice not found', 16, 1);
+        RETURN;
+    END;
+
+    IF ISNULL(@ApprovalStatus, '') = 'PendingApproval'
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR('This invoice is awaiting approval and cannot receive payments until it is approved.', 16, 1);
+        RETURN;
+    END;
+
+    IF ISNULL(@ApprovalStatus, '') = 'Rejected'
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR('This invoice was rejected or deleted and cannot receive payments.', 16, 1);
+        RETURN;
+    END;
+
+    IF @ApprovalStatus IS NOT NULL AND @ApprovalStatus <> '' AND @ApprovalStatus <> 'Approved'
+    BEGIN
+        ROLLBACK TRANSACTION;
+        RAISERROR('This invoice is not approved and cannot receive payments.', 16, 1);
+        RETURN;
+    END;
+
+    DECLARE @NewPaidTotal DECIMAL(18,4) = @CurrentPaid + @PaidAmount;
+    DECLARE @NewStatusId TINYINT = (SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Un Paid' ORDER BY Id);
+    DECLARE @MonthsCovered INT = 0;
+    IF @MonthlyRent > 0
+        SET @MonthsCovered = FLOOR(@NewPaidTotal / @MonthlyRent);
+
+    IF @NewPaidTotal >= @GrandTotal
+    BEGIN
+        SET @NewStatusId = (SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Paid' ORDER BY Id);
+        IF @BookingId IS NOT NULL AND @BookingId > 0
+        BEGIN
+            UPDATE dbo.WN_AccessCards
+            SET Status = 1,
+                EndDate = ISNULL(@BillingPeriodEnd, EndDate),
+                UpdatedOn = SYSDATETIME()
+            WHERE BookingId = @BookingId
+              AND NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = @InvoiceId);   -- CMB_31: an ordinary invoice
+            -- CMB_31: a combined invoice opens every booking on it, each to the end of its own months.
+            UPDATE ac
+            SET Status = 1,
+                EndDate = ib.PeriodEnd,
+                UpdatedOn = SYSDATETIME()
+            FROM dbo.WN_AccessCards ac
+            JOIN dbo.WN_InvoiceBookings ib ON ib.InvoiceId = @InvoiceId AND ib.BookingId = ac.BookingId;
+        END;
+    END
+    ELSE IF @NewPaidTotal > 0
+    BEGIN
+        SET @NewStatusId = (SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Partial' ORDER BY Id);
+        IF @MonthsCovered >= 1 AND @BookingId IS NOT NULL AND @BookingId > 0
+        BEGIN
+            DECLARE @AccessValidUntil DATETIME2 = DATEADD(month, @MonthsCovered, ISNULL(@BillingPeriodStart, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0))));
+            IF @BillingPeriodEnd IS NOT NULL AND @AccessValidUntil > @BillingPeriodEnd
+                SET @AccessValidUntil = @BillingPeriodEnd;
+            UPDATE dbo.WN_AccessCards
+            SET Status = 1,
+                EndDate = @AccessValidUntil,
+                UpdatedOn = SYSDATETIME()
+            WHERE BookingId = @BookingId
+              AND NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = @InvoiceId);   -- CMB_31: an ordinary invoice
+            -- CMB_31: a combined invoice opens every booking on it, never past the end of that booking's own months.
+            UPDATE ac
+            SET Status = 1,
+                EndDate = CASE WHEN @AccessValidUntil > CAST(ib.PeriodEnd AS DATETIME2) THEN CAST(ib.PeriodEnd AS DATETIME2) ELSE @AccessValidUntil END,
+                UpdatedOn = SYSDATETIME()
+            FROM dbo.WN_AccessCards ac
+            JOIN dbo.WN_InvoiceBookings ib ON ib.InvoiceId = @InvoiceId AND ib.BookingId = ac.BookingId;
+        END;
+    END;
+
+    UPDATE dbo.WN_Invoices 
+    SET PaidTotal = @NewPaidTotal, StatusId = @NewStatusId 
+    WHERE Id = @InvoiceId;
+
+    INSERT INTO dbo.WN_Payments (
+        IdGUID, Amount, TransactionRef, InvoiceId, PaymentMethodId, 
+        CurrencyCode, StatusId, PaidOn, CreatedOn, Notes, UserIdInt, BookingIdInt
+    )
+    VALUES (
+        NEWID(), @PaidAmount, @TransactionRef, @InvoiceId, 1, 
+        'PKR', 2, SYSDATETIME(), SYSDATETIME(), @Notes, @UserId, @BookingId
+    );
+
+    COMMIT TRANSACTION;
+
+    SELECT 
+        1 AS IsSuccessful,
+        'Payment recorded successfully' AS Message,
+        @NewPaidTotal AS PaidTotal,
+        @NewStatusId AS StatusId;
+END;
+

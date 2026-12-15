@@ -1,0 +1,26 @@
+CREATE   PROCEDURE dbo.WN_CustomInvoice_GetReplaceable
+    @BookingId INT
+AS
+BEGIN
+    -- CI_01: the booking invoices a custom invoice may replace: unpaid (Un Paid / Challan Expire, nothing paid, no
+    -- active fee receipt) and not cancelled; newest first, at most 10. Same rules as dbo.WN_CustomInvoice_Insert.
+    SET NOCOUNT ON;
+    DECLARE @UnPaidId    INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Un Paid' ORDER BY Id), 1);
+    DECLARE @OverdueId   INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Challan Expire' ORDER BY Id), 4);
+    DECLARE @CancelledId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);
+    SELECT TOP 10
+           i.Id AS InvoiceId,
+           i.InvoiceNumber,
+           i.IssuedOn,
+           i.BillingPeriodStart AS PeriodStart,
+           i.BillingPeriodEnd AS PeriodEnd,
+           i.GrandTotal,
+           i.InvoiceTypeId
+      FROM dbo.WN_Invoices i WITH (NOLOCK)
+     WHERE i.BookingId = @BookingId
+       AND i.StatusId IN (1, 4, @UnPaidId, @OverdueId)
+       AND i.StatusId NOT IN (5, @CancelledId)
+       AND ISNULL(i.PaidTotal, 0) = 0
+       AND NOT EXISTS (SELECT 1 FROM dbo.WN_FeeReceipts fr WITH (NOLOCK) WHERE fr.InvoiceIdGUID = i.PublicId AND fr.Status = 1)
+     ORDER BY i.Id DESC;
+END;

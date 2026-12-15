@@ -17,6 +17,8 @@
 -- Needs CMB_01. No stored procedure is changed.
 --
 -- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch (no GO).
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
 -- The last grids are the check: RowsMatch = 1, and both "difference" counts = 0 while no combined invoice exists.
 -- To undo: DROP VIEW dbo.WN_vw_InvoiceBookings;   (only after every procedure that reads it is put back: see _undo_)
 -- =====================================================================================================================

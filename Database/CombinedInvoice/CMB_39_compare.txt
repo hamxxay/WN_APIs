@@ -1,0 +1,42 @@
+-- =====================================================================================================================
+-- CMB_39 Combined invoice: before / after comparison of the procedures changed in phase 1 (CMB_10 to CMB_34). READ ONLY.
+--   Running this file does not call the procedures: it WRITES the list of calls to make. Every call it lists only reads.
+--   How to use it (SAC400 first, then live):
+--     1. Before running CMB_10 to CMB_34: run this file, save its output as calls.sql.
+--     2. Run calls.sql and save its output as before.txt.
+--     3. Run CMB_10 to CMB_34.
+--     4. Run the SAME calls.sql again and save its output as after.txt. Do not make a new calls.sql in between.
+--     5. Compare before.txt and after.txt (any diff tool). They must be identical while no combined invoice exists.
+--   With sqlcmd:  sqlcmd ... -I -h -1 -W -i CMB_39_compare.txt -o calls.sql,  then  sqlcmd ... -I -W -i calls.sql -o before.txt
+--   The calls cover: the billing job's due list; per booking the last billed period, first invoice and replaceable
+--   invoices; per invoice period the "already billed" checks; per running booking the one-time discount and space
+--   transfer previews; per multi-room room the room transfer preview; per notice the settlement pre-check.
+--   The procedures that write (payments, receipts, transfers, customer change, door access, recurring invoice) are
+--   checked by CMB_38_test_rollback instead, inside a transaction that is rolled back.
+-- Result on SAC400, 15 December 2026: 515 calls (105 bookings, 369 invoice periods, 37 running bookings, 2 notices,
+--   no running multi-room room): before and after identical.
+-- =====================================================================================================================
+SET NOCOUNT ON;
+DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+DECLARE @NextMonth DATE = DATEADD(DAY, 1, EOMONTH(@Today));
+SELECT 'PRINT ''## WN_Billing_GetDueBookings''; EXEC dbo.WN_Billing_GetDueBookings;'
+UNION ALL
+SELECT CONCAT('PRINT ''## booking ', b.Id, '''; EXEC dbo.WN_GetBookingLastInvoicePeriodEnd @BookingId=', b.Id,
+              '; EXEC dbo.WN_GetInvoiceByBookingId @BookingId=', b.Id, '; EXEC dbo.WN_CustomInvoice_GetReplaceable @BookingId=', b.Id, ';')
+FROM dbo.WN_Bookings b WHERE ISNULL(b.IsDeleted,0)=0
+UNION ALL
+SELECT CONCAT('PRINT ''## invoice ', i.Id, '''; EXEC dbo.WN_Invoice_CheckExistingBillingPeriod @BookingId=', i.BookingId, ', @BillingPeriodStart=''', CONVERT(varchar(23), i.BillingPeriodStart, 126), ''', @BillingPeriodEnd=''', CONVERT(varchar(23), i.BillingPeriodEnd, 126),
+              '''; EXEC dbo.WN_Invoices_FindExistingPeriodInvoice @BookingId=', i.BookingId, ', @BillingPeriodStart=''', CONVERT(varchar(23), i.BillingPeriodStart, 126), ''', @BillingPeriodEnd=''', CONVERT(varchar(23), i.BillingPeriodEnd, 126), ''';')
+FROM dbo.WN_Invoices i WHERE i.BookingId IS NOT NULL AND i.BillingPeriodStart IS NOT NULL
+UNION ALL
+SELECT CONCAT('PRINT ''## running ', b.Id, '''; EXEC dbo.WN_OneTimeDiscounts_Preview @BookingId=', b.Id, ', @AppliesTo=N''Month'', @TargetMonth=''', CONVERT(varchar(10), @NextMonth, 126), ''', @DiscountType=N''Percentage'', @DiscountValue=10;',
+              ' EXEC dbo.WN_Booking_TransferPreview @BookingId=', b.Id, ', @NewSpaceId=', (SELECT MIN(s2.Id) FROM dbo.WN_Spaces s2 WHERE s2.Id <> b.SpaceId AND s2.LocationId = s.LocationId), ', @EffectiveDate=''', CONVERT(varchar(10), @Today, 126), ''';')
+FROM dbo.WN_Bookings b JOIN dbo.WN_Spaces s ON s.Id = b.SpaceId
+WHERE ISNULL(b.IsDeleted,0)=0 AND b.BookingStatusId IN (1,2,5,33)
+UNION ALL
+SELECT CONCAT('PRINT ''## room ', d.Id, '''; EXEC dbo.WN_BookingRoom_TransferPreview @BookingId=', b.Id, ', @BookingDetailId=', d.Id, ', @NewSpaceId=', (SELECT MIN(s2.Id) FROM dbo.WN_Spaces s2 WHERE s2.Id <> d.SpaceId), ', @EffectiveDate=''', CONVERT(varchar(10), @Today, 126), ''';')
+FROM dbo.WN_Bookings b JOIN dbo.WN_BookingDetails d ON d.BookingGuid = b.IdGUID AND d.SpaceId IS NOT NULL AND d.IsDeleted = 0
+WHERE ISNULL(b.IsDeleted,0)=0 AND b.BookingStatusId IN (1,2,5,33)
+UNION ALL
+SELECT CONCAT('PRINT ''## notice ', np.Id, '''; EXEC dbo.WN_NoticeSettlement_GetPreCheck @NoticeId=', np.Id, ';')
+FROM dbo.WN_NoticePeriods np;

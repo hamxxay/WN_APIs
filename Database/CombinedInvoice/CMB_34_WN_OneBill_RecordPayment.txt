@@ -1,0 +1,210 @@
+-- =====================================================================================================================
+-- CMB_34 dbo.WN_OneBill_RecordPayment: records a 1Bill (EzPay) payment and opens the booking's access cards.
+--   Change: after a payment, access is opened (or, on a void, flagged for review) for EVERY booking on a combined invoice,
+--   each to the end of its own months (dbo.WN_InvoiceBookings), not only for the invoice's first booking. Lines marked CMB_34.
+--   The existing statements for the invoice's booking are unchanged except one added condition, "the invoice has no share rows",
+--   which is always true for an ordinary invoice; a new statement after each handles a combined invoice. With no combined
+--   invoice the new statements change nothing, so the result is exactly as before.
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_OneBill_RecordPayment.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_OneBill_RecordPayment'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
+-- Undo: run _undo_20261215/WN_OneBill_RecordPayment.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_OneBill_RecordPayment]
+    @ezpayRefNo      NVARCHAR(30),
+    @ezpayRcvdAmount DECIMAL(18, 2),
+    @ezpayRcvdDate   DATE          = NULL,
+    @ezpayRcvdTime   TIME          = NULL,
+    @ezpayRcvdVia    NVARCHAR(50)  = NULL,
+    @StatusCode      INT OUTPUT,             -- 200 recorded, 201 already recorded, 202 invoice already paid, 106 invoice deleted / cancelled, 104 no invoice, 105 bad amount, 103 db error
+    @RawBody         NVARCHAR(MAX) = NULL,
+    @RemoteIp        VARCHAR(64)   = NULL
+AS
+BEGIN
+    SET XACT_ABORT, NOCOUNT ON;
+
+    DECLARE @Outcome VARCHAR(20), @Message NVARCHAR(500), @InvoiceId INT, @InvoiceNumber NVARCHAR(50), @Matches INT,
+            @Due DECIMAL(18, 4), @Paid DECIMAL(18, 4), @PaidTotalAfter DECIMAL(18, 4), @StatusAfter INT,
+            @Ref NVARCHAR(100), @Notes NVARCHAR(MAX), @NotificationId INT,
+            @DuplicateId INT, @InvoiceStatusId INT, @BookingId INT, @UserId INT, @Grand DECIMAL(18, 4),
+            @BillingPeriodStart DATETIME2, @BillingPeriodEnd DATETIME2, @MonthlyRent DECIMAL(18, 4), @MonthsCovered INT,
+            @AccessValidUntil DATETIME2, @Time0 TIME(0) = CAST(@ezpayRcvdTime AS TIME(0)),
+            @UnPaidId  INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Un Paid' ORDER BY Id), 1),
+            @PartialId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Partial' ORDER BY Id), 3),
+            @CancelledId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5),
+            @PaidId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Paid' ORDER BY Id), 2);
+
+    SET @StatusCode = 200;
+    SET @ezpayRefNo = LTRIM(RTRIM(@ezpayRefNo));
+
+    BEGIN TRY
+        BEGIN TRANSACTION;
+
+        -- One notification of this bill at a time: its rows (and the gap where a new one goes) stay locked to the end.
+        SELECT @Matches = COUNT(*) FROM dbo.WN_OneBill_Payments WITH (UPDLOCK, HOLDLOCK) WHERE BillNo = @ezpayRefNo;
+
+        -- Same notification as one already recorded: same bill, amount, date and time; without a date or a time, the raw
+        -- body must be the same as well.
+        IF @ezpayRcvdDate IS NOT NULL AND @ezpayRcvdTime IS NOT NULL
+            SELECT TOP 1 @DuplicateId = p.Id, @InvoiceId = p.InvoiceId, @PaidTotalAfter = p.PaidTotalAfter, @StatusAfter = p.InvoiceStatusAfter
+              FROM dbo.WN_OneBill_Payments p
+             WHERE p.BillNo = @ezpayRefNo AND p.RcvdAmount = @ezpayRcvdAmount AND p.Outcome = 'Applied'
+               AND p.RcvdDate = @ezpayRcvdDate AND p.RcvdTime = @Time0
+             ORDER BY p.Id;
+        ELSE
+            SELECT TOP 1 @DuplicateId = p.Id, @InvoiceId = p.InvoiceId, @PaidTotalAfter = p.PaidTotalAfter, @StatusAfter = p.InvoiceStatusAfter
+              FROM dbo.WN_OneBill_Payments p
+             WHERE p.BillNo = @ezpayRefNo AND p.RcvdAmount = @ezpayRcvdAmount AND p.Outcome = 'Applied'
+               AND ISNULL(p.RcvdDate, '19000101') = ISNULL(@ezpayRcvdDate, '19000101')
+               AND ISNULL(p.RcvdTime, '00:00:00') = ISNULL(@Time0, '00:00:00')
+               AND ISNULL(p.RawBody, N'') = ISNULL(@RawBody, N'')
+             ORDER BY p.Id;
+
+        IF ISNULL(@ezpayRcvdAmount, 0) <= 0
+        BEGIN
+            SELECT @InvoiceId = NULL, @PaidTotalAfter = NULL, @StatusAfter = NULL;
+            SELECT @StatusCode = 105, @Outcome = 'Invalid', @Message = 'Amount missing or not above zero.';
+        END
+        ELSE IF @DuplicateId IS NOT NULL
+            SELECT @StatusCode = 201, @Outcome = 'Duplicate', @Message = 'Same notification as one already recorded; not recorded again.';
+        ELSE
+        BEGIN
+            -- The invoice: the 1-Link consumer number (OneBillNumber), else our ref (OneBillRef).
+            SELECT @Matches = COUNT(*), @InvoiceId = MIN(i.Id) FROM dbo.WN_Invoices i WHERE i.OneBillNumber = @ezpayRefNo;
+            IF ISNULL(@Matches, 0) = 0
+                SELECT @Matches = COUNT(*), @InvoiceId = MIN(i.Id) FROM dbo.WN_Invoices i WHERE i.OneBillRef = @ezpayRefNo;
+
+            IF ISNULL(@Matches, 0) <> 1
+                SELECT @InvoiceId = NULL, @StatusCode = 104, @Outcome = 'Unmatched',
+                       @Message = CASE WHEN ISNULL(@Matches, 0) = 0 THEN 'No invoice has this bill number.' ELSE 'More than one invoice has this bill number.' END;
+            ELSE
+            BEGIN
+                -- Net due: GrandTotal less the WHT of a WHT invoice (InvoiceTypeId 6 or WHTAmount > 0), as WN_FeeReceipts_Insert.
+                SELECT @InvoiceNumber = i.InvoiceNumber,
+                       @Grand = ISNULL(i.GrandTotal, 0),
+                       @Due  = ROUND(ISNULL(i.GrandTotal, 0), 2)
+                               - CASE WHEN ISNULL(i.WHTAmount, 0) > 0 THEN ROUND(i.WHTAmount, 2)
+                                      WHEN i.InvoiceTypeId = 6 THEN ROUND(ROUND(ISNULL(i.GrandTotal, 0), 2) * (ISNULL(i.WHTRate, 0) / 100.0), 2)
+                                      ELSE 0 END,
+                       @Paid = ISNULL(i.PaidTotal, 0),
+                       @InvoiceStatusId = i.StatusId,
+                       @BookingId = i.BookingId,
+                       @UserId = i.UserId,
+                       @BillingPeriodStart = ISNULL(i.BillingPeriodStart, b.StartOn),
+                       @BillingPeriodEnd = ISNULL(i.BillingPeriodEnd, b.EndOn),
+                       @MonthlyRent = ISNULL(NULLIF(i.GrandTotal, 0), b.TotalAmount)
+                  FROM dbo.WN_Invoices i WITH (UPDLOCK, HOLDLOCK)
+                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
+                 WHERE i.Id = @InvoiceId;
+
+                IF ISNULL(@InvoiceStatusId, 0) IN (40, 5, @CancelledId)
+                    SELECT @StatusCode = 106, @Outcome = 'InvoiceClosed',
+                           @Message = 'Invoice ' + @InvoiceNumber + ' is '
+                                      + CASE WHEN @InvoiceStatusId = 40 THEN 'deleted' ELSE 'cancelled' END
+                                      + '; payment not recorded (refund it or record it on another invoice).';
+                ELSE IF ISNULL(@InvoiceStatusId, 0) IN (2, @PaidId)
+                    SELECT @StatusCode = 202, @Outcome = 'AlreadyPaid',
+                           @Message = 'Invoice ' + @InvoiceNumber + ' was already fully paid; payment not recorded (check for a double payment).';
+                ELSE IF @Paid >= @Due
+                    SELECT @StatusCode = 202, @Outcome = 'AlreadyPaid',
+                           @Message = 'Invoice ' + @InvoiceNumber + ' was already fully paid; payment not recorded (check for a double payment).';
+                ELSE
+                BEGIN
+                    SET @Ref = N'1BILL-' + @ezpayRefNo
+                             + ISNULL(N'-' + CONVERT(NVARCHAR(8), @ezpayRcvdDate, 112), N'')
+                             + ISNULL(N'-' + REPLACE(CONVERT(NVARCHAR(8), @ezpayRcvdTime, 108), N':', N''), N'');
+                    SET @Notes = N'Paid with 1Bill (EzPay)'
+                             + ISNULL(N' via ' + NULLIF(LTRIM(RTRIM(@ezpayRcvdVia)), N''), N'')
+                             + ISNULL(N' on ' + CONVERT(NVARCHAR(10), @ezpayRcvdDate, 23), N'')
+                             + ISNULL(N' ' + CONVERT(NVARCHAR(8), @ezpayRcvdTime, 108), N'')
+                             + N', bill no ' + @ezpayRefNo + N'.';
+
+                    -- The payment (as WN_RecordInvoicePayment, with the net due of OB_05): Paid once the net due is paid
+                    -- (access cards active to the end of the billing period); otherwise Partial (access cards active for
+                    -- the whole months the payments cover, never past the billing period).
+                    SET @PaidTotalAfter = @Paid + @ezpayRcvdAmount;
+                    IF @PaidTotalAfter >= @Due
+                    BEGIN
+                        SET @StatusAfter = @PaidId;
+                        IF @BookingId > 0
+                        BEGIN   -- CMB_34
+                            UPDATE dbo.WN_AccessCards
+                               SET Status = 1, EndDate = ISNULL(@BillingPeriodEnd, EndDate), UpdatedOn = SYSDATETIME()
+                             WHERE BookingId = @BookingId
+                               AND NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = @InvoiceId);   -- CMB_34: an ordinary invoice
+                            -- CMB_34: a combined invoice opens every booking on it, each to the end of its own months.
+                            UPDATE ac
+                               SET Status = 1, EndDate = ib.PeriodEnd, UpdatedOn = SYSDATETIME()
+                              FROM dbo.WN_AccessCards ac
+                              JOIN dbo.WN_InvoiceBookings ib ON ib.InvoiceId = @InvoiceId AND ib.BookingId = ac.BookingId;
+                        END;   -- CMB_34
+                    END
+                    ELSE
+                    BEGIN
+                        SET @StatusAfter = @PartialId;
+                        SET @MonthsCovered = CASE WHEN @MonthlyRent > 0 THEN FLOOR(@PaidTotalAfter / @MonthlyRent) ELSE 0 END;
+                        IF @MonthsCovered >= 1 AND @BookingId > 0
+                        BEGIN
+                            SET @AccessValidUntil = DATEADD(MONTH, @MonthsCovered,
+                                ISNULL(@BillingPeriodStart, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0))));
+                            IF @AccessValidUntil > ISNULL(@BillingPeriodEnd, @AccessValidUntil)
+                                SET @AccessValidUntil = @BillingPeriodEnd;
+                            UPDATE dbo.WN_AccessCards
+                               SET Status = 1, EndDate = @AccessValidUntil, UpdatedOn = SYSDATETIME()
+                             WHERE BookingId = @BookingId
+                               AND NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = @InvoiceId);   -- CMB_34: an ordinary invoice
+                            -- CMB_34: a combined invoice opens every booking on it, never past the end of that booking's own months.
+                            UPDATE ac
+                               SET Status = 1,
+                                   EndDate = CASE WHEN @AccessValidUntil > CAST(ib.PeriodEnd AS DATETIME2) THEN CAST(ib.PeriodEnd AS DATETIME2) ELSE @AccessValidUntil END,
+                                   UpdatedOn = SYSDATETIME()
+                              FROM dbo.WN_AccessCards ac
+                              JOIN dbo.WN_InvoiceBookings ib ON ib.InvoiceId = @InvoiceId AND ib.BookingId = ac.BookingId;
+                        END;
+                    END;
+
+                    -- A payment proves the invoice is on EzPay, even if our call had been recorded as failed.
+                    UPDATE dbo.WN_Invoices
+                       SET PaidTotal = @PaidTotalAfter, StatusId = @StatusAfter,
+                           OneBillStatus = 2, OneBillCreatedOn = ISNULL(OneBillCreatedOn, GETDATE()), OneBillError = NULL
+                     WHERE Id = @InvoiceId;
+
+                    INSERT INTO dbo.WN_Payments (IdGUID, Amount, TransactionRef, InvoiceId, PaymentMethodId,
+                                                 CurrencyCode, StatusId, PaidOn, CreatedOn, Notes, UserIdInt, BookingIdInt)
+                    VALUES (NEWID(), @ezpayRcvdAmount, @Ref, @InvoiceId, 1,
+                            'PKR', 2, SYSDATETIME(), SYSDATETIME(), @Notes, @UserId, @BookingId);
+
+                    SET @Outcome = 'Applied';
+                    SET @Message = 'Payment of ' + CONVERT(VARCHAR(30), @ezpayRcvdAmount) + ' recorded on invoice ' + @InvoiceNumber
+                        + CASE WHEN @PaidTotalAfter < @Due THEN ' (part payment).'
+                               WHEN @PaidTotalAfter > @Due THEN ' (more than the amount due).'
+                               ELSE '.' END;
+                END;
+            END;
+        END;
+
+        -- Every notification is kept, whatever its outcome (rows that were not recorded are for review).
+        INSERT INTO dbo.WN_OneBill_Payments
+            (BillNo, RcvdAmount, RcvdDate, RcvdTime, RcvdVia, RawBody, RemoteIp, InvoiceId, Outcome, [Message], PaidTotalAfter, InvoiceStatusAfter)
+        VALUES
+            (LEFT(@ezpayRefNo, 30), ISNULL(@ezpayRcvdAmount, 0), @ezpayRcvdDate, @Time0, @ezpayRcvdVia, @RawBody, @RemoteIp,
+             @InvoiceId, @Outcome, LEFT(@Message, 500), @PaidTotalAfter, @StatusAfter);
+        SET @NotificationId = SCOPE_IDENTITY();
+
+        COMMIT TRANSACTION;
+
+        SELECT @NotificationId AS NotificationId, @StatusCode AS StatusCode, @Outcome AS Outcome, @Message AS Message,
+               @InvoiceId AS InvoiceId, @InvoiceNumber AS InvoiceNumber, @PaidTotalAfter AS PaidTotal, @StatusAfter AS StatusId;
+    END TRY
+    BEGIN CATCH
+        SET @StatusCode = 103;   -- database error: nothing kept, EzPay should send it again
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        THROW;
+    END CATCH;
+END
+

@@ -1,0 +1,38 @@
+
+-- =========================================================================================
+-- 4. CREATE OR ALTER PROCEDURE: dbo.WN_Invoice_CheckExistingBillingPeriod
+-- =========================================================================================
+CREATE   PROCEDURE [dbo].[WN_Invoice_CheckExistingBillingPeriod]
+    @BookingId INT,
+    @BillingPeriodStart DATETIME,
+    @BillingPeriodEnd DATETIME
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DECLARE @CancelledStatusId TINYINT = ISNULL(
+        (SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id),
+        5
+    );
+
+    -- CI_01: a custom invoice (InvoiceTypeId 7 / IsCustom = 1) for the same period does not count as the period billed;
+    -- an invoice that a custom invoice replaced (cancelled) still does. Soft-deleted (StatusId = 40) never counts.
+    IF EXISTS (
+        SELECT 1
+        FROM dbo.WN_Invoices i WITH (NOLOCK)
+        WHERE i.BookingId = @BookingId
+          AND CAST(i.BillingPeriodStart AS DATE) = CAST(@BillingPeriodStart AS DATE)
+          AND CAST(i.BillingPeriodEnd AS DATE)   = CAST(@BillingPeriodEnd AS DATE)
+          AND ISNULL(i.InvoiceTypeId, 1) <> 7
+          AND ISNULL(i.IsCustom, 0) = 0
+          AND ISNULL(i.StatusId, 0) <> 40
+          AND (
+              ISNULL(i.StatusId, 0) NOT IN (5, 86, @CancelledStatusId)
+              OR EXISTS (SELECT 1 FROM dbo.WN_CustomInvoices ci WITH (NOLOCK) WHERE ci.ReplacedInvoiceId = i.Id)
+          )
+    )
+        SELECT 1 AS AlreadyExists;
+    ELSE
+        SELECT 0 AS AlreadyExists;
+END;
+

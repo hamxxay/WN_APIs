@@ -1,0 +1,182 @@
+CREATE   PROCEDURE [dbo].[WN_Bookings_UpdateSecurityDeposit]
+    @BookingId             INT,
+    @SecurityDepositMonths INT,
+    @UpdatedById           INT = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    -- SD_01: 0, 1, 2 or 3 months only (the API checks it first).
+    IF @SecurityDepositMonths IS NULL OR @SecurityDepositMonths < 0 OR @SecurityDepositMonths > 3
+    BEGIN
+        RAISERROR('Security deposit must be 0, 1, 2 or 3 months.', 16, 1);
+        RETURN;
+    END
+    DECLARE @Found BIT = 0;
+    DECLARE @BookingGuid UNIQUEIDENTIFIER = NULL;
+    DECLARE @UserId INT = NULL;
+    DECLARE @CustomerCode NVARCHAR(50) = NULL;
+    DECLARE @ChallanNumber NVARCHAR(100) = NULL;
+    DECLARE @CategoryCode NVARCHAR(50) = NULL;
+    DECLARE @OldMonths INT = 0;
+    DECLARE @OldAmount DECIMAL(18,2) = 0.00;
+    DECLARE @MonthlyRent DECIMAL(18,2) = 0.00;
+    DECLARE @DiscountType NVARCHAR(20) = NULL;
+    DECLARE @DiscountPercentage DECIMAL(5,2) = 0.00;
+    DECLARE @DiscountFixed DECIMAL(18,2) = 0.00;
+    DECLARE @SecRecId INT = NULL;
+    DECLARE @ARId INT = NULL;
+    DECLARE @RentId INT = NULL;
+    DECLARE @SvcId INT = NULL;
+    DECLARE @TaxId INT = NULL;
+    BEGIN TRANSACTION;
+    BEGIN TRY
+        -- SD_01: lock the booking row so two edits of the same booking run one after the other.
+        SELECT
+            @Found              = 1,
+            @BookingGuid        = b.IdGUID,
+            @UserId             = b.UserId,
+            @CustomerCode       = b.CustomerCode,
+            @ChallanNumber      = b.ChallanNumber,
+            @CategoryCode       = sc.Code,
+            @OldMonths          = ISNULL(b.SecurityDepositMonths, 0),
+            @OldAmount          = ISNULL(b.SecurityDepositRequired, 0.00),
+            @MonthlyRent        = ISNULL(b.MonthlyRent, 0.00),
+            @DiscountType       = b.DiscountType,
+            @DiscountPercentage = ISNULL(b.DiscountPercentage, 0.00),
+            @DiscountFixed      = COALESCE(NULLIF(b.DiscountValue, 0), b.DiscountAmount, 0.00),
+            @SecRecId           = COALESCE(b.SecurityReceivedId, b.SecurityRecivedId, s.SecurityReceivedId, st.SecurityReceivedId, s.SecurityRecivedId),
+            @ARId               = COALESCE(b.AccountReceivableId, s.AccountReceivableId, st.AccountReceivableId),
+            @RentId             = COALESCE(b.RentAccountId, s.RentAccountId, st.RentAccountId),
+            @SvcId              = COALESCE(b.ServicesIncomeId, s.ServicesIncomeId, st.ServicesIncomeId),
+            @TaxId              = COALESCE(b.SalesTaxId, s.SalesTaxId, st.SalesTaxId)
+        FROM dbo.WN_Bookings b WITH (UPDLOCK, HOLDLOCK)
+        LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+        LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
+        LEFT JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId
+        WHERE b.Id = @BookingId AND b.IsDeleted = 0;
+        IF @Found = 0
+        BEGIN
+            ROLLBACK TRANSACTION;
+            SELECT CAST(NULL AS INT) AS SecurityDepositMonths, CAST(NULL AS DECIMAL(18,2)) AS SecurityDepositRequired,
+                   CAST('Booking not found.' AS NVARCHAR(200)) AS ErrorMessage;
+            RETURN;
+        END
+        -- SD_01: only a private office takes a deposit; shared spaces and meeting rooms are always 0 months.
+        DECLARE @Months INT = CASE WHEN @CategoryCode IN ('PrivateOffice', 'Private') THEN @SecurityDepositMonths ELSE 0 END;
+        -- SD_01: the same months as stored change nothing.
+        IF @Months = @OldMonths
+        BEGIN
+            COMMIT TRANSACTION;
+            SELECT @OldMonths AS SecurityDepositMonths, @OldAmount AS SecurityDepositRequired, CAST(NULL AS NVARCHAR(200)) AS ErrorMessage;
+            RETURN;
+        END
+        -- SD_01: issued invoices never change, so the deposit is fixed once the first invoice exists.
+        IF EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.BookingId = @BookingId)
+        BEGIN
+            COMMIT TRANSACTION;
+            SELECT @OldMonths AS SecurityDepositMonths, @OldAmount AS SecurityDepositRequired,
+                   CAST('The security deposit cannot be changed after the first invoice is issued.' AS NVARCHAR(200)) AS ErrorMessage;
+            RETURN;
+        END
+        -- SD_01: one month of rent after the rent discount (a fixed discount is per month and at most the rent), then
+        -- amount = months x that, 2 decimals (= months x monthly rent x (1 - discount)). No rent = no deposit.
+        DECLARE @DiscountedRent DECIMAL(24,6) = CASE
+            WHEN @MonthlyRent <= 0 THEN 0
+            WHEN @DiscountType IN ('Amount', 'Fixed') THEN @MonthlyRent - CASE
+                WHEN @DiscountFixed <= 0 THEN 0
+                WHEN @DiscountFixed >= @MonthlyRent THEN @MonthlyRent
+                ELSE @DiscountFixed
+              END
+            WHEN @DiscountPercentage <= 0 THEN @MonthlyRent
+            WHEN @DiscountPercentage >= 100 THEN 0
+            ELSE @MonthlyRent * (1.0 - @DiscountPercentage / 100.0)
+        END;
+        DECLARE @NewAmount DECIMAL(18,2) = CASE WHEN @Months > 0 THEN ROUND(@Months * @DiscountedRent, 2) ELSE 0.00 END;
+        IF @NewAmount > 0 AND @SecRecId IS NULL
+            SELECT TOP 1 @SecRecId = SecurityReceivedId
+            FROM dbo.WN_ChargeTypeAccountMapping WITH (NOLOCK)
+            WHERE ChargeTypeId = 2 AND (EffectiveTo IS NULL OR EffectiveTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE));
+        -- SD_01: the booking (months, amount, total with the new deposit instead of the old one).
+        UPDATE dbo.WN_Bookings SET
+            SecurityDepositMonths   = @Months,
+            SecurityDepositRequired = @NewAmount,
+            TotalAmount             = CASE WHEN TotalAmount IS NULL THEN NULL
+                                           WHEN TotalAmount + @NewAmount - @OldAmount < 0 THEN 0
+                                           ELSE TotalAmount + @NewAmount - @OldAmount END,
+            UpdatedOn               = SYSDATETIME(),
+            UpdatedById             = COALESCE(@UpdatedById, UpdatedById)
+        WHERE Id = @BookingId;
+        -- SD_01: the booking details row (WN_BookingDetails.BookingGuid = WN_Bookings.IdGUID); its total holds the deposit.
+        UPDATE dbo.WN_BookingDetails SET
+            TotalAmount     = CASE WHEN TotalAmount IS NULL THEN NULL
+                                   WHEN TotalAmount - ISNULL(SecurityDeposit, 0) + @NewAmount < 0 THEN 0
+                                   ELSE TotalAmount - ISNULL(SecurityDeposit, 0) + @NewAmount END,
+            SecurityDeposit = @NewAmount
+        WHERE BookingGuid = @BookingGuid AND IsDeleted = 0;
+        -- SD_01: the security deposit booking line (ChargeTypeId 2): quantity = months, unit price = amount / months, the
+        -- discount already in the price (as WN_Bookings_Insert writes it). No deposit = the line is marked deleted.
+        IF @NewAmount > 0
+        BEGIN
+            DECLARE @UnitPrice DECIMAL(18,4) = ROUND(@NewAmount / @Months, 4);
+            DECLARE @LineId INT = NULL;
+            SELECT @LineId = MAX(bl.Id)
+            FROM dbo.WN_BookingLines bl WITH (UPDLOCK)
+            WHERE bl.BookingId = @BookingId AND bl.ChargeTypeId = 2 AND bl.IsDeleted = 0;
+            IF @LineId IS NULL
+            BEGIN
+                INSERT INTO dbo.WN_BookingLines
+                    (BookingId, ChargeTypeId, Description, Quantity, UnitPrice, DiscountAmount, TaxRate, AccountId, IsDeleted, CreatedOn, CreatedById,
+                     AccountReceivableId, RentAccountId, ServicesIncomeId, SalesTaxId, SecurityReceivedId)
+                VALUES
+                    (@BookingId, 2, 'Security Deposit (Refundable)', @Months, @UnitPrice, 0.00, 0.0000, @SecRecId, 0, SYSDATETIME(), @UpdatedById,
+                     @ARId, @RentId, @SvcId, @TaxId, @SecRecId);
+            END
+            ELSE
+            BEGIN
+                UPDATE dbo.WN_BookingLines SET
+                    Quantity       = @Months,
+                    UnitPrice      = @UnitPrice,
+                    DiscountAmount = 0.00
+                WHERE Id = @LineId;
+                UPDATE dbo.WN_BookingLines SET IsDeleted = 1
+                WHERE BookingId = @BookingId AND ChargeTypeId = 2 AND IsDeleted = 0 AND Id <> @LineId;
+            END
+        END
+        ELSE
+        BEGIN
+            UPDATE dbo.WN_BookingLines SET IsDeleted = 1
+            WHERE BookingId = @BookingId AND ChargeTypeId = 2 AND IsDeleted = 0;
+        END
+        -- SD_01: the held deposit record not invoiced yet (RefId = the invoice that charged it): new amount, or removed when
+        -- there is no deposit; added as WN_Bookings_Insert does when the booking had none (needs the booking user).
+        IF @NewAmount > 0
+        BEGIN
+            UPDATE dbo.WN_SecurityDeposits SET
+                Amount      = @NewAmount,
+                UpdatedById = COALESCE(@UpdatedById, UpdatedById)
+            WHERE BookingId = @BookingId AND RefId IS NULL AND StatusId = 1;
+            IF @UserId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM dbo.WN_SecurityDeposits sd WITH (UPDLOCK) WHERE sd.BookingId = @BookingId)
+            BEGIN
+                INSERT INTO dbo.WN_SecurityDeposits
+                    (BookingId, UserId, Amount, AccountId, StatusId, Notes, UpdatedById, SecurityReceivedId,
+                     AccountReceivableId, RentAccountId, ServicesIncomeId, SalesTaxId, CustomerId, RefId, RefNo)
+                VALUES
+                    (@BookingId, @UserId, @NewAmount, @SecRecId, 1, 'Initial security deposit for booking ' + ISNULL(@ChallanNumber, CAST(@BookingId AS NVARCHAR(20))), @UpdatedById, @SecRecId,
+                     @ARId, @RentId, @SvcId, @TaxId, @CustomerCode, NULL, NULL);
+            END
+        END
+        ELSE
+        BEGIN
+            DELETE FROM dbo.WN_SecurityDeposits
+            WHERE BookingId = @BookingId AND RefId IS NULL AND StatusId = 1;
+        END
+        COMMIT TRANSACTION;
+        SELECT @Months AS SecurityDepositMonths, @NewAmount AS SecurityDepositRequired, CAST(NULL AS NVARCHAR(200)) AS ErrorMessage;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        THROW;
+    END CATCH
+END
+

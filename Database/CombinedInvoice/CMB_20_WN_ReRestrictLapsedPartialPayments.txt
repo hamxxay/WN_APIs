@@ -1,0 +1,32 @@
+-- =====================================================================================================================
+-- CMB_20 dbo.WN_ReRestrictLapsedPartialPayments: restricts access cards of bookings whose cover lapsed with an unpaid invoice. Through the view, every booking on an unpaid combined invoice.
+--   Change: "which invoices cover this booking" reads dbo.WN_vw_InvoiceBookings (CMB_02) in place of dbo.WN_Invoices,
+--   on the lines marked CMB_20. Nothing else is changed. On a combined invoice the view gives one row per booking on it,
+--   with that booking's own months, so this procedure sees the combined invoice as covering this booking.
+--   With no combined invoice the view returns exactly what the table did: the result is unchanged (CMB_39_compare).
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_ReRestrictLapsedPartialPayments.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_ReRestrictLapsedPartialPayments'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+-- Undo: run _undo_20261215/WN_ReRestrictLapsedPartialPayments.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_ReRestrictLapsedPartialPayments]
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET QUOTED_IDENTIFIER ON;
+    SET ANSI_NULLS ON;
+
+    UPDATE ac
+    SET ac.Status = 85, -- 2 = Restricted 
+        ac.UpdatedOn = SYSDATETIME()
+    FROM dbo.WN_AccessCards ac
+    INNER JOIN dbo.WN_vw_InvoiceBookings i ON i.BookingId = ac.BookingId   -- CMB_20: the booking covered (view)
+    WHERE ac.EndDate < CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0))
+      AND ac.Status = 50 -- Currently active
+      AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus <> 'PendingApproval')
+      AND i.StatusId NOT IN (2, 5) AND i.StatusId NOT IN (SELECT Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) IN ('Paid', 'Cancelled'));
+END;
+

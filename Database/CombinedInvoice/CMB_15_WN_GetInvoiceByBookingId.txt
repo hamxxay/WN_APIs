@@ -1,0 +1,29 @@
+-- =====================================================================================================================
+-- CMB_15 dbo.WN_GetInvoiceByBookingId: the booking's first invoice (Send initial invoice).
+--   Change: "which invoices cover this booking" reads dbo.WN_vw_InvoiceBookings (CMB_02) in place of dbo.WN_Invoices,
+--   on the lines marked CMB_15. Nothing else is changed. On a combined invoice the view gives one row per booking on it,
+--   with that booking's own months, so this procedure sees the combined invoice as covering this booking.
+--   With no combined invoice the view returns exactly what the table did: the result is unchanged (CMB_39_compare).
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_GetInvoiceByBookingId.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_GetInvoiceByBookingId'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
+-- Undo: run _undo_20261215/WN_GetInvoiceByBookingId.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE dbo.WN_GetInvoiceByBookingId
+    @BookingId INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    -- CI_01: the booking's first invoice for "Send initial invoice"; a custom invoice (InvoiceTypeId 7 / IsCustom = 1)
+    -- is never the first billing period.
+    SELECT TOP 1 Id, InvoiceNumber, StatusId, GrandTotal
+    FROM dbo.WN_vw_InvoiceBookings WITH (NOLOCK)   -- CMB_15: the booking covered (view)
+    WHERE BookingId = @BookingId
+      AND InvoiceTypeId <> 7 AND IsCustom = 0
+    ORDER BY Id ASC;
+END;

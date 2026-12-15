@@ -1,0 +1,18 @@
+CREATE   PROCEDURE [dbo].[WN_ReRestrictLapsedPartialPayments]
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET QUOTED_IDENTIFIER ON;
+    SET ANSI_NULLS ON;
+
+    UPDATE ac
+    SET ac.Status = 85, -- 2 = Restricted 
+        ac.UpdatedOn = SYSDATETIME()
+    FROM dbo.WN_AccessCards ac
+    INNER JOIN dbo.WN_Invoices i ON i.BookingId = ac.BookingId
+    WHERE ac.EndDate < CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0))
+      AND ac.Status = 50 -- Currently active
+      AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus <> 'PendingApproval')
+      AND i.StatusId NOT IN (2, 5) AND i.StatusId NOT IN (SELECT Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) IN ('Paid', 'Cancelled'));
+END;
+

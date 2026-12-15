@@ -95,7 +95,7 @@ Note: `UQ_WN_Invoice_Booking_BillingPeriod` (unique on booking and billing perio
 - **Done when:** on SAC400, `SELECT COUNT(*)` from the view equals the count of invoices with a `BookingId`, and a row-by-row `EXCEPT` comparison in both directions returns nothing.
 
 ### 1.3 Move the database coverage queries (group A) to the view
-- Write one script per procedure, `CMB_10_<name>.txt`, `CMB_11_<name>.txt` and so on, each based on the SAC400 text saved under rule 5.
+- Write one script per procedure, `CMB_10_<name>.txt` to `CMB_34_<name>.txt`, each based on the SAC400 text saved under rule 5.
 - The only change in each is reading `WN_vw_InvoiceBookings` where the procedure asks which invoices cover a booking.
 - Door-access procedures must update the access cards of **every booking on the invoice**, not only the header booking.
 
@@ -106,7 +106,7 @@ Expected list (complete it from 0.3):
 - `WN_Booking_TransferPreview`, `WN_Booking_TransferSpace`, `WN_Booking_RoomTransfer` (MRQ_73), `WN_BookingCustomerChange_Run` (MRQ_14)
 - `WN_CustomInvoice_GetReplaceable`
 
-**Done when:** each changed procedure, run on SAC400 for at least 20 real bookings (single-room, multi-room, ended, transferred), gives the same result before and after. Save the comparison script as `CMB_19_compare.txt`.
+**Done when:** each changed procedure, run on SAC400 for at least 20 real bookings (single-room, multi-room, ended, transferred), gives the same result before and after. Save the comparison script as `CMB_39_compare.txt`.
 
 ### 1.4 Move the API coverage queries (group A) to the view
 - Add `WorkNest.Infrastructure/Repositories/InvoiceCoverageSql.cs`. It answers whether the view exists, checking the catalog once a minute as `MultiRoomInvoiceRepository` does, and gives the source to read: the view if it exists, otherwise `dbo.WN_Invoices` as today.
@@ -169,7 +169,7 @@ All rules from design plan section 2 are implemented here and nowhere else.
 Register it in `Program.cs`.
 - **Done when:** a SAC400 test reads the candidates of a real customer correctly.
 
-### 2.3 `CMB_20_resolve_accounts.txt`: one function for a booking's ledger heads
+### 2.3 `CMB_40_resolve_accounts.txt`: one function for a booking's ledger heads
 - Write `dbo.WN_Invoice_ResolveAccounts(@BookingId INT, @OnDate DATE)`. It returns the receivable, rent, services income, sales tax and security received accounts.
 - Copy the rules exactly from the SAC400 text of `WN_Invoices_Insert` (its step h), in the same order:
   1. the space type's;
@@ -179,11 +179,11 @@ Register it in `Program.cs`.
   5. for withholding tax, the rate's account, then the mapping, as that procedure does.
 - The builder also uses this function for the "same receivable account" rule (2.1).
 - `WN_Invoices_Insert` itself is **not** changed.
-- Write `CMB_21_check_resolver.txt`. For every invoice of the last 12 months, it compares the function's answer for the invoice's booking with the accounts stored on the invoice.
+- Write `CMB_41_check_resolver.txt`. For every invoice of the last 12 months, it compares the function's answer for the invoice's booking with the accounts stored on the invoice.
 
 **Done when:** the check returns no differences, or every difference is explained and the owner accepts it. Expected on SAC400: location 1 invoices made before mid-October 2026 stored receivable 2860, while the space types now say 2958. That is an account change, not a fault in the function.
 
-### 2.4 `CMB_22_post_combined_voucher.txt`: `dbo.WN_Invoice_PostCombinedVoucher`
+### 2.4 `CMB_42_post_combined_voucher.txt`: `dbo.WN_Invoice_PostCombinedVoucher`
 **Input:** `@InvoiceId` and `@CreatedById`. It runs inside the caller's transaction.
 
 It posts exactly like step D of `WN_Invoices_Insert`, using the same `Vouchers_Insert`, `Ledgers_Insert` and `CustomerLedger_Insert` calls, the same voucher type rule and the same description formats:
@@ -218,7 +218,7 @@ Steps, in this order:
       - number `INV-REC-C<first booking Id>-<yyyyMMdd>`, with the existing `-R<n>` rule if it is taken.
    2. Set `ApprovalStatus = 'PendingApproval'`, as the single-booking path does.
    3. For each booking, take its transfer credit, as the single-booking path does.
-   4. For each booking, insert its lines with `RentScheduleInvoiceShape.JobLines`, setting the new `WN_InvoiceLines.BookingId`. This needs the line insert to accept `@BookingId`: an optional parameter added in a `CMB_23_insert_invoice_line.txt` script, with the same pattern MRQ_42 used for `@BookingDetailId`.
+   4. For each booking, insert its lines with `RentScheduleInvoiceShape.JobLines`, setting the new `WN_InvoiceLines.BookingId`. This needs the line insert to accept `@BookingId`: an optional parameter added in a `CMB_43_insert_invoice_line.txt` script, with the same pattern MRQ_42 used for `@BookingDetailId`.
    5. Insert the share rows, with each booking's heads from `WN_Invoice_ResolveAccounts`.
    6. `WN_UpdateInvoiceBreakdown` with the sums, and `WN_EnsureCustomerSTInvoice` with the sums.
    7. Follow the single-booking schedule path's withholding tax steps exactly. Check what that path does before building this part.
@@ -252,7 +252,7 @@ When the booking combines, the answer names the combined invoice. Today `generat
 
 ### 2.8 Switch and customer option
 - `CombineInvoices` is read through the existing billing settings.
-- `KeepInvoicesSeparate` is added to the customer read and update DTOs and to the customer update procedure, with a `CMB_24_customer_option.txt` script for the procedure.
+- `KeepInvoicesSeparate` is added to the customer read and update DTOs and to the customer update procedure, with a `CMB_44_customer_option.txt` script for the procedure.
 - **Done when:** both can be read and changed through the API on SAC400, and the builder respects both.
 
 ---
@@ -268,7 +268,7 @@ When the booking combines, the answer names the combined invoice. Today `generat
 **Done when:** converting a second quotation for a test customer returns "will be combined with #… from …", or the right reason.
 
 ### 3.2 PDF
-- **New:** `dbo.WN_InvoiceBookings_GetByInvoice` (`CMB_25`). It returns the shares with booking number, space name, period and amounts.
+- **New:** `dbo.WN_InvoiceBookings_GetByInvoice` (`CMB_45`). It returns the shares with booking number, space name, period and amounts.
 - **Both** PDF builders must read it:
   - `InvoiceController.BuildStatementInvoicePdfDtoAsync`
   - `InvoiceDeliveryRetryService.BuildPdfDtoAsync`
@@ -466,9 +466,9 @@ These steps happen **only after the owner says to merge**.
 ### 6.2 Live run order
 Write `Database/CombinedInvoice/RUN_ORDER_LIVE.txt`, in the same style as the multi-room one:
 1. Before each script, compare it with the live object and save the live text.
-2. Run `CMB_01` and `CMB_02`, then the phase 1 procedure scripts (1.3), then `CMB_20` to `CMB_25`.
+2. Run `CMB_01` and `CMB_02`, then the phase 1 procedure scripts (1.3), then `CMB_40` to `CMB_45`.
 3. Deploy the API.
-4. Run `CMB_21_check_resolver.txt` and `CMB_19_compare.txt` on live.
+4. Run `CMB_41_check_resolver.txt` and `CMB_39_compare.txt` on live.
 
 ### 6.3 Pilot and full rollout
 1. Mark every customer "keep invoices separate", except two or three agreed pilot customers.

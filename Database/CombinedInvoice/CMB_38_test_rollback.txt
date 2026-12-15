@@ -1,0 +1,141 @@
+-- =====================================================================================================================
+-- CMB_38 Combined invoice, phase 1 behaviour test. EVERYTHING IS ROLLED BACK: nothing is kept.
+--   Inside one transaction it turns an existing invoice into a combined invoice for two bookings (share rows), runs the
+--   procedures changed in phase 1 against it, records PASS / FAIL for each, then rolls everything back.
+--   It checks that the changed procedures see a combined invoice as covering EVERY booking on it, each with its own months:
+--     1-4  billing: the second booking's month counts as billed by the combined invoice (no second invoice is made)
+--     5    custom invoice replacement never offers a combined invoice
+--     6    door access: an overdue combined invoice suspends both bookings
+--     7-8  payment: paying it opens both bookings' access cards, each to the end of its own months, and lifts both suspensions
+--     9    customer change: refused for a booking on a combined invoice
+--   Written for SAC400 data of 15 December 2026: invoice 578 (INV-REC-546-20261201, booking 546, December 2026) and
+--   booking 547 of the same customer, whose own December invoice (579) is cancelled inside the test. On another database
+--   change the five values under "Test data" first.
+--
+-- RUN: SAC400 only (never live). Run the whole file as ONE batch, with QUOTED_IDENTIFIER ON. The last grids are the result:
+--   every row must say PASS, and the "after rollback" row must show 0 share rows and invoice 578 unchanged.
+-- =====================================================================================================================
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+
+-- Test data
+DECLARE @Inv INT = 578;                   -- the invoice made combined; its BookingId is the first booking
+DECLARE @OtherInv INT = 579;              -- the second booking's own invoice for the same month (cancelled in the test)
+DECLARE @B1 INT = 546, @B2 INT = 547;     -- the two bookings of one customer
+DECLARE @B2End DATE = '2026-12-20';       -- the second booking's months on the invoice end here (as if it ended on the 20th)
+
+DECLARE @MonthStart DATE, @MonthEnd DATE, @InvNo NVARCHAR(50), @StatusBefore INT, @TotalBefore DECIMAL(18, 4);
+SELECT @MonthStart = CAST(BillingPeriodStart AS DATE), @MonthEnd = CAST(BillingPeriodEnd AS DATE), @InvNo = InvoiceNumber,
+       @StatusBefore = StatusId, @TotalBefore = GrandTotal
+FROM dbo.WN_Invoices WHERE Id = @Inv;
+
+
+DECLARE @R TABLE (No INT, Test NVARCHAR(200), Expected NVARCHAR(200), Actual NVARCHAR(400), Result AS (CASE WHEN Expected = Actual THEN 'PASS' ELSE 'FAIL' END));
+IF OBJECT_ID('tempdb..#Find') IS NOT NULL DROP TABLE #Find;
+CREATE TABLE #Find (Id INT, InvoiceNumber NVARCHAR(50), GrandTotal DECIMAL(18, 4), ApprovalStatus NVARCHAR(50));
+IF OBJECT_ID('tempdb..#One') IS NOT NULL DROP TABLE #One;
+CREATE TABLE #One (V SQL_VARIANT);
+IF OBJECT_ID('tempdb..#Rec') IS NOT NULL DROP TABLE #Rec;
+CREATE TABLE #Rec (InvoiceId INT, InvoiceNumber NVARCHAR(50), TotalAmount DECIMAL(18, 2));
+IF OBJECT_ID('tempdb..#Repl') IS NOT NULL DROP TABLE #Repl;
+CREATE TABLE #Repl (InvoiceId INT, InvoiceNumber NVARCHAR(50), IssuedOn DATE, PeriodStart DATETIME, PeriodEnd DATETIME, GrandTotal DECIMAL(18, 4), InvoiceTypeId INT);
+IF OBJECT_ID('tempdb..#Hik') IS NOT NULL DROP TABLE #Hik;
+CREATE TABLE #Hik (SuspensionId INT, BookingId INT, ShouldBlock BIT);
+
+DECLARE @Today DATE = DATEADD(DAY, 15, @MonthStart);   -- the 16th of the month: the invoice is more than 7 days overdue
+DECLARE @NInvoicesBefore INT = (SELECT COUNT(*) FROM dbo.WN_Invoices);
+DECLARE @Err NVARCHAR(4000);
+
+BEGIN TRANSACTION;
+
+-- Setup: the second booking's own invoice for the month is cancelled; invoice @Inv becomes combined.
+UPDATE dbo.WN_Invoices SET StatusId = 86 WHERE Id = @OtherInv;
+-- Only the combined invoice may be overdue: the bookings' other unpaid invoices count as paid, and open suspensions are closed.
+UPDATE dbo.WN_Invoices SET StatusId = 62 WHERE BookingId IN (@B1, @B2) AND Id <> @Inv AND StatusId IN (1, 4, 61, 63);
+UPDATE dbo.WN_HIK_BookingAccessSuspensions SET ResolvedAt = SYSDATETIME(), ResolvedReason = N'CMB_38 setup'
+ WHERE BookingId IN (@B1, @B2) AND ResolvedAt IS NULL;
+INSERT INTO dbo.WN_InvoiceBookings (InvoiceId, BookingId, SortOrder, PeriodStart, PeriodEnd, Rent, Discount, ServiceCharge, RoomRentExclTax, Tax, Total)
+VALUES (@Inv, @B1, 1, @MonthStart, @MonthEnd, 100000, 0, 20000, 80000, 3200, 103200),
+       (@Inv, @B2, 2, @MonthStart, @B2End,    60000,  0, 12000, 48000, 1920, 61920);
+UPDATE dbo.WN_Invoices
+   SET GrandTotal = 165120, PaidTotal = 0, StatusId = 61, ApprovalStatus = N'Approved',
+       ApprovedAt = DATEADD(DAY, -30, @MonthStart), DueOn = DATEADD(DAY, -1, @MonthStart)   -- approved and due before the month
+ WHERE Id = @Inv;
+INSERT INTO dbo.WN_AccessCards (LocationId, BookingId, CardNumber, StartDate, EndDate, Status, CreatedOn)
+VALUES (1, @B1, N'CMB38-TEST-1', DATEADD(MONTH, -2, @MonthStart), DATEADD(DAY, -1, @MonthStart), 50, SYSDATETIME()),
+       (1, @B2, N'CMB38-TEST-2', DATEADD(MONTH, -2, @MonthStart), DATEADD(DAY, -1, @MonthStart), 50, SYSDATETIME());
+
+-- 1. The invoice for the second booking's months is the combined invoice.
+INSERT INTO #Find EXEC dbo.WN_Invoices_FindExistingPeriodInvoice @BookingId = @B2, @BillingPeriodStart = @MonthStart, @BillingPeriodEnd = @B2End;
+INSERT INTO @R SELECT 1, N'Existing invoice for booking 2''s months', @InvNo, ISNULL((SELECT TOP 1 InvoiceNumber FROM #Find), N'(none)');
+
+-- 2. Those months count as billed.
+INSERT INTO #One EXEC dbo.WN_Invoice_CheckExistingBillingPeriod @BookingId = @B2, @BillingPeriodStart = @MonthStart, @BillingPeriodEnd = @B2End;
+INSERT INTO @R SELECT 2, N'Booking 2''s months already billed', N'1', ISNULL(CAST((SELECT TOP 1 V FROM #One) AS NVARCHAR(10)), N'(none)');
+DELETE FROM #One;
+
+-- 3. Booking 2 is billed up to the end of its own months.
+INSERT INTO #One EXEC dbo.WN_GetBookingLastInvoicePeriodEnd @BookingId = @B2;
+INSERT INTO @R SELECT 3, N'Booking 2 last billed period end', CONVERT(NVARCHAR(10), @B2End, 23),
+                      ISNULL(CONVERT(NVARCHAR(10), CAST((SELECT TOP 1 V FROM #One) AS DATE), 23), N'(none)');
+
+-- 4. Asking for a recurring invoice for booking 2's months returns the combined invoice and makes nothing.
+INSERT INTO #Rec EXEC dbo.WN_Invoice_CreateRecurring @BookingId = @B2, @BillingPeriodStart = @MonthStart, @BillingPeriodEnd = @B2End;
+INSERT INTO @R SELECT 4, N'Recurring invoice for booking 2: no new invoice',
+                      CONCAT(@InvNo, N' / ', @NInvoicesBefore),
+                      CONCAT(ISNULL((SELECT TOP 1 InvoiceNumber FROM #Rec), N'(none)'), N' / ', (SELECT COUNT(*) FROM dbo.WN_Invoices));
+
+-- 5. A combined invoice is never offered for replacement by a custom invoice (it is unpaid, so it would be otherwise).
+INSERT INTO #Repl EXEC dbo.WN_CustomInvoice_GetReplaceable @BookingId = @B1;
+INSERT INTO @R SELECT 5, N'Custom invoice cannot replace the combined invoice', N'0', CAST((SELECT COUNT(*) FROM #Repl WHERE InvoiceId = @Inv) AS NVARCHAR(10));
+
+-- 6. Overdue: both bookings get an open door suspension for the combined invoice.
+INSERT INTO #Hik EXEC dbo.WN_HIK_AccessSuspension_Run @Today = @Today;
+INSERT INTO @R SELECT 6, N'Overdue combined invoice suspends both bookings (suspension names it)', N'2',
+                      CAST((SELECT COUNT(DISTINCT BookingId) FROM dbo.WN_HIK_BookingAccessSuspensions
+                            WHERE BookingId IN (@B1, @B2) AND ResolvedAt IS NULL AND InvoiceId = @Inv) AS NVARCHAR(10));
+DELETE FROM #Hik;
+
+-- 7. Paying it in full opens both bookings' cards, each to the end of its own months.
+EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @Inv, @PaidAmount = 165120, @PaymentMethod = N'Cash', @TransactionRef = N'CMB38-TEST', @Notes = N'CMB_38 rollback test';
+INSERT INTO @R SELECT 7, N'Payment opens both bookings to their own month end',
+                      CONCAT(N'1 ', CONVERT(NVARCHAR(10), @MonthEnd, 23), N' | 1 ', CONVERT(NVARCHAR(10), @B2End, 23)),
+                      CONCAT((SELECT CONCAT(Status, N' ', CONVERT(NVARCHAR(10), CAST(EndDate AS DATE), 23)) FROM dbo.WN_AccessCards WHERE CardNumber = N'CMB38-TEST-1'),
+                             N' | ',
+                             (SELECT CONCAT(Status, N' ', CONVERT(NVARCHAR(10), CAST(EndDate AS DATE), 23)) FROM dbo.WN_AccessCards WHERE CardNumber = N'CMB38-TEST-2'));
+
+-- 8. After payment the next door run lifts both suspensions.
+INSERT INTO #Hik EXEC dbo.WN_HIK_AccessSuspension_Run @Today = @Today;
+INSERT INTO @R SELECT 8, N'Payment lifts both suspensions', N'0',
+                      CAST((SELECT COUNT(*) FROM dbo.WN_HIK_BookingAccessSuspensions
+                            WHERE BookingId IN (@B1, @B2) AND ResolvedAt IS NULL) AS NVARCHAR(10));
+
+-- 9. Customer change of booking 2 is refused while it is on a live combined invoice (last: the refusal ends the transaction's use).
+DECLARE @OtherCustomer INT = (SELECT TOP 1 c.Id FROM dbo.WN_Customers c
+                              WHERE c.UserId IS NOT NULL AND ISNULL(c.IsActive, 1) = 1
+                                AND c.Code <> (SELECT CustomerCode FROM dbo.WN_Bookings WHERE Id = @B2)
+                              ORDER BY c.Id);
+BEGIN TRY
+    EXEC dbo.WN_BookingCustomerChange_Run @BookingId = @B2, @NewCustomerId = @OtherCustomer, @Mode = 'Edit',
+         @Reason = N'CMB_38 rollback test', @ActorId = NULL, @ActorEmail = NULL, @PreviewOnly = 0, @RequestId = NULL, @ExpectedEffectiveDate = NULL;
+    SET @Err = N'(not refused)';
+END TRY
+BEGIN CATCH
+    SET @Err = ERROR_MESSAGE();
+    IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;   -- the refusal leaves the transaction unusable; results are in @R, which a rollback keeps
+END CATCH;
+INSERT INTO @R SELECT 9, N'Customer change refused on a combined invoice', N'refused, names ' + @InvNo,
+                      CASE WHEN @Err LIKE N'%combined invoice ' + @InvNo + N'%' THEN N'refused, names ' + @InvNo ELSE @Err END;
+
+IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+
+SELECT No, Test, Expected, Actual, Result FROM @R ORDER BY No;
+SELECT CASE WHEN COUNT(*) = SUM(CASE WHEN Expected = Actual THEN 1 ELSE 0 END) AND COUNT(*) = 9 THEN 'ALL PASS' ELSE 'SOME FAILED' END AS Outcome FROM @R;
+
+-- After rollback: nothing kept.
+SELECT 'after rollback' AS [Check],
+       (SELECT COUNT(*) FROM dbo.WN_InvoiceBookings) AS ShareRows,
+       (SELECT COUNT(*) FROM dbo.WN_AccessCards WHERE CardNumber LIKE N'CMB38-TEST%') AS TestCards,
+       (SELECT COUNT(*) FROM dbo.WN_Invoices) - @NInvoicesBefore AS NewInvoices,
+       CASE WHEN (SELECT StatusId FROM dbo.WN_Invoices WHERE Id = @Inv) = @StatusBefore
+             AND (SELECT GrandTotal FROM dbo.WN_Invoices WHERE Id = @Inv) = @TotalBefore THEN 'unchanged' ELSE 'CHANGED' END AS Invoice578;

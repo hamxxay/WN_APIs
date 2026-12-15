@@ -1,0 +1,526 @@
+-- =====================================================================================================================
+-- CMB_32 dbo.WN_FeeReceipts_Insert: records a fee receipt against an invoice and opens the booking's access cards when it is paid in full.
+--   Change: after a payment, access is opened (or, on a void, flagged for review) for EVERY booking on a combined invoice,
+--   each to the end of its own months (dbo.WN_InvoiceBookings), not only for the invoice's first booking. Lines marked CMB_32.
+--   The existing statements for the invoice's booking are unchanged except one added condition, "the invoice has no share rows",
+--   which is always true for an ordinary invoice; a new statement after each handles a combined invoice. With no combined
+--   invoice the new statements change nothing, so the result is exactly as before.
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_FeeReceipts_Insert.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_FeeReceipts_Insert'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
+-- Undo: run _undo_20261215/WN_FeeReceipts_Insert.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_FeeReceipts_Insert]
+    @InvoiceIdGUID       UNIQUEIDENTIFIER,
+    @CashInHandAccountId INT           = NULL,
+    @PaymentType         VARCHAR(50)   = 'Cash',
+    @ReceiptDate         DATETIME      = NULL,
+    @Remarks             NVARCHAR(500) = NULL,
+    @CreatedById         INT,
+    @AllowedLocationIds  NVARCHAR(MAX) = NULL,
+    @DepositorName       NVARCHAR(150) = NULL,
+    @DepositorCNIC       VARCHAR(15)   = NULL,
+    @Amount              DECIMAL(18,2) = NULL,
+    @ChargeTypeId        TINYINT       = NULL,   -- FR_05: Receipt For (a WN_ChargeTypes receipt head); NULL = the whole balance
+    @OtherDescription    NVARCHAR(200) = NULL    -- FR_05: required when the receipt is for Other Charges
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @AllowedLocs TABLE (LocId INT PRIMARY KEY);
+    IF @AllowedLocationIds IS NOT NULL
+        INSERT INTO @AllowedLocs (LocId)
+        SELECT DISTINCT TRY_CAST(LTRIM(RTRIM(value)) AS INT)
+        FROM STRING_SPLIT(@AllowedLocationIds, ',')
+        WHERE TRY_CAST(LTRIM(RTRIM(value)) AS INT) > 0;
+
+    DECLARE @UnPaidId    INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Un Paid' ORDER BY Id), 1);
+    DECLARE @PaidId      INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Paid' ORDER BY Id), 2);
+    DECLARE @PartialId   INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Partial' ORDER BY Id), 3);
+    DECLARE @OverdueId   INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Challan Expire' ORDER BY Id), 4);
+    DECLARE @CancelledId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);
+
+    DECLARE
+        @InvoiceId             INT,
+        @InvoiceNumber         NVARCHAR(50),
+        @IssuedOn              DATE,
+        @StatusId              INT,
+        @GrandTotal            DECIMAL(18,4),
+        @PaidTotal             DECIMAL(18,4),
+        @InvoiceTypeId         INT,
+        @RoomRentExclTax       DECIMAL(18,4),
+        @ServiceCharges        DECIMAL(18,4),
+        @TaxOnServiceCharges   DECIMAL(18,4),
+        @WHTAmount             DECIMAL(18,4),
+        @WHTRate               DECIMAL(9,4),
+        @SecurityDepositAmount DECIMAL(18,2),
+        @BookingId             INT,
+        @UserId                INT,
+        @BillingPeriodEnd      DATETIME2,
+        @ApprovalStatus        NVARCHAR(50),
+        @LocationId            INT,
+        @InvoiceCustomerCode   NVARCHAR(50),
+        @CompanyId             INT,
+        @BranchId              INT,
+        @CustomerIdGUID        UNIQUEIDENTIFIER,
+        @Total                 DECIMAL(18,4),
+        @IsWhtInvoice          BIT,
+        @CalcWHTAmount         DECIMAL(18,4),
+        @NetTotal              DECIMAL(18,4),
+        @Prefix                VARCHAR(40),
+        @NextSeq               INT,
+        @Code                  VARCHAR(50),
+        @ReceiptId             INT,
+        @VoucherId             INT = NULL,
+        @ReceiptGUID           UNIQUEIDENTIFIER = NEWID(),
+        @Today                 DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE),
+        @NowPST                DATETIME = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0)),
+        @ReceiptTransDateTime  DATETIME,
+        @IssuedOnStr           NVARCHAR(30);
+
+    BEGIN TRY
+        BEGIN TRANSACTION;
+
+        SELECT
+            @InvoiceId             = i.Id,
+            @InvoiceNumber         = i.InvoiceNumber,
+            @IssuedOn              = CAST(i.IssuedOn AS DATE),
+            @StatusId              = ISNULL(i.StatusId, 0),
+            @GrandTotal            = ISNULL(i.GrandTotal, 0),
+            @PaidTotal             = ISNULL(i.PaidTotal, 0),
+            @InvoiceTypeId         = ISNULL(i.InvoiceTypeId, 1),
+            @RoomRentExclTax       = ISNULL(i.RoomRentExclTax, 0),
+            @ServiceCharges        = ISNULL(i.ServiceCharges, 0),
+            @TaxOnServiceCharges   = ISNULL(i.TaxOnServiceCharges, 0),
+            @WHTAmount             = ISNULL(i.WHTAmount, 0),
+            @WHTRate               = ISNULL(i.WHTRate, 0),
+            @SecurityDepositAmount = ISNULL(i.SecurityDepositAmount, 0),
+            @BookingId             = i.BookingId,
+            @UserId                = i.UserId,
+            @BillingPeriodEnd      = i.BillingPeriodEnd,
+            @ApprovalStatus        = ISNULL(i.ApprovalStatus, ''),
+            @LocationId            = i.LocationId,
+            @InvoiceCustomerCode   = NULLIF(LTRIM(RTRIM(i.CustomerCode)), '')
+        FROM dbo.WN_Invoices i WITH (UPDLOCK, HOLDLOCK)
+        WHERE i.PublicId = @InvoiceIdGUID;
+
+        IF @InvoiceId IS NULL
+            RAISERROR('Invoice not found.', 16, 2);
+
+        IF @ApprovalStatus = 'PendingApproval'
+            THROW 50000, N'This recurring invoice is awaiting approval and cannot be paid until it is approved.', 1;
+
+        -- Location resolution: check Invoice -> Custom Invoice -> Booking Space -> User
+        SELECT @LocationId = COALESCE(@LocationId, ci.LocationId, s.LocationId, u.LocationId)
+        FROM (SELECT 1 AS One) z
+        LEFT JOIN dbo.WN_CustomInvoices ci WITH (NOLOCK) ON ci.InvoiceId = @InvoiceId
+        LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = @BookingId
+        LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+        LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = @UserId;
+
+        IF @AllowedLocationIds IS NOT NULL
+           AND (@LocationId IS NULL OR NOT EXISTS (SELECT 1 FROM @AllowedLocs WHERE LocId = @LocationId))
+            RAISERROR('You are not authorized to create receipts for invoices outside your assigned location(s).', 16, 3);
+
+        IF @StatusId IN (5, @CancelledId)
+            RAISERROR('Invoice is cancelled and cannot receive fee receipts.', 16, 1);
+
+        IF @StatusId IN (2, @PaidId)
+            RAISERROR('Invoice is already paid.', 16, 1);
+
+        IF @StatusId NOT IN (1, 3, 4, @UnPaidId, @PartialId, @OverdueId)
+            RAISERROR('Invoice is not in an eligible unpaid status.', 16, 1);
+
+        IF @ReceiptDate IS NULL
+            SET @ReceiptDate = @NowPST;
+
+        IF CAST(@ReceiptDate AS DATE) > @Today
+            RAISERROR('Receipt date cannot be in the future.', 16, 1);
+
+        -- Note: Receipt date allowed regardless of invoice creation date
+
+        SET @ReceiptTransDateTime = CASE 
+            WHEN CAST(@ReceiptDate AS DATE) = CAST(@NowPST AS DATE) THEN @NowPST
+            ELSE DATEADD(second, 1, CAST(CAST(@ReceiptDate AS DATE) AS DATETIME))
+        END;
+
+        IF @LocationId IS NOT NULL
+            SELECT TOP 1 @CompanyId = l.CompanyId, @BranchId = l.BranchId
+            FROM dbo.WN_Locations l WITH (NOLOCK)
+            WHERE l.Id = @LocationId;
+
+        IF @CashInHandAccountId IS NULL OR @CashInHandAccountId <= 0
+        BEGIN
+            DECLARE @IsBankPayment BIT = CASE WHEN @PaymentType IN ('Bank', 'Cheque', 'Online', 'Pay Order', 'Credit Card') THEN 1 ELSE 0 END;
+            SELECT TOP 1 @CashInHandAccountId = a.Id
+            FROM dbo.AccountsCOA a WITH (NOLOCK)
+            WHERE (
+                    (@CompanyId IS NOT NULL AND a.CompanyId = @CompanyId)
+                    OR a.CompanyId = 1
+                    OR a.IsForAllCompanies = 1
+                    OR a.CompanyId IS NULL
+                  )
+              AND ISNULL(a.ActiveStatus, 1) = 1
+              AND a.Description NOT LIKE '%DONATION%'
+              AND (
+                  (@IsBankPayment = 1 AND (a.AccountNature IN ('Bank Account', 'Bank Credit Card Account') OR a.Description LIKE '%Bank%'))
+                  OR
+                  (@IsBankPayment = 0 AND (a.AccountNature IN ('Cash in Hand', 'Petty Cash', 'POS Cash') OR a.AccountsCategoryId = 21 OR a.Description LIKE '%Cash%'))
+                  OR
+                  a.AccountNature IN ('Cash in Hand', 'Bank Account', 'Petty Cash', 'POS Cash', 'Bank Credit Card Account')
+                  OR a.AccountsCategoryId = 21
+                  OR a.Description LIKE '%Cash%'
+                  OR a.Description LIKE '%Bank%'
+              )
+            ORDER BY
+                CASE 
+                    WHEN @CompanyId IS NOT NULL AND a.CompanyId = @CompanyId AND @IsBankPayment = 1 AND a.AccountNature = 'Bank Account' THEN 1
+                    WHEN @CompanyId IS NOT NULL AND a.CompanyId = @CompanyId AND @IsBankPayment = 0 AND a.AccountNature = 'Cash in Hand' THEN 1
+                    WHEN @CompanyId IS NOT NULL AND a.CompanyId = @CompanyId AND @IsBankPayment = 0 AND a.Description = 'CASH IN HAND' THEN 2
+                    WHEN @CompanyId IS NOT NULL AND a.CompanyId = @CompanyId AND @IsBankPayment = 0 AND a.Description LIKE '%Cash%' THEN 3
+                    WHEN @CompanyId IS NOT NULL AND a.CompanyId = @CompanyId THEN 4
+                    WHEN @IsBankPayment = 1 AND a.AccountNature = 'Bank Account' THEN 5
+                    WHEN @IsBankPayment = 0 AND a.AccountNature = 'Cash in Hand' THEN 5
+                    WHEN @IsBankPayment = 0 AND a.Description = 'CASH IN HAND' THEN 6
+                    WHEN @IsBankPayment = 0 AND a.AccountNature = 'Petty Cash' THEN 7
+                    WHEN a.Description LIKE '%Cash%' THEN 8
+                    WHEN a.Description LIKE '%Bank%' THEN 9
+                    ELSE 10
+                END,
+                a.Id ASC;
+
+            IF @CashInHandAccountId IS NULL OR @CashInHandAccountId <= 0
+                RAISERROR('Could not resolve an eligible Cash/Bank account from AccountsCOA for this invoice.', 16, 1);
+        END
+        ELSE
+        BEGIN
+            IF NOT EXISTS (
+                SELECT 1 FROM dbo.AccountsCOA a WITH (NOLOCK)
+                WHERE a.Id = @CashInHandAccountId
+                  AND (
+                        @CompanyId IS NULL 
+                        OR a.CompanyId = @CompanyId 
+                        OR a.CompanyId = 1 
+                        OR a.CompanyId IS NULL 
+                        OR a.IsForAllCompanies = 1
+                      )
+                  AND (
+                    a.AccountNature IN ('Cash in Hand', 'Bank Account', 'Petty Cash', 'POS Cash', 'Bank Credit Card Account')
+                    OR a.AccountsCategoryId = 21
+                    OR a.Description LIKE '%Cash%'
+                    OR a.Description LIKE '%Bank%'
+                  )
+                  AND ISNULL(a.ActiveStatus, 1) = 1
+                  AND a.Description NOT LIKE '%DONATION%')
+                RAISERROR('Selected account is invalid or not an allowed cash/bank account for this invoice.', 16, 1);
+        END;
+
+        DECLARE @BkCustomerCode NVARCHAR(50) = NULL,
+                @BkUserId INT = NULL,
+                @BkCustomerEmail NVARCHAR(255) = NULL;
+
+        IF @BookingId IS NOT NULL
+        BEGIN
+            SELECT TOP 1
+                @BkCustomerCode  = COALESCE(NULLIF(LTRIM(RTRIM(b.CustomerCode)), ''), NULLIF(LTRIM(RTRIM(bd.CustomerCode)), '')),
+                @BkUserId        = b.UserId,
+                @BkCustomerEmail = NULLIF(LTRIM(RTRIM(bd.CustomerEmail)), '')
+            FROM dbo.WN_Bookings b WITH (NOLOCK)
+            LEFT JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.BookingGuid = b.IdGUID
+            WHERE b.Id = @BookingId;
+        END
+
+        IF @BkCustomerCode IS NOT NULL
+        BEGIN
+            SELECT TOP 1 @CustomerIdGUID = c.IdGUID
+            FROM dbo.WN_Customers c WITH (NOLOCK)
+            WHERE c.Code = @BkCustomerCode
+            ORDER BY c.Id;
+        END
+
+        IF @CustomerIdGUID IS NULL AND COALESCE(@UserId, @BkUserId) IS NOT NULL
+        BEGIN
+            SELECT TOP 1 @CustomerIdGUID = c.IdGUID
+            FROM dbo.WN_Customers c WITH (NOLOCK)
+            WHERE c.UserId = COALESCE(@UserId, @BkUserId)
+            ORDER BY c.Id;
+        END
+
+        IF @CustomerIdGUID IS NULL AND COALESCE(@UserId, @BkUserId) IS NOT NULL
+        BEGIN
+            SELECT TOP 1 @CustomerIdGUID = c.IdGUID
+            FROM dbo.WN_Customers c WITH (NOLOCK)
+            JOIN dbo.WN_Users u WITH (NOLOCK) ON LOWER(LTRIM(RTRIM(u.Email))) = LOWER(LTRIM(RTRIM(c.Email)))
+            WHERE u.Id = COALESCE(@UserId, @BkUserId)
+              AND c.Email IS NOT NULL AND LTRIM(RTRIM(c.Email)) <> ''
+            ORDER BY c.Id;
+        END
+
+        IF @CustomerIdGUID IS NULL AND @BkCustomerEmail IS NOT NULL
+        BEGIN
+            SELECT TOP 1 @CustomerIdGUID = c.IdGUID
+            FROM dbo.WN_Customers c WITH (NOLOCK)
+            WHERE LOWER(LTRIM(RTRIM(c.Email))) = LOWER(@BkCustomerEmail)
+            ORDER BY c.Id;
+        END
+
+        IF @CustomerIdGUID IS NULL AND @InvoiceCustomerCode IS NOT NULL
+        BEGIN
+            SELECT TOP 1 @CustomerIdGUID = c.IdGUID
+            FROM dbo.WN_Customers c WITH (NOLOCK)
+            WHERE c.Code = @InvoiceCustomerCode
+            ORDER BY c.Id;
+        END
+
+        SET @Total = ROUND(@GrandTotal, 2);
+        SET @IsWhtInvoice = CASE WHEN @InvoiceTypeId = 6 OR @WHTAmount > 0 THEN 1 ELSE 0 END;
+
+        IF @IsWhtInvoice = 1
+        BEGIN
+            SET @CalcWHTAmount = CASE 
+                WHEN @WHTAmount > 0 THEN ROUND(@WHTAmount, 2) 
+                ELSE ROUND(@Total * (@WHTRate / 100.0), 2) 
+            END;
+            SET @NetTotal = ROUND(@Total - @CalcWHTAmount, 2);
+        END
+        ELSE
+        BEGIN
+            SET @CalcWHTAmount = 0.0000;
+            SET @NetTotal = @Total;
+        END
+
+        -- FR_03 (as FR_02): the balance is the whole invoice's (was month 1's share of a multi-month invoice).
+        DECLARE @Payable     DECIMAL(18,2) = ROUND(@NetTotal, 2);
+        DECLARE @PrevPaid    DECIMAL(18,2) = ROUND(@PaidTotal, 2);
+        DECLARE @Balance     DECIMAL(18,2) = @Payable - @PrevPaid;
+        IF @Balance <= 0
+            THROW 50000, N'This invoice has nothing left to pay.', 1;
+
+        -- FR_05: Receipt For. A receipt for one head (Room Rent = rent + service charges + their tax; Security Deposit;
+        -- Other Charges) takes that head's whole unpaid amount: no part of a head, and a head cannot be received twice.
+        -- A free part amount without a head is no longer accepted.
+        DECLARE @HeadCode NVARCHAR(60) = NULL, @HeadName NVARCHAR(200) = NULL, @HeadUnpaid DECIMAL(18,2) = NULL,
+                @HeadPaidBefore DECIMAL(18,2) = NULL, @HeadMsg NVARCHAR(400) = NULL;
+        SET @OtherDescription = NULLIF(LTRIM(RTRIM(@OtherDescription)), N'');
+        IF @ChargeTypeId IS NOT NULL
+        BEGIN
+            SELECT @HeadCode = ct.Code, @HeadName = COALESCE(NULLIF(ct.DisplayName, N''), ct.Label)
+            FROM dbo.WN_ChargeTypes ct WITH (NOLOCK)
+            WHERE ct.Id = @ChargeTypeId AND ct.IsActive = 1 AND ct.ReceiptHead = ct.Code;
+            IF @HeadCode IS NULL
+                THROW 50000, N'Choose what this receipt is for: Room Rent, Security Deposit or Other Charges.', 1;
+            IF @IsWhtInvoice = 1
+                THROW 50000, N'Withholding-tax invoices can only be paid in full, in one receipt.', 1;
+            IF @HeadCode = N'Other' AND @OtherDescription IS NULL
+                THROW 50000, N'Describe the other charges received (up to 200 characters).', 1;
+            SELECT @HeadUnpaid = h.Unpaid, @HeadPaidBefore = h.Paid
+            FROM dbo.WN_FeeReceipt_InvoiceHeads(@InvoiceId) h
+            WHERE h.Code = @HeadCode;
+            IF ISNULL(@HeadUnpaid, 0) <= 0
+            BEGIN
+                SET @HeadMsg = @HeadName + N' has already been received for this invoice, or the invoice has none.';
+                THROW 50000, @HeadMsg, 1;
+            END;
+            IF @Amount IS NOT NULL AND ROUND(@Amount, 2) <> @HeadUnpaid
+            BEGIN
+                SET @HeadMsg = N'The amount for ' + @HeadName + N' is PKR ' + CONVERT(NVARCHAR(40), CAST(@HeadUnpaid AS MONEY), 1)
+                             + N'. Refresh the page and try again.';
+                THROW 50000, @HeadMsg, 1;
+            END;
+            SET @Amount = @HeadUnpaid;
+        END
+        ELSE IF @Amount IS NOT NULL AND ROUND(@Amount, 2) < @Balance
+            THROW 50000, N'A part payment must be for one head of the invoice: choose Room Rent, Security Deposit or Other Charges in Receipt For.', 1;
+        ELSE IF @PrevPaid > 0
+        BEGIN
+            -- The rest of a part-paid invoice: when only one head is left (not Other), the receipt is for that head.
+            SELECT @HeadCode = CASE WHEN COUNT(*) = 1 THEN MAX(h.Code) END,
+                   @HeadPaidBefore = CASE WHEN COUNT(*) = 1 THEN MAX(h.Paid) END,
+                   @ChargeTypeId = CASE WHEN COUNT(*) = 1 THEN MAX(h.ChargeTypeId) END
+            FROM dbo.WN_FeeReceipt_InvoiceHeads(@InvoiceId) h
+            WHERE h.Unpaid > 0;
+            IF @HeadCode = N'Other'
+                SELECT @HeadCode = NULL, @HeadPaidBefore = NULL, @ChargeTypeId = NULL;
+        END;
+
+        SET @Amount = ROUND(ISNULL(@Amount, @Balance), 2);
+        IF @Amount <= 0
+            THROW 50000, N'The amount received must be more than zero.', 1;
+        IF @Amount > @Balance
+        BEGIN
+            DECLARE @Msg NVARCHAR(400) = N'The amount received cannot be more than the balance of PKR ' + CONVERT(NVARCHAR(40), CAST(@Balance AS MONEY), 1) + N'.';
+            THROW 50000, @Msg, 1;
+        END;
+
+        IF @IsWhtInvoice = 1 AND (@PrevPaid > 0 OR @Amount < @Balance)
+            THROW 50000, N'Withholding-tax invoices can only be paid in full, in one receipt.', 1;
+
+        DECLARE @BalanceAfter DECIMAL(18,2) = @Balance - @Amount;
+
+        -- FR_03 (as FR_02): what this receipt holds. The whole invoice in one receipt: month 1 of its month plan (one month = the whole
+        -- invoice); otherwise its own amount, outside the plan.
+        DECLARE @MonthCount INT = NULL, @BillingMonth DATE = NULL, @MonthNo INT = NULL,
+                @RcAmount DECIMAL(18,4) = @Amount, @RcWHT DECIMAL(18,4) = 0, @RcDeposit DECIMAL(18,4) = @SecurityDepositAmount,
+                @RcRoomRent DECIMAL(18,4) = @RoomRentExclTax, @RcService DECIMAL(18,4) = @ServiceCharges, @RcTax DECIMAL(18,4) = @TaxOnServiceCharges;
+
+        IF @PrevPaid = 0 AND @Amount = @Payable
+        BEGIN
+            SET @MonthNo = 1;
+            SET @RcWHT = @CalcWHTAmount;
+            SELECT @MonthCount = p.MonthCount, @BillingMonth = p.BillingMonth
+            FROM dbo.WN_FeeReceipt_MonthPlan(@InvoiceId) p
+            WHERE p.MonthNo = 1;
+
+            IF ISNULL(@MonthCount, 1) > 1
+                SELECT @RcAmount   = ROUND(p.Payable, 2),
+                       @RcWHT      = CASE WHEN @IsWhtInvoice = 1 THEN p.WHT ELSE 0 END,
+                       @RcDeposit  = p.Deposit,
+                       @RcRoomRent = p.RentGross - p.Discount - p.Service,
+                       @RcService  = p.Service,
+                       @RcTax      = p.Tax
+                FROM dbo.WN_FeeReceipt_MonthPlan(@InvoiceId) p
+                WHERE p.MonthNo = 1;
+            ELSE
+                SET @MonthCount = 1;
+        END
+        ELSE
+        BEGIN
+            -- A part payment (or the rest after one): the invoice's parts in proportion to the amount (they add up to the
+            -- invoice over its receipts; the printed receipt and the dashboards' deposit share read them).
+            DECLARE @Share DECIMAL(18,8) = CASE WHEN @Payable > 0 THEN @Amount / @Payable ELSE 0 END;
+            SELECT @RcDeposit  = ROUND(@SecurityDepositAmount * @Share, 2),
+                   @RcRoomRent = ROUND(@RoomRentExclTax * @Share, 2),
+                   @RcService  = ROUND(@ServiceCharges * @Share, 2),
+                   @RcTax      = ROUND(@TaxOnServiceCharges * @Share, 2);
+        END;
+
+        -- FR_05: what a receipt for one head holds (it replaces the split worked out above).
+        DECLARE @RentParts DECIMAL(18,4) = @RoomRentExclTax + @ServiceCharges + @TaxOnServiceCharges, @RentLeft DECIMAL(18,2) = NULL,
+                @PlanCount INT = NULL;
+        IF @HeadCode IS NOT NULL
+        BEGIN
+            SELECT @MonthNo = NULL, @MonthCount = NULL, @BillingMonth = NULL, @RcAmount = @Amount, @RcWHT = 0,
+                   @RcDeposit = 0, @RcRoomRent = 0, @RcService = 0, @RcTax = 0;
+            IF @HeadCode = N'SecurityDeposit'
+                SET @RcDeposit = @Amount;
+            ELSE IF @HeadCode = N'Rent'
+            BEGIN
+                SET @RentLeft = @Amount;
+                -- The whole rent in one receipt (and no other charges): month 1 of the month plan, the later months are made
+                -- by WN_FeeReceipts_CreateDueMonthly (RC_02), as a full payment.
+                IF ISNULL(@HeadPaidBefore, 0) = 0
+                   AND NOT EXISTS (SELECT 1 FROM dbo.WN_FeeReceipt_InvoiceHeads(@InvoiceId) h WHERE h.Code = N'Other')
+                    SELECT @PlanCount = p.MonthCount FROM dbo.WN_FeeReceipt_MonthPlan(@InvoiceId) p WHERE p.MonthNo = 1;
+                IF ISNULL(@PlanCount, 1) > 1
+                BEGIN
+                    SELECT @MonthNo = 1, @MonthCount = p.MonthCount, @BillingMonth = p.BillingMonth,
+                           @RcAmount = ROUND(p.Payable - p.Deposit, 2), @RcRoomRent = p.RentGross - p.Discount - p.Service,
+                           @RcService = p.Service, @RcTax = p.Tax
+                    FROM dbo.WN_FeeReceipt_MonthPlan(@InvoiceId) p
+                    WHERE p.MonthNo = 1;
+                    SET @RentLeft = NULL;
+                END;
+            END;
+        END
+        ELSE IF @PrevPaid > 0
+        BEGIN
+            -- The rest of a part-paid invoice with more than one head left: each head's unpaid amount (not in proportion).
+            SELECT @RcDeposit = ISNULL(SUM(CASE WHEN h.Code = N'SecurityDeposit' THEN h.Unpaid END), 0),
+                   @RentLeft  = ISNULL(SUM(CASE WHEN h.Code = N'Rent' THEN h.Unpaid END), 0)
+            FROM dbo.WN_FeeReceipt_InvoiceHeads(@InvoiceId) h;
+            SELECT @RcRoomRent = 0, @RcService = 0, @RcTax = 0;
+        END;
+        IF @RentLeft IS NOT NULL
+        BEGIN
+            -- Room Rent split as on the invoice: service charges and their tax in proportion, the rest is rent.
+            IF @RentParts > 0
+                SELECT @RcService = ROUND(@ServiceCharges * @RentLeft / @RentParts, 2),
+                       @RcTax     = ROUND(@TaxOnServiceCharges * @RentLeft / @RentParts, 2);
+            SET @RcRoomRent = @RentLeft - @RcService - @RcTax;
+        END;
+
+        SET @Prefix = 'FR-' + CAST(ISNULL(@CompanyId, 0) AS VARCHAR(10))
+                    + '-' + CAST(ISNULL(@BranchId, 0) AS VARCHAR(10))
+                    + '-' + CAST(YEAR(@ReceiptDate) AS VARCHAR(4)) + '-';
+
+        SELECT @NextSeq = ISNULL(MAX(TRY_CAST(SUBSTRING(fr.Code, LEN(@Prefix) + 1, 20) AS INT)), 0) + 1
+        FROM dbo.WN_FeeReceipts fr WITH (UPDLOCK, HOLDLOCK)
+        WHERE fr.Code LIKE @Prefix + '%';
+
+        SET @Code = @Prefix + RIGHT('00000' + CAST(@NextSeq AS VARCHAR(10)), CASE WHEN @NextSeq > 99999 THEN LEN(CAST(@NextSeq AS VARCHAR(10))) ELSE 5 END);
+
+        INSERT INTO dbo.WN_FeeReceipts (
+            IdGUID, Code, CustomerIdGUID, InvoiceIdGUID, InvoiceTypeId, TotalAmount,
+            RoomRentExclTax, ServiceCharges, TaxOnServiceCharges, WHTAmount, SecurityDepositAmount,
+            BillingMonth, MonthNo, MonthCount,
+            CashInHandAccountId, PaymentType, BranchId, CompanyId, FeeStatus, Status, ReceiptDate,
+            CreatedOn, UpdatedOn, CreatedById, Remarks, UpdatedById, VoidReason, DepositorName, DepositorCNIC,
+            InvoiceTotal, PreviousPaid, BalanceAfter,
+            VoucherId
+        )
+        VALUES (
+            @ReceiptGUID, @Code, @CustomerIdGUID, @InvoiceIdGUID, @InvoiceTypeId, @RcAmount,
+            @RcRoomRent, @RcService, @RcTax, @RcWHT, @RcDeposit,
+            @BillingMonth, @MonthNo, @MonthCount,
+            @CashInHandAccountId, ISNULL(NULLIF(LTRIM(RTRIM(@PaymentType)), ''), 'Cash'), @BranchId, @CompanyId,
+            1,
+            1,
+            @ReceiptDate,
+            SYSDATETIME(), NULL, @CreatedById, NULLIF(LTRIM(RTRIM(@Remarks)), ''), NULL, NULL,
+            NULLIF(LTRIM(RTRIM(@DepositorName)), ''), NULLIF(LTRIM(RTRIM(@DepositorCNIC)), ''),
+            @Payable, @PrevPaid, @BalanceAfter,
+            @VoucherId
+        );
+
+        SET @ReceiptId = CAST(SCOPE_IDENTITY() AS INT);
+
+        -- FR_05: what the receipt is for.
+        UPDATE dbo.WN_FeeReceipts
+        SET ChargeTypeId     = ISNULL(@ChargeTypeId, ChargeTypeId),
+            OtherDescription = CASE WHEN @HeadCode = N'Other' THEN @OtherDescription END
+        WHERE Id = @ReceiptId;
+
+        UPDATE dbo.WN_Invoices
+        SET PaidTotal = @PrevPaid + @Amount,
+            StatusId  = CASE WHEN @BalanceAfter = 0 THEN @PaidId ELSE @PartialId END
+        WHERE Id = @InvoiceId;
+
+        IF @BalanceAfter = 0 AND @BookingId IS NOT NULL AND @BookingId > 0
+        BEGIN   -- CMB_32
+            UPDATE dbo.WN_AccessCards
+            SET Status    = 1,
+                EndDate   = ISNULL(@BillingPeriodEnd, EndDate),
+                UpdatedOn = SYSDATETIME()
+            WHERE BookingId = @BookingId
+              AND NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = @InvoiceId);   -- CMB_32: an ordinary invoice
+            -- CMB_32: a combined invoice opens every booking on it, each to the end of its own months.
+            UPDATE ac
+            SET Status    = 1,
+                EndDate   = ib.PeriodEnd,
+                UpdatedOn = SYSDATETIME()
+            FROM dbo.WN_AccessCards ac
+            JOIN dbo.WN_InvoiceBookings ib ON ib.InvoiceId = @InvoiceId AND ib.BookingId = ac.BookingId;
+        END;   -- CMB_32
+
+        EXEC dbo.WN_FeeReceipts_PostVoucher @ReceiptId = @ReceiptId, @CreatedById = @CreatedById, @TransDate = @ReceiptTransDateTime;
+
+        COMMIT TRANSACTION;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        IF ERROR_NUMBER() IN (2601, 2627)
+        BEGIN
+            RAISERROR('Another fee receipt was saved for this invoice at the same moment. Refresh and try again.', 16, 1);
+            RETURN;
+        END;
+        THROW;
+    END CATCH;
+
+    EXEC dbo.WN_FeeReceipts_GetById @Id = @ReceiptId;
+END;

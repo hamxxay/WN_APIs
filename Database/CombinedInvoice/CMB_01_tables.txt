@@ -12,6 +12,8 @@
 -- Run order: CMB_01, then CMB_02.
 --
 -- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch (no GO).
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
 -- The first grid shows what exists now (save it as your record); the last grid shows the result (all 1).
 -- To undo (only while no combined invoice exists):
 --   DROP TABLE dbo.WN_InvoiceBookings;
