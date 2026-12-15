@@ -8,7 +8,7 @@ Unlike CMB_35 and CMB_46, this test COMMITS for a few seconds, because the build
   - booking 592's March 2027 schedule row: pointed at invoice 599 (598's March invoice) so that 592 and 598 both bill
     April 2027 next, then back to NULL;
   - WN00003's KeepInvoicesSeparate: 1 for one check, then 0;
-  - one pending one-time discount on 598 for one check, then deleted;
+  - two pending one-time discounts on 598 for one check, then deleted;
   - the combined invoice it bills (INV-REC-C592-20270401): removed with its lines, shares, voucher, ledger lines,
     customer ledger line and schedule marks. Lines are deleted explicitly: on SAC400 FK_WN_InvoiceLines_Invoice is
     DISABLED, so deleting an invoice does not cascade to its lines.
@@ -22,8 +22,8 @@ The project references E:/WN_APIs/WorkNest.API, WorkNest.Infrastructure and Work
 
 What it checks (53):
   1-6  not combined / skipped, with nothing written: switch off; months differ (the real SAC400 state); customer keeps
-       invoices separate; another month asked for; exact period without a month; a one-time discount waiting on one
-       booking; the customer's lock held; one booking's rent-schedule lock held.
+       invoices separate; another month asked for; exact period without a month; two one-time discounts waiting on one
+       booking (step 4.6: one is applied to its share, see CMB_68); the customer's lock held; one booking's rent-schedule lock held.
   7    billed from 598 (not the header booking): one invoice INV-REC-C592-20270401 for 592 + 598, April 2027, 1,190,000:
        header figures and heads, PendingApproval, shares with their heads, lines tagged with their booking, schedule rows
        marked, voucher 2958 Dr 1,190,000 / 609 Cr 1,122,000 / 1978 Cr 68,000 (balanced, type 1, texts in the

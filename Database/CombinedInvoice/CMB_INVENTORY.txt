@@ -30,6 +30,8 @@ Billing
   WN_GetInvoiceByBookingId                     invoices of a booking
   WN_OneTimeDiscounts_Create                   counts the booking's invoices to number the next one (target invoice #N)
   WN_OneTimeDiscounts_Preview                  the same count; target invoice belongs to the booking
+  WN_Invoices_Insert step 13.0                 claims a one-time discount of the header booking only, against the whole invoice: the
+                                               combined builder claims each booking's discount from its share first (step 4.6, done: CMB_67)
   WN_Bookings_UpdateSecurityDeposit            refuses when the booking has any invoice
 Door access
   WN_HIK_AccessSuspension_Run                  overdue unpaid invoices, grouped by booking: must give EVERY booking on the invoice

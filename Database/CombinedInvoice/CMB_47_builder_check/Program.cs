@@ -83,7 +83,7 @@ if (switchBefore != "false" || keepBefore != "0" || row2Before != "null")
     return 2;
 }
 
-int? invoiceId = null; string? number = null; int? otdId = null; bool aligned = false;
+int? invoiceId = null; string? number = null; int? otdId = null, otdId2 = null; bool aligned = false;
 try
 {
     // 1. Switch off: not combined, nothing written.
@@ -114,16 +114,18 @@ try
     try { await builder.TryBillAsync(B, today, CombinedBillMode.ExactPeriod, null); } catch (ArgumentException) { threw = true; }
     Expect("4b exact period without a month refused", threw, "ArgumentException");
 
-    // 5. A one-time discount waiting on 598 for April keeps 598 out.
+    // 5. Two one-time discounts waiting on 598 for April keep 598 out (since step 4.6 one is applied to its share: CMB_68).
     otdId = Convert.ToInt32(await Scalar(@"INSERT INTO dbo.WN_OneTimeDiscounts (BookingId, AppliesTo, TargetMonth, DiscountType, DiscountValue, Reason, Status, CreatedBy)
         OUTPUT INSERTED.Id VALUES (598, 'Month', '2027-04-01', 'Fixed', 1000, N'CMB 2.5 test (removed after the test)', 'Pending', 17)"));
+    otdId2 = Convert.ToInt32(await Scalar(@"INSERT INTO dbo.WN_OneTimeDiscounts (BookingId, AppliesTo, DiscountType, DiscountValue, Reason, Status, CreatedBy)
+        OUTPUT INSERTED.Id VALUES (598, 'Invoice', 'Fixed', 500, N'CMB 2.5 test (removed after the test)', 'Pending', 17)"));
     r = await builder.TryBillAsync(B, today);
-    Check("5 598 has a one-time discount -> not combined", "NotCombined|Booking #598 has a one-time discount waiting, so it is billed on its own.", $"{r.Outcome}|{r.Message}");
+    Check("5 598 has two one-time discounts -> not combined", "NotCombined|Booking #598 has 2 one-time discounts waiting for this month, so it is billed on its own.", $"{r.Outcome}|{r.Message}");
     r = await builder.TryBillAsync(A, today);
     Check("5b from 592: the other is out -> not combined", "NotCombined", r.Outcome);
-    Expect("5b 598 left out for the discount", r.LeftOut.Any(x => x.BookingId == B && x.Reason.Contains("one-time discount")), string.Join(" / ", r.LeftOut.Select(x => $"{x.BookingId}: {x.Reason}")));
-    await Exec("DELETE FROM dbo.WN_OneTimeDiscounts WHERE Id = @i AND Status = 'Pending'", ("@i", otdId.Value));
-    otdId = null;
+    Expect("5b 598 left out for the discounts", r.LeftOut.Any(x => x.BookingId == B && x.Reason.Contains("one-time discounts")), string.Join(" / ", r.LeftOut.Select(x => $"{x.BookingId}: {x.Reason}")));
+    await Exec("DELETE FROM dbo.WN_OneTimeDiscounts WHERE Id IN (@i, @j) AND Status = 'Pending'", ("@i", otdId.Value), ("@j", otdId2.Value));
+    otdId = null; otdId2 = null;
 
     // 6. Locks held by another path: skipped, nothing written.
     await using (var hold = await RentScheduleLock.AcquireResourceAsync(cs, CombinedInvoiceBuilder.GroupLockResource("WN00003", 1), 1000))
@@ -238,6 +240,7 @@ finally
             Console.WriteLine($"Removed test invoice {invoiceId} ({number}).");
         });
     if (otdId != null) await Step("one-time discount", () => Exec("DELETE FROM dbo.WN_OneTimeDiscounts WHERE Id = @i AND Status = 'Pending'", ("@i", otdId.Value)));
+    if (otdId2 != null) await Step("one-time discount 2", () => Exec("DELETE FROM dbo.WN_OneTimeDiscounts WHERE Id = @i AND Status = 'Pending'", ("@i", otdId2.Value)));
     if (aligned) await Step("592's March row", () => Exec("UPDATE dbo.WN_BookingSchedule SET InvoiceId = NULL WHERE BookingId = 592 AND RowNo = 2 AND InvoiceId = @i", ("@i", AlignInvoice)));
     await Step("customer option", () => Exec("UPDATE dbo.WN_Customers SET KeepInvoicesSeparate = 0 WHERE Code = N'WN00003'"));
     await Step("switch", () => Exec("UPDATE dbo.WN_BillingSettings SET SettingValue = @v WHERE SettingKey = N'CombineInvoices'", ("@v", switchBefore)));

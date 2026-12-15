@@ -65,8 +65,13 @@ Order
                             Undo: run _undo_20261215\WN_SDA_Context.txt, WN_SDA_Request_Create.txt and WN_SDA_Request_Decide.txt with
                             CREATE changed to CREATE OR ALTER, DROP FUNCTION dbo.WN_SDA_CombinedShare, and put the index back as the
                             header of CMB_65 says.
+  CMB_67_one_time_discount.txt  One-time discounts on a combined invoice (step 4.6): adds the function
+                            dbo.WN_CombinedInvoice_PendingOneTimeDiscounts and the procedures dbo.WN_CombinedInvoice_ClaimOneTimeDiscount
+                            and dbo.WN_CombinedInvoice_FinishOneTimeDiscount; changes nothing else. The API with step 4.6 uses them to
+                            take each booking's discount off its own share; without them it bills such a booking on its own, as before.
+                            Needs CMB_01, CMB_02 and CMB_43. Undo (after the API without step 4.6 is back): drop the three objects.
 
-Checks (they change nothing or roll everything back, except CMB_47 to CMB_62: see below)
+Checks (they change nothing or roll everything back, except CMB_47 to CMB_62 and CMB_68: see below)
   CMB_35_repository_check\    A C# console check of the combined-invoice repository (step 2.2). See the README inside it.
                               Expect 23 passed.
   CMB_36_csharp_compare.txt   Checks that the C# queries give the same answer through the view as through the table.
@@ -117,6 +122,9 @@ Checks (they change nothing or roll everything back, except CMB_47 to CMB_62: se
                               back. Expect ALL PASS 6/6.
   CMB_66_deposit_share_check\  A C# console test of the deposit adjustment on a combined invoice (step 4.5, after CMB_65). SAC400
                               ONLY; every case is rolled back. See the README inside. Expect ALL PASS 64/64.
+  CMB_68_one_time_discount_check\  A C# console test of one-time discounts on a combined invoice (step 4.6, after CMB_67). SAC400
+                              ONLY: it COMMITS for a few seconds (one combined invoice, three test discounts, the switch, 592's March row;
+                              all removed or restored). See the README inside. Expect ALL PASS 31/31.
   CMB_INVENTORY.txt           Lists every database object and C# place that reads invoices by booking.
 
 Undo

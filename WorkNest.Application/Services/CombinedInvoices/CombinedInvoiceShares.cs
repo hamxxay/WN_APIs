@@ -64,6 +64,20 @@ namespace WorkNest.Application.Services.CombinedInvoices
             };
         }
 
+        /// <summary>
+        /// A one-time discount of this share's booking (plan step 4.6), as WN_Invoices_Insert step 13.0 takes one off an invoice: room rent and
+        /// total down, discount up, rent (before any discount), service charge and tax unchanged. The amount is at most the room rent.
+        /// </summary>
+        public static CombinedShare ApplyOneTimeDiscount(CombinedShare share, decimal amount)
+        {
+            ArgumentNullException.ThrowIfNull(share);
+            if (amount < 0m) throw new ArgumentOutOfRangeException(nameof(amount), "A one-time discount cannot be negative.");
+            if (amount > share.RoomRentExclTax)
+                throw new ArgumentOutOfRangeException(nameof(amount), $"A one-time discount of {amount:N2} is more than booking {share.BookingId}'s room rent of {share.RoomRentExclTax:N2}.");
+            if (amount == 0m) return share;
+            return share with { Discount = share.Discount + amount, RoomRentExclTax = share.RoomRentExclTax - amount, Total = share.Total - amount };
+        }
+
         public static CombinedTotals Sum(IReadOnlyCollection<CombinedShare> shares)
         {
             ArgumentNullException.ThrowIfNull(shares);

@@ -59,8 +59,13 @@ namespace WorkNest.API.Services
     /// dbo.WN_Invoice_PostCombinedVoucher (CMB_42) in the same transaction. Anything that fails rolls the whole invoice back.
     /// <para>
     /// Kept apart from the invoice (billed on their own by the single-booking path): a month with a deposit (the voucher procedure refuses one),
-    /// a booking with a one-time discount waiting (WN_Invoices_Insert would put it on the header only; phase 4.6 splits it per booking),
+    /// a booking with two or more one-time discounts waiting for the month (WN_Invoices_Insert would claim the second against the whole invoice),
     /// a month that already has an invoice (the single path links it), and a different sales tax rate (one sales tax invoice per invoice).
+    /// </para>
+    /// <para>
+    /// One-time discounts (step 4.6, CMB_67): each booking's one waiting discount is claimed before the invoice is made, worked out from that
+    /// booking's share as WN_Invoices_Insert step 13.0 works it out from an invoice, taken off that share only, and written as its own line.
+    /// Without CMB_67 on the database, a booking with a discount waiting is billed on its own, as before.
     /// </para>
     /// <para>
     /// Withholding tax: as in the single path, the procedures gross up the header, the rent lines and the breakdown from the net figures; the
@@ -247,17 +252,23 @@ namespace WorkNest.API.Services
                 if (Convert.ToInt32(await chk.ExecuteScalarAsync(ct)) == 1)
                     return $"Booking #{bookingId} already has an invoice for {f.PeriodStart:yyyy-MM-dd} to {f.PeriodEnd:yyyy-MM-dd}; it is linked on its own.";
             }
+            // One-time discounts (step 4.6): one waiting is applied to the booking's share (CMB_67); two or more, or no CMB_67, bill it on its own.
             using var otd = new SqlCommand(@"
                 IF OBJECT_ID(N'dbo.WN_OneTimeDiscounts', N'U') IS NULL SELECT 0;
-                ELSE SELECT CASE WHEN EXISTS (
-                    SELECT 1 FROM dbo.WN_OneTimeDiscounts WITH (NOLOCK)
-                     WHERE BookingId = @b AND Status = 'Pending'
-                       AND (AppliesTo = 'Invoice' OR (AppliesTo = 'Month' AND TargetMonth <= @e AND EOMONTH(TargetMonth) >= @s))) THEN 1 ELSE 0 END;", conn);
+                ELSE IF OBJECT_ID(N'dbo.WN_CombinedInvoice_ClaimOneTimeDiscount', N'P') IS NULL
+                    SELECT CASE WHEN EXISTS (
+                        SELECT 1 FROM dbo.WN_OneTimeDiscounts WITH (NOLOCK)
+                         WHERE BookingId = @b AND Status = 'Pending'
+                           AND (AppliesTo = 'Invoice' OR (AppliesTo = 'Month' AND TargetMonth <= @e AND EOMONTH(TargetMonth) >= @s))) THEN -1 ELSE 0 END;
+                ELSE SELECT COUNT(*) FROM dbo.WN_CombinedInvoice_PendingOneTimeDiscounts(@b, @s, @e);", conn);
             otd.Parameters.AddWithValue("@b", bookingId);
             otd.Parameters.Add("@s", SqlDbType.Date).Value = f.PeriodStart.Date;
             otd.Parameters.Add("@e", SqlDbType.Date).Value = f.PeriodEnd.Date;
-            if (Convert.ToInt32(await otd.ExecuteScalarAsync(ct)) == 1)
+            int waiting = Convert.ToInt32(await otd.ExecuteScalarAsync(ct));
+            if (waiting == -1)
                 return $"Booking #{bookingId} has a one-time discount waiting, so it is billed on its own.";
+            if (waiting > 1)
+                return $"Booking #{bookingId} has {waiting} one-time discounts waiting for this month, so it is billed on its own.";
             return null;
         }
 
@@ -270,7 +281,7 @@ namespace WorkNest.API.Services
             var hb = header.Src.Booking;
             var ids = picked.Select(p => p.Id).ToList();
             var shares = picked.Select((p, i) => CombinedInvoiceShares.FromFigures(p.Id, i + 1, p.Src.Figures)).ToList();
-            var sum = CombinedInvoiceShares.Sum(shares);
+            var sum = CombinedInvoiceShares.Sum(shares);   // again after the one-time discounts are claimed (step 4.6)
             DateTime start = shares.Min(s => s.PeriodStart), end = shares.Max(s => s.PeriodEnd);
             int months = picked.Max(p => p.Src.Figures.Months);
 
@@ -289,6 +300,35 @@ namespace WorkNest.API.Services
                 var heads = new Dictionary<int, Heads>();
                 foreach (int id in ids) heads[id] = await ResolveHeadsAsync(conn, tx, id, today, ct);
                 var h = heads[header.Id];
+
+                // 5.0 One-time discounts (step 4.6, CMB_67): each booking's waiting discount is claimed now, from its share, so WN_Invoices_Insert
+                // finds none left for the header booking; the share (and so the sums) carry it from here on. A booking with two or more waiting
+                // was left out (DatabaseProblemAsync).
+                var otds = new List<(int BookingId, int OtdId)>();
+                if (Convert.ToInt32(await ScalarAsync(conn, tx, "SELECT CASE WHEN OBJECT_ID(N'dbo.WN_CombinedInvoice_ClaimOneTimeDiscount', N'P') IS NULL THEN 0 ELSE 1 END;", ct)) == 1)
+                {
+                    for (int i = 0; i < shares.Count; i++)
+                    {
+                        var s = shares[i];
+                        using var claim = new SqlCommand("dbo.WN_CombinedInvoice_ClaimOneTimeDiscount", conn, tx) { CommandType = CommandType.StoredProcedure };
+                        claim.Parameters.AddWithValue("@BookingId", s.BookingId);
+                        claim.Parameters.Add("@PeriodStart", SqlDbType.Date).Value = s.PeriodStart;
+                        claim.Parameters.Add("@PeriodEnd", SqlDbType.Date).Value = s.PeriodEnd;
+                        claim.Parameters.AddWithValue("@BillingPeriodMonths", picked[i].Src.Figures.Months);
+                        claim.Parameters.AddWithValue("@RoomRentExclTax", s.RoomRentExclTax);
+                        claim.Parameters.AddWithValue("@DiscountTotal", s.Discount);
+                        claim.Parameters.AddWithValue("@SubTotal", s.Rent);
+                        var pOtd = new SqlParameter("@OtdId", SqlDbType.Int) { Direction = ParameterDirection.Output };
+                        var pAmt = new SqlParameter("@OtdAmount", SqlDbType.Decimal) { Direction = ParameterDirection.Output, Precision = 18, Scale = 2 };
+                        claim.Parameters.Add(pOtd);
+                        claim.Parameters.Add(pAmt);
+                        await claim.ExecuteNonQueryAsync(ct);
+                        if (pOtd.Value is DBNull or null) continue;
+                        shares[i] = CombinedInvoiceShares.ApplyOneTimeDiscount(s, Convert.ToDecimal(pAmt.Value));
+                        otds.Add((s.BookingId, Convert.ToInt32(pOtd.Value)));
+                    }
+                    sum = CombinedInvoiceShares.Sum(shares);
+                }
 
                 // 5.1 The invoice, as the single path writes one, with the sums; no voucher yet (posted per share at the end).
                 int invoiceId;
@@ -342,7 +382,8 @@ namespace WorkNest.API.Services
                 // 5.2 Approval queue, as the single path.
                 await ExecAsync(conn, tx, "UPDATE dbo.WN_Invoices SET ApprovalStatus = 'PendingApproval' WHERE Id = @id", ct, ("@id", invoiceId));
 
-                // WN_Invoices_Insert claims a one-time discount of the header booking only; bookings with one waiting were left out, so none may be applied.
+                // WN_Invoices_Insert claims a one-time discount of the header booking only, against the whole invoice: the waiting ones were
+                // claimed in 5.0 (or their bookings left out), so it must have claimed none.
                 if (Convert.ToInt32(await ScalarAsync(conn, tx, @"IF OBJECT_ID(N'dbo.WN_OneTimeDiscounts', N'U') IS NULL SELECT 0;
                         ELSE SELECT COUNT(*) FROM dbo.WN_OneTimeDiscounts WHERE AppliedInvoiceId = @id;", ct, ("@id", invoiceId))) > 0)
                     throw new InvalidOperationException("A one-time discount was applied to the combined invoice; it must be billed per booking.");
@@ -387,6 +428,17 @@ namespace WorkNest.API.Services
                 // 5.5 The share rows, each with its booking's heads.
                 foreach (var s in finalShares)
                     await InsertShareAsync(conn, tx, invoiceId, s, heads[s.BookingId], ct);
+
+                // 5.5b Each claimed one-time discount: linked to the invoice, with its line tagged with its booking and its audit row (CMB_67).
+                foreach (var (bookingId, otdId) in otds)
+                {
+                    using var fin = new SqlCommand("dbo.WN_CombinedInvoice_FinishOneTimeDiscount", conn, tx) { CommandType = CommandType.StoredProcedure };
+                    fin.Parameters.AddWithValue("@OtdId", otdId);
+                    fin.Parameters.AddWithValue("@InvoiceId", invoiceId);
+                    fin.Parameters.AddWithValue("@BookingId", bookingId);
+                    fin.Parameters.AddWithValue("@SortOrder", sort++);
+                    await fin.ExecuteNonQueryAsync(ct);
+                }
 
                 // 5.6 The breakdown and the sales tax invoice with the sums, as the single path (net figures; the procedure keeps a WHT gross-up).
                 using (var upd = new SqlCommand("dbo.WN_UpdateInvoiceBreakdown", conn, tx) { CommandType = CommandType.StoredProcedure })

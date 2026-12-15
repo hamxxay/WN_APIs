@@ -2074,11 +2074,10 @@ WHERE q.Id = @Id";
                   LEFT JOIN dbo.WN_BookingStatuses bs WITH (NOLOCK) ON bs.Id = b.BookingStatusId
                   LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
                   LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = COALESCE(i.LocationId, s.LocationId)
-                  OUTER APPLY (
-                      SELECT TOP 1 x.AppliedDiscountAmount
+                  OUTER APPLY (   -- combined invoice step 4.6: one discount per booking on it, so their sum (one row as before)
+                      SELECT SUM(x.AppliedDiscountAmount) AS AppliedDiscountAmount
                       FROM dbo.WN_OneTimeDiscounts x WITH (NOLOCK)
                       WHERE x.AppliedInvoiceId = i.Id AND x.Status = 'Applied'
-                      ORDER BY x.Id DESC
                   ) otd
                   OUTER APPLY (
                       SELECT TOP 1 il.Description

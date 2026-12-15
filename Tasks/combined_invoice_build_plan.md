@@ -749,6 +749,31 @@ The deposit adjustment procedures (MRQ_53 to MRQ_56 text) cap a booking's deposi
 - Make it reduce only its own booking's share, and keep the voucher balanced.
 - **Done when:** a one-time discount on #430 changes only #430's share and credits.
 
+> **Status 2026-12-15: done on SAC400 (script CMB_67, API change in `CombinedInvoicing.cs`).**
+> - **How a one-time discount reaches an invoice today.**
+>   - `WN_Invoices_Insert` step 13.0 claims at most one pending discount of the invoice's booking. It works out the amount from that invoice's room rent and takes it off the room rent: DiscountTotal goes up, GrandTotal goes down.
+>   - Step A2 marks the discount Applied and writes a negative "One-Time Discount (...)" rent line and an audit row.
+>   - `WN_UpdateInvoiceBreakdown` keeps the discount when its caller passes the totals from before the discount.
+>   - On a combined invoice step 13.0 would only see the header booking, with the whole invoice as the base.
+> - **CMB_67 adds three objects and changes nothing else:**
+>   - `WN_CombinedInvoice_PendingOneTimeDiscounts`: step 13.0's matching rule. Invoice #N is counted through the view, as `WN_OneTimeDiscounts_Create` numbers invoices.
+>   - `_ClaimOneTimeDiscount`: works out the amount from the booking's share figures, exactly as step 13.0 does, and marks the discount Applied with no invoice yet.
+>   - `_FinishOneTimeDiscount`: links the discount to the invoice, writes the step A2 line tagged with the booking, and writes the audit row.
+> - **Builder.**
+>   - Step 5.0 claims each booking's one waiting discount before `WN_Invoices_Insert`, so that procedure finds nothing left for the header booking. The amount comes off that booking's share only (`CombinedInvoiceShares.ApplyOneTimeDiscount`) and the sums follow.
+>   - Step 5.5b finishes each discount after the share rows are written.
+>   - A booking with two or more matching discounts is still billed on its own, because `WN_Invoices_Insert` would claim the second one against the whole invoice.
+>   - Without CMB_67 on the database, the builder works as before.
+> - **"My bills"** (`DbRepository`, the customer's invoices) now adds up the discounts on an invoice instead of taking the top one.
+> - **Not changed (pre-existing):** a deleted invoice does not put its discount back to Pending. This is the same for every invoice.
+> - **Tests.**
+>   - 5 unit tests (`CombinedInvoiceOneTimeDiscountTests`).
+>   - **`CMB_68_one_time_discount_check` on SAC400: ALL PASS 31/31.** 598 gets 10% on its invoice #3 (82,500) and 592 gets PKR 5,000 for April. Each share carries only its own discount, each booking gets its own line, and the voucher credits rent per share and balances. Both discounts are Applied to the invoice with an audit row each. A discount aimed at another invoice number stays Pending.
+>   - The test invoice was removed and integrity is identical to the baseline.
+>   - CMB_47 case 5 now checks that two discounts keep a booking out: 53/53. CMB_48 35/35, CMB_49 49/49, CMB_60 94/94.
+>   - The first CMB_68 run's clean-up hit `FK_WN_OneTimeDiscounts_AppliedInvoice`, because the discounts must go before the invoice. Its test invoice was removed by hand, with a guard, and the harness now deletes the discounts first.
+>   - That run also showed that `CHECKSUM_AGG` misses the same change on two rows. The harness now checks each schedule row on its own.
+
 ### 4.7 Integrity checks
 Add these to `Database/Diagnostics_Invoice_Integrity.txt`, read-only:
 - shares add up to the header;
