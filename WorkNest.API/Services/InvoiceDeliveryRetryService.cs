@@ -333,13 +333,31 @@ namespace WorkNest.API.Services
                         lineTo = dto.BillingPeriodEnd ?? dto.DueDate;
                     }
 
+                    // The amounts as InvoiceController.BuildStatementInvoicePdfDtoAsync reads them. WN_GetStatementInvoicePdfData returns
+                    // Quantity, UnitPrice, DiscountAmount and TaxAmount, not PriceExclVat / VatAmount: reading those by name threw for every
+                    // invoice, so the retry e-mail went without its PDF (found by CMB_52, combined invoice step 3.2).
+                    decimal qty = HasColumn(reader, "Quantity") && !reader.IsDBNull(reader.GetOrdinal("Quantity")) ? Convert.ToDecimal(reader.GetValue(reader.GetOrdinal("Quantity"))) : 1m;
+                    decimal unitPrice = HasColumn(reader, "UnitPrice") && !reader.IsDBNull(reader.GetOrdinal("UnitPrice")) ? Convert.ToDecimal(reader.GetValue(reader.GetOrdinal("UnitPrice"))) : 0m;
+                    decimal discAmt = HasColumn(reader, "DiscountAmount") && !reader.IsDBNull(reader.GetOrdinal("DiscountAmount")) ? Convert.ToDecimal(reader.GetValue(reader.GetOrdinal("DiscountAmount"))) : 0m;
+                    decimal priceExcl = HasColumn(reader, "PriceExclVat") && !reader.IsDBNull(reader.GetOrdinal("PriceExclVat"))
+                        ? reader.GetDecimal(reader.GetOrdinal("PriceExclVat"))
+                        : (qty * unitPrice) - discAmt;
+                    if (unitPrice == 0 && qty > 0) unitPrice = priceExcl / qty;
+                    decimal vatAmt = HasColumn(reader, "VatAmount") && !reader.IsDBNull(reader.GetOrdinal("VatAmount"))
+                        ? reader.GetDecimal(reader.GetOrdinal("VatAmount"))
+                        : (HasColumn(reader, "TaxAmount") && !reader.IsDBNull(reader.GetOrdinal("TaxAmount"))
+                            ? reader.GetDecimal(reader.GetOrdinal("TaxAmount"))
+                            : 0m);
+
                     items.Add(new StatementInvoiceLineItemDto
                     {
                         Description = desc,
                         FromDate = lineFrom,
                         ToDate = lineTo,
-                        PriceExclVat = reader.IsDBNull(reader.GetOrdinal("PriceExclVat")) ? 0m : reader.GetDecimal(reader.GetOrdinal("PriceExclVat")),
-                        VatAmount = reader.IsDBNull(reader.GetOrdinal("VatAmount")) ? 0m : reader.GetDecimal(reader.GetOrdinal("VatAmount")),
+                        Quantity = qty,
+                        UnitPrice = unitPrice,
+                        PriceExclVat = priceExcl,
+                        VatAmount = vatAmt,
                         Category = HasColumn(reader, "CategoryName") && !reader.IsDBNull(reader.GetOrdinal("CategoryName")) ? reader.GetString(reader.GetOrdinal("CategoryName")) : "Recurring",
                         IsDeposit = isDeposit
                     });
@@ -375,6 +393,12 @@ namespace WorkNest.API.Services
                     if (!reader.IsDBNull(1)) dto.BankAccountNumber = reader.GetString(1);
                 }
             }
+
+            // Combined invoice (CMB_45): a section per booking, the same as the download path (InvoiceController). The reader is
+            // closed first: the connection has no MARS. Any other invoice is unchanged; if the read fails it prints without sections.
+            await reader.CloseAsync();
+            try { await WorkNest.Infrastructure.Repositories.InvoiceBookingsReader.AddSectionsAsync(conn, id, dto); }
+            catch (Exception ex) { _logger.LogWarning(ex, "Combined invoice sections could not be read for invoice {InvoiceId}; the PDF prints without them.", id); }
 
             // Same resolver as the download / e-mail paths: the invoice's own location and stamped content version.
             if (invoiceContent != null)

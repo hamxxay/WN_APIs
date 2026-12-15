@@ -677,6 +677,14 @@ namespace WorkNest.API.Controllers
             }
 
             dto.OneBillNumber = await _oneBill.GetNumberAsync(id);
+            // Combined invoice (CMB_45): a section per booking; same as InvoiceDeliveryRetryService.BuildPdfDtoAsync. Any other
+            // invoice is unchanged; if the read fails the PDF prints without sections, with the same lines and total.
+            try { await InvoiceBookingsReader.AddSectionsAsync(conn, id, dto); }
+            catch (Exception ex)
+            {
+                HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()
+                    ?.LogWarning(ex, "Combined invoice sections could not be read for invoice {InvoiceId}; the PDF prints without them.", id);
+            }
             var pdfOffer = await OfferSnapshotStore.ReadOneAsync(conn, OfferEntity.Invoice, id);
             if (pdfOffer is { HasOffer: true }) { dto.OfferName = pdfOffer.OfferName; dto.OfferDiscountAmount = pdfOffer.OfferDiscountAmount ?? 0m; }
             // The location's invoice content (and its stamped version) for this invoice: one resolver for every render path.

@@ -518,6 +518,27 @@ When the booking combines, the answer names the combined invoice. Today `generat
 
 **Done when:** the PDF of a combined invoice shows both bookings and the right total, and an ordinary invoice's PDF is unchanged byte-for-byte in layout (compare one by eye).
 
+> **Status 2026-12-15: done on SAC400.**
+> - **`CMB_45`** `dbo.WN_InvoiceBookings_GetByInvoice` (deployed on SAC400) returns two lists:
+>   - the shares, with booking, period, amounts and space name (the rooms of a multi-room booking, else its space);
+>   - each line's booking, in the PDF's line order.
+>
+>   `WN_GetStatementInvoicePdfData` is unchanged: the builders pair the lines by position. It uses `FOR XML PATH`, because SAC400 is at compatibility level 130.
+> - **One reader for both builders:** `InvoiceBookingsReader` (Infrastructure). It is called by `InvoiceController.BuildStatementInvoicePdfDtoAsync` and `InvoiceDeliveryRetryService.BuildPdfDtoAsync`.
+>   - Before `CMB_45` runs, for an invoice with fewer than two bookings, or when the line counts do not fit, it sets nothing.
+>   - If the read fails, it is logged and the PDF prints without sections.
+> - **The PDF:** `StatementInvoicePdfDto.Sections` and `StatementInvoiceLineItemDto.BookingId` are new. `StatementInvoicePdfGenerator.TableRows` (pure) gives each booking a heading row ("Booking #592 - Office 345 (01 Apr 2027 to 30 Apr 2027)"), then its lines, then "Subtotal for booking #592". The totals block below is unchanged, with one total. Any other invoice gets exactly the old rows.
+> - **Found and fixed on the way:** `InvoiceDeliveryRetryService.BuildPdfDtoAsync` threw on **every** invoice. It read the columns `PriceExclVat` and `VatAmount`, which the PDF procedure does not return, so every retried e-mail went without its PDF. It now reads the lines as the download path does. This bug was there before this work, from commit 16fb6fa6.
+> - **Unit tests:** 10 new (`CombinedInvoicePdfTests`); 202 pass, and the 6 that fail are the known stale ones.
+> - **`CMB_52_pdf_check` on SAC400: ALL PASS 52/52.**
+>   - Invoices 599 and 86 print the same text, line for line, as the code before 3.2 (commit c66a379). Looked at by eye too.
+>   - The April combined invoice shows #592 (Office 345) and #598 (Office 343), with subtotals 315,000 and 875,000 and one total of 1,190,000. The retry path gives the same.
+>   - 1Bill:
+>     - at location 1 (off), there is no 1Bill line;
+>     - at location 2 (on), the line prints;
+>     - with location 2 switched off, it goes.
+>   - Nothing else changed.
+
 ### 3.3 Email
 - In `SendInvoiceEmailCoreAsync` and in `InvoiceDeliveryRetryService`, the space name becomes the list of spaces with booking numbers, for example "Space A (#412), Space B (#430)".
 - Use one helper for both, in the same place as `MultiRoomInvoiceRepository.RoomsLabelForInvoiceAsync`.
