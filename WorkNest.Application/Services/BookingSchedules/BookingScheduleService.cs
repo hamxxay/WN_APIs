@@ -127,6 +127,21 @@ namespace WorkNest.Application.Services.BookingSchedules
 
         // ---- saving --------------------------------------------------------------------------------------------------------------
 
+        public async Task<int> EnsureStoredAsync(int bookingId, CancellationToken ct = default)
+        {
+            if (!await IsSetUpAsync(ct)) return 0;
+            if (_rooms != null && await _rooms.IsMultiRoomAsync(bookingId, ct)) return 0;   // several rooms: their own tables
+            await using (await LockAsync(bookingId, ct) ?? NoLock.Instance)
+            {
+                var info = await _repo.GetBillingInfoAsync(bookingId, ct);
+                if (info == null || info.IsMeetingRoom || info.StartOn is null || info.EndOn is null) return 0;
+                var l = await LoadAsync(bookingId, ct);   // stored rows (or the quotation's, copied), else the projection
+                if (l.HasSchedule || l.Rows.Count == 0) return 0;
+                await _repo.SaveRowsAsync(bookingId, l.Rows, ct);
+                return l.Rows.Count;
+            }
+        }
+
         public async Task<SaveBookingScheduleResult> SaveAsync(BookingScheduleCaller caller, int bookingId, IReadOnlyList<BookingScheduleInputRow>? rows, CancellationToken ct = default)
         {
             await EnsureSetUpAsync(ct);

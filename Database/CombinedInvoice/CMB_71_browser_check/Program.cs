@@ -68,6 +68,11 @@ try
         p = new Phase5(cs, api) { StopAfterJob = true };
         await p.PassOnAsync();
         Console.WriteLine(p.Fail == 0 ? $"setup ALL PASS {p.Pass}/{p.Pass}" : $"setup FAILED {p.Fail} of {p.Pass + p.Fail}");
+        if (args.Length > 3 && args[3] == "createbooking")
+        {
+            await p.CreateBookingScenarioAsync();
+            Console.WriteLine(p.Fail == 0 ? $"createbooking ALL PASS {p.Pass}/{p.Pass}" : $"createbooking FAILED {p.Fail} of {p.Pass + p.Fail}");
+        }
     }
     else Console.WriteLine("resumed on the existing copy and test data");
 

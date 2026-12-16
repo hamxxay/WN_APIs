@@ -621,6 +621,27 @@ namespace WorkNest.Application.Services
             if (result.TryGetValue("ErrorMessage", out var err) && err is not null && !string.IsNullOrWhiteSpace(err.ToString()))
                 return ApiResponse.Fail(err.ToString() ?? "An error occurred");
 
+            if (result.TryGetValue("BookingId", out var newIdObj) && int.TryParse(newIdObj?.ToString(), out var newBookingId) && newBookingId > 0)
+            {
+                // Its rent schedule: the table the Rent Schedule page projects from these terms, stored now (as an admin saving that page
+                // unchanged), so the booking bills from its schedule like a quotation's booking and can be on a combined invoice. Before this,
+                // a booking made here had no stored schedule and was always billed on its own. The booking stands if this fails.
+                if (_schedules != null)
+                {
+                    try { result["rentScheduleRows"] = await _schedules.EnsureStoredAsync(newBookingId); }
+                    catch (Exception)
+                    {
+                        result["rentScheduleWarning"] = "The booking was made, but its rent schedule could not be stored. Open the booking's Rent Schedule and save it.";
+                    }
+                }
+                // Will its monthly invoice be combined with the customer's other bookings (CMB 3.1), as signing an agreement answers.
+                if (_combined != null)
+                {
+                    try { WorkNest.Application.Services.CombinedInvoices.CombinedInvoiceForecaster.PutInto(result, await _combined.ForecastAsync(newBookingId)); }
+                    catch (Exception) { /* only an answer: the booking was made */ }
+                }
+            }
+
             return ApiResponse.Ok(result, "Admin booking created.");
         }
 
