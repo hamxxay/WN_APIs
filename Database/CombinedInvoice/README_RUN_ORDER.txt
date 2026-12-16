@@ -65,6 +65,9 @@ Order
                             Undo: run _undo_20261215\WN_SDA_Context.txt, WN_SDA_Request_Create.txt and WN_SDA_Request_Decide.txt with
                             CREATE changed to CREATE OR ALTER, DROP FUNCTION dbo.WN_SDA_CombinedShare, and put the index back as the
                             header of CMB_65 says.
+  CMB_66a_one_time_discounts_table.txt  Creates the table dbo.WN_OneTimeDiscounts where it is missing (live, 16 Dec 2026), as on
+                            SAC400; does nothing where it exists. Then lists, reading only, what the database still lacks for
+                            one-time discounts end to end. Undo (empty table only, after CMB_67's undo): DROP TABLE dbo.WN_OneTimeDiscounts.
   CMB_67_one_time_discount.txt  One-time discounts on a combined invoice (step 4.6): adds the function
                             dbo.WN_CombinedInvoice_PendingOneTimeDiscounts and the procedures dbo.WN_CombinedInvoice_ClaimOneTimeDiscount
                             and dbo.WN_CombinedInvoice_FinishOneTimeDiscount; changes nothing else. The API with step 4.6 uses them to
