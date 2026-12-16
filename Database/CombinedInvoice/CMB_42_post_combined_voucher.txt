@@ -11,8 +11,9 @@
 --              from dbo.WN_Invoice_ResolveAccounts (CMB_40) on the invoice date. Every share's booking must resolve to the
 --              same receivable (the combining rules guarantee it; checked again here).
 --     Credits: per share, RoomRentExclTax to its rent head, ServiceCharge to its services income head, Tax to its sales tax
---              head (the heads the builder stored on the share). Amounts for the same account are added into one line, in
---              step D's order: rent lines, then services income, then sales tax; inside a head, by the first share's SortOrder.
+--              head (the heads the builder stored on the share). One line per booking per head, even when two bookings use the
+--              same account (16 Dec 2026), with "Booking #<id> <space>" in the description; in step D's order: rent lines, then
+--              services income, then sales tax; inside a head, by the share's SortOrder.
 --              A line is posted only when its amount is above 0, as step D.
 --     Customer ledger: one debit for the invoice total.
 --   Rounding: as step 11 of WN_Invoices_Insert, per share: when RoomRentExclTax + ServiceCharge + Tax differs from the share's
@@ -146,16 +147,20 @@ BEGIN
         DECLARE @PostVoucherTypeId TINYINT = CASE WHEN @IsWhtInvoice = 1 THEN 2 ELSE 1 END;
 
         -- ---- the lines -------------------------------------------------------------------------------------------------------
-        DECLARE @Line TABLE (Seq INT IDENTITY(1, 1), Head TINYINT, AccountId INT, Amount DECIMAL(18, 4));   -- Head 1 rent, 2 services, 3 tax
-        INSERT INTO @Line (Head, AccountId, Amount)
-        SELECT h.Head, h.AccountId, SUM(h.Amount)
+        -- One credit line per booking per head (user, 16 Dec 2026: the ledger shows which booking each amount is for), even when two
+        -- bookings use the same account; the description names the booking and its space. Order: rent lines, then services income,
+        -- then sales tax; inside a head by the share's SortOrder (the invoice's booking order).
+        DECLARE @Line TABLE (Seq INT IDENTITY(1, 1), Head TINYINT, AccountId INT, Amount DECIMAL(18, 4), BookingId INT, SpaceName NVARCHAR(200));   -- Head 1 rent, 2 services, 3 tax
+        INSERT INTO @Line (Head, AccountId, Amount, BookingId, SpaceName)
+        SELECT h.Head, h.AccountId, h.Amount, h.BookingId, NULLIF(LTRIM(RTRIM(sp.Name)), '')
         FROM (
-            SELECT 1 AS Head, RentAccountId AS AccountId, RoomRent AS Amount, SortOrder FROM @Share WHERE RoomRent > 0
-            UNION ALL SELECT 2, ServicesIncomeId, Service, SortOrder FROM @Share WHERE Service > 0
-            UNION ALL SELECT 3, SalesTaxId, Tax, SortOrder FROM @Share WHERE Tax > 0
+            SELECT 1 AS Head, RentAccountId AS AccountId, RoomRent AS Amount, SortOrder, BookingId FROM @Share WHERE RoomRent > 0
+            UNION ALL SELECT 2, ServicesIncomeId, Service, SortOrder, BookingId FROM @Share WHERE Service > 0
+            UNION ALL SELECT 3, SalesTaxId, Tax, SortOrder, BookingId FROM @Share WHERE Tax > 0
         ) h
-        GROUP BY h.Head, h.AccountId
-        ORDER BY h.Head, MIN(h.SortOrder), h.AccountId;
+        LEFT JOIN dbo.WN_Bookings bk WITH (NOLOCK) ON bk.Id = h.BookingId
+        LEFT JOIN dbo.WN_Spaces sp WITH (NOLOCK) ON sp.Id = bk.SpaceId
+        ORDER BY h.Head, h.SortOrder, h.BookingId;
 
         DECLARE @TotalCredits DECIMAL(18, 4) = (SELECT ISNULL(SUM(Amount), 0) FROM @Line);
         IF ABS(@GrandTotal - @TotalCredits) > 0.005
@@ -228,14 +233,17 @@ BEGIN
         EXEC dbo.Ledgers_Insert @VoucherId = @VoucherId, @AccountId = @ARAccountId, @Description = @DescAR, @ProjectId = NULL,
             @Debit = @GrandTotal, @Credit = 0.0000, @VehicleId = NULL, @ConstructionProjectActiveId = NULL;
 
-        -- (b)-(d) Rent, Services Income, Sales Tax (CREDIT), one line per account
-        DECLARE @Seq INT = 1, @MaxSeq INT = (SELECT ISNULL(MAX(Seq), 0) FROM @Line), @Head TINYINT, @AccountId INT, @Amount DECIMAL(18, 4), @Desc VARCHAR(500);
+        -- (b)-(d) Rent, Services Income, Sales Tax (CREDIT), one line per booking per head:
+        --   "<account title> - Rent - Booking #592 Office 345 - <invoice no> - <customer name> - <customer code>"
+        DECLARE @Seq INT = 1, @MaxSeq INT = (SELECT ISNULL(MAX(Seq), 0) FROM @Line), @Head TINYINT, @AccountId INT, @Amount DECIMAL(18, 4), @Desc VARCHAR(500),
+                @LineBooking INT, @LineSpace NVARCHAR(200);
         WHILE @Seq <= @MaxSeq
         BEGIN
-            SELECT @Head = Head, @AccountId = AccountId, @Amount = Amount FROM @Line WHERE Seq = @Seq;
+            SELECT @Head = Head, @AccountId = AccountId, @Amount = Amount, @LineBooking = BookingId, @LineSpace = SpaceName FROM @Line WHERE Seq = @Seq;
             SET @Desc = LEFT(CONCAT_WS(' - ',
                 (SELECT NULLIF(LTRIM(RTRIM(Description)), '') FROM dbo.AccountsCOA WITH (NOLOCK) WHERE Id = @AccountId),
                 CASE @Head WHEN 1 THEN 'Rent' WHEN 2 THEN 'Services Income' ELSE 'Sales Tax' END,
+                CONCAT('Booking #', @LineBooking, CASE WHEN @LineSpace IS NULL THEN '' ELSE ' ' + @LineSpace END),
                 @InvoiceNumber, @GL_CustomerName, @GL_CustomerCode), 500);
             EXEC dbo.Ledgers_Insert @VoucherId = @VoucherId, @AccountId = @AccountId, @Description = @Desc, @ProjectId = NULL,
                 @Debit = 0.0000, @Credit = @Amount, @VehicleId = NULL, @ConstructionProjectActiveId = NULL;

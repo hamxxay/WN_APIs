@@ -63,7 +63,7 @@ BEGIN TRY
     SELECT @Lines = STRING_AGG(CONCAT(l.AccountId, CASE WHEN l.Debit > 0 THEN ' Dr ' ELSE ' Cr ' END, CAST(l.Debit + l.Credit AS DECIMAL(18, 0))), ' | ')
                     WITHIN GROUP (ORDER BY l.Id) FROM dbo.Ledgers l WHERE l.VoucherId = @V;
     INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.1', 'Voucher lines (design plan section 3)',
-        '2958 Dr 81920 | 609 Cr 42000 | 2858 Cr 26000 | 1978 Cr 8000 | 2810 Cr 4000 | 2402 Cr 1920', @Lines;
+        '2958 Dr 81920 | 609 Cr 42000 | 2858 Cr 26000 | 1978 Cr 8000 | 2810 Cr 4000 | 2402 Cr 1280 | 2402 Cr 640', @Lines;   -- one line per booking per head (16 Dec 2026)
     INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.2', 'Voucher: type 1, total, status 1, ref', CONCAT('1|81920.00|1|', @No, '|', @Inv),
         (SELECT CONCAT(TypeId, '|', CAST(TotalAmount AS DECIMAL(18, 2)), '|', Status, '|', RefNo, '|', RefId) FROM dbo.Vouchers WHERE Id = @V);
     INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.3', 'Invoice carries the voucher', CAST(@V AS NVARCHAR(20)),
@@ -71,10 +71,10 @@ BEGIN TRY
     INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.4', 'Customer ledger: one debit to 2958 for the total', '1|81920.00|0.00|2958|1',
         (SELECT CONCAT(COUNT(*), '|', CAST(SUM(Debit) AS DECIMAL(18, 2)), '|', CAST(SUM(Credit) AS DECIMAL(18, 2)), '|', MAX(AccountId), '|', MAX(Status))
          FROM dbo.CustomerLedger WHERE RefId = @Inv AND RefNo = @No);
-    INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.5', 'Line texts in WN_Invoices_Insert format (customer name and code)', '6',
+    INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.5', 'Line texts in WN_Invoices_Insert format, credits naming their booking (customer name and code)', '7',
         (SELECT CAST(COUNT(*) AS NVARCHAR) FROM dbo.Ledgers l WHERE l.VoucherId = @V
-           AND l.Description LIKE '% - ' + CASE WHEN l.Debit > 0 THEN 'Accounts Receivable' WHEN l.AccountId IN (609, 2858) THEN 'Rent'
-                                                WHEN l.AccountId IN (1978, 2810) THEN 'Services Income' ELSE 'Sales Tax' END + ' - ' + @No + ' - % - WN00003');
+           AND l.Description LIKE '% - ' + CASE WHEN l.Debit > 0 THEN 'Accounts Receivable' WHEN l.AccountId IN (609, 2858) THEN 'Rent - Booking #54_ %'
+                                                WHEN l.AccountId IN (1978, 2810) THEN 'Services Income - Booking #54_ %' ELSE 'Sales Tax - Booking #54_ %' END + ' - ' + @No + ' - % - WN00003');
     -- The integrity checks (Database/Diagnostics_Invoice_Integrity.txt) on this invoice: 1, 2, 3, 4, 5 and 6.
     INSERT INTO @R (No, Test, Expected, Actual) SELECT '1.6', 'Integrity 1-6: balances, one voucher, parts = total, PST 16%, invoice = voucher', '0|1|0|0|0',
         (SELECT CONCAT(
@@ -95,14 +95,14 @@ BEGIN CATCH
     INSERT INTO @R (No, Test, Expected, Actual) VALUES ('1', 'Design example ran', 'no error', @Err);
 END CATCH;
 
--- ---- 2. Same heads: amounts for one account become one line ----------------------------------------------------------------
+-- ---- 2. Same heads: still one line per booking (16 Dec 2026), each naming its booking -----------------------------------------
 BEGIN TRY
     BEGIN TRAN;
     EXEC #CMB46_Make 546, N'546:42000:8000:1280:51280:609:1978:2402;547:26000:4000:640:30640:609:1978:2402', 81920, 68000, 12000, 1920, @Inv OUTPUT, @No OUTPUT;
     EXEC dbo.WN_Invoice_PostCombinedVoucher @InvoiceId = @Inv, @VoucherId = @V OUTPUT;
     SELECT @Lines = STRING_AGG(CONCAT(l.AccountId, CASE WHEN l.Debit > 0 THEN ' Dr ' ELSE ' Cr ' END, CAST(l.Debit + l.Credit AS DECIMAL(18, 0))), ' | ')
                     WITHIN GROUP (ORDER BY l.Id) FROM dbo.Ledgers l WHERE l.VoucherId = @V;
-    INSERT INTO @R (No, Test, Expected, Actual) VALUES ('2', 'Same heads: one line per account', '2958 Dr 81920 | 609 Cr 68000 | 1978 Cr 12000 | 2402 Cr 1920', @Lines);
+    INSERT INTO @R (No, Test, Expected, Actual) VALUES ('2', 'Same heads: one line per booking', '2958 Dr 81920 | 609 Cr 42000 | 609 Cr 26000 | 1978 Cr 8000 | 1978 Cr 4000 | 2402 Cr 1280 | 2402 Cr 640', @Lines);
     ROLLBACK;
 END TRY
 BEGIN CATCH

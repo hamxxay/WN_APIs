@@ -106,10 +106,11 @@ Example voucher for the April invoice (support charges and tax are made-up figur
 | Services income: Space A's head (#412) | | 8,000 |
 | Rent: Space B's head (#430) | | 26,000 |
 | Services income: Space B's head (#430) | | 4,000 |
-| Sales tax (16% of 12,000 services) | | 1,920 |
+| Sales tax: #412 (16% of 8,000) | | 1,280 |
+| Sales tax: #430 (16% of 4,000) | | 640 |
 | **Total** | **81,920** | **81,920** |
 
-When two bookings use the same account for a head, their amounts are posted as one line, as the sales tax is here.
+Each booking gets its own line for each head, even when two bookings use the same account, and the line's description names the booking and its space ("Rent - Booking #412 Space A - ..."), so the ledger shows which booking every amount is for. (Changed on 16 December 2026: the first version added bookings that share an account into one line.)
 
 - One sales tax invoice, as today.
 - Fee receipts credit the one receivable, as today.
@@ -118,7 +119,7 @@ When two bookings use the same account for a head, their amounts are posted as o
 
 **Decided by the owner (15 December 2026):**
 - Each booking keeps its own booking number and works as a separate booking. Only the invoice is shared.
-- One receivable, different heads. Each booking's income is credited to its own accounts; the customer is debited once. The voucher layout in section 3 is approved.
+- One receivable, different heads. Each booking's income is credited to its own accounts; the customer is debited once. The voucher layout in section 3 is approved. On 16 December 2026 it was changed to one line per booking per head (the user asked for it after seeing a merged line on SAC400).
 - Combining starts automatically when a second booking is booked for the same customer.
 - A replacement invoice gets a new due date. This also restarts the 7 days before doors are blocked.
 

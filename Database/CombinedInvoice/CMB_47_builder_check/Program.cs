@@ -166,7 +166,12 @@ try
             WITHIN GROUP (ORDER BY SortOrder) FROM dbo.WN_InvoiceLines WHERE InvoiceId = @i", p));
     Check("7 schedule rows marked", "592:3 ; 598:5",
         await Scalar("SELECT STRING_AGG(CONCAT(BookingId, ':', RowNo), ' ; ') WITHIN GROUP (ORDER BY BookingId, RowNo) FROM dbo.WN_BookingSchedule WHERE InvoiceId = @i", p));
-    Check("7 voucher lines", "2958 Dr 1190000 | 609 Cr 1122000 | 1978 Cr 68000",
+    // One line per booking per head (16 Dec 2026): the expected lines are built from the invoice's shares, in the procedure's order.
+    Check("7 voucher lines (one per booking per head)",
+        await Scalar(@"SELECT CONCAT('2958 Dr ', CAST(i.GrandTotal AS DECIMAL(18,0)),
+            (SELECT STRING_AGG(CONCAT(' | ', RentAccountId, ' Cr ', CAST(RoomRentExclTax AS DECIMAL(18,0))), '') WITHIN GROUP (ORDER BY SortOrder) FROM dbo.WN_InvoiceBookings WHERE InvoiceId = @i AND RoomRentExclTax > 0),
+            (SELECT STRING_AGG(CONCAT(' | ', ServicesIncomeId, ' Cr ', CAST(ServiceCharge AS DECIMAL(18,0))), '') WITHIN GROUP (ORDER BY SortOrder) FROM dbo.WN_InvoiceBookings WHERE InvoiceId = @i AND ServiceCharge > 0))
+            FROM dbo.WN_Invoices i WHERE i.Id = @i", p),
         await Scalar(@"SELECT STRING_AGG(CONCAT(AccountId, CASE WHEN Debit > 0 THEN ' Dr ' ELSE ' Cr ' END, CAST(Debit + Credit AS DECIMAL(18,0))), ' | ') WITHIN GROUP (ORDER BY Id)
             FROM dbo.Ledgers WHERE VoucherId = (SELECT VoucherId FROM dbo.WN_Invoices WHERE Id = @i)", p));
     Check("7 voucher: type, total, status, ref", $"1|1190000.00|1|{number}|{invoiceId}",
@@ -175,8 +180,9 @@ try
         await Scalar("SELECT CAST(SUM(Debit) - SUM(Credit) AS DECIMAL(18,2)) FROM dbo.Ledgers WHERE VoucherId = (SELECT VoucherId FROM dbo.WN_Invoices WHERE Id = @i)", p));
     Check("7 customer ledger: one debit", "1|1190000.00|2958",
         await Scalar("SELECT CONCAT(COUNT(*), '|', CAST(SUM(Debit) AS DECIMAL(18,2)), '|', MAX(AccountId)) FROM dbo.CustomerLedger WHERE RefId = @i AND RefNo = @n", p, ("@n", number!)));
-    Check("7 ledger texts in the WN_Invoices_Insert format", 3,
-        await Scalar(@"SELECT COUNT(*) FROM dbo.Ledgers l JOIN dbo.WN_Invoices i ON i.VoucherId = l.VoucherId WHERE i.Id = @i
+    Check("7 ledger texts in the WN_Invoices_Insert format; the 4 credits name their booking", "5|4",
+        await Scalar(@"SELECT CONCAT(COUNT(*), '|', SUM(CASE WHEN l.Credit > 0 AND l.Description LIKE '% - Booking #5__ % - ' + i.InvoiceNumber + ' - %' THEN 1 ELSE 0 END))
+            FROM dbo.Ledgers l JOIN dbo.WN_Invoices i ON i.VoucherId = l.VoucherId WHERE i.Id = @i
             AND l.Description LIKE '% - ' + i.InvoiceNumber + ' - % - WN00003'", p));
     Check("7 no sales tax invoice (tax 0)", 0, await Scalar("SELECT COUNT(*) FROM dbo.WN_CustomerSTInvoice WHERE CustomerInvoiceId = @i", p));
     Check("7 no deposit record, no one-time discount", "0|0",
