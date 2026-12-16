@@ -16,10 +16,11 @@ namespace WorkNest.API.Middleware
 
         public async Task InvokeAsync(HttpContext context)
         {
-            _logger.LogInformation("Incoming {Method} {Path}{Query}",
+            // The path only, never the query string: it can carry a sign-in token (?token=, ?access_token=) or the One Bill
+            // key (?api_key=), and anyone who can read the log files could use them.
+            _logger.LogInformation("Incoming {Method} {Path}",
                 context.Request.Method,
-                context.Request.Path,
-                context.Request.QueryString);
+                context.Request.Path);
 
             await _next(context);
 

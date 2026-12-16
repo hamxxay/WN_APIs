@@ -16,7 +16,6 @@ using WorkNest.Common.Configurations;
 using WorkNest.Common.Constants;
 using WorkNest.Infrastructure.ExternalServices.Email;
 using WorkNest.Infrastructure.ExternalServices.Pdf;
-using WorkNest.Infrastructure.ExternalServices.PayFast;
 using WorkNest.Infrastructure.ExternalServices.FileStorage;
 using WorkNest.Infrastructure.ExternalServices.Hikvision;
 using WorkNest.Infrastructure.ExternalServices.Reports;
@@ -192,7 +191,6 @@ try
     builder.Services.AddScoped<IPdfService, PdfService>();
     builder.Services.AddSingleton<IHtmlToPdfService, HtmlToPdfService>();
     builder.Services.AddScoped<IPdfMergeService, PdfMergeService>();
-    builder.Services.AddScoped<IPayFastService, PayFastService>();
     builder.Services.AddScoped<IKycFileStorage, LocalKycFileStorage>();
     builder.Services.AddSingleton<IHikIsapiClient, HikIsapiClient>();
     // Hikvision machine <-> DB sync (replaces the HIK Node scheduler). Off unless HikSync:Enabled = true.

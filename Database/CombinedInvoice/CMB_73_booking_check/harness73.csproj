@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NoWarn>NU1902;NU1903;CS8618</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <Compile Include="../CMB_70_phase5_check/Snapshot.cs" Link="Snapshot.cs" />
+    <ProjectReference Include="E:/WN_APIs/WorkNest.Infrastructure/WorkNest.Infrastructure.csproj" />
+    <ProjectReference Include="E:/WN_APIs/WorkNest.Application/WorkNest.Application.csproj" />
+  </ItemGroup>
+</Project>

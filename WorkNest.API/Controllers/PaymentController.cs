@@ -194,16 +194,6 @@ namespace WorkNest.API.Controllers
             return Ok(await _payments.DeletePaymentAsync(id));
         }
 
-        [HttpPost("api/payment/card")]
-        public async Task<IActionResult> Card([FromBody] CardPaymentRequest request)
-        {
-            var (userEmail, error) = await ResolveCallerForBookingAsync(request?.BookingId);
-            if (error != null) return error;
-            var result = await _payments.ProcessCardPaymentAsync(request!, userEmail!);
-            if (!result.IsSuccessful) return NotFound(result);
-            return Ok(result);
-        }
-
         [HttpPost("api/payment/voucher/generate")]
         public async Task<IActionResult> GenerateVoucher([FromBody] VoucherGenerateRequest request)
         {
@@ -211,28 +201,6 @@ namespace WorkNest.API.Controllers
             if (error != null) return error;
             var result = await _payments.GenerateVoucherAsync(request!, userEmail!);
             if (!result.IsSuccessful) return NotFound(result);
-            return Ok(result);
-        }
-
-        [HttpPost("api/payment/payfast/initiate")]
-        public async Task<IActionResult> PayFastInitiate([FromBody] PayFastInitiateRequest request)
-        {
-            var (userEmail, error) = await ResolveCallerForBookingAsync(request?.BookingId);
-            if (error != null) return error;
-            var result = await _payments.InitiatePayFastAsync(request!, userEmail!);
-            if (!result.IsSuccessful) return NotFound(result);
-            return Ok(result);
-        }
-
-        [DisableRateLimiting] // machine-to-machine caller: never throttle
-        [HttpPost("api/payment/payfast/notify")]
-        [AllowAnonymous]
-        public async Task<IActionResult> PayFastNotify()
-        {
-            var form = await Request.ReadFormAsync();
-            var data = form.ToDictionary(k => k.Key, v => v.Value.ToString());
-            var result = await _payments.HandlePayFastNotifyAsync(data);
-            if (!result.IsSuccessful) return BadRequest(result);
             return Ok(result);
         }
 

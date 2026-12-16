@@ -21,7 +21,7 @@ namespace WorkNest.API.Configurations
     /// Logged-in callers are partitioned by user id (JWT NameIdentifier, else email); anonymous callers by
     /// Connection.RemoteIpAddress, which UseForwardedHeaders has already resolved from X-Forwarded-For — only for
     /// requests from ReverseProxy:TrustedProxies (the worknestpk.com relay), see ReverseProxyConfig.
-    /// Machine endpoints (PayFast notify, access-status export) carry [DisableRateLimiting].
+    /// Machine endpoints (One Bill / EzPay notify, access-status export) carry [DisableRateLimiting].
     /// </summary>
     public static class RateLimitingConfig
     {

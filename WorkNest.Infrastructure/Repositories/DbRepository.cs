@@ -15,6 +15,8 @@ using WorkNest.Application.DTOs.HikDevice;
 using WorkNest.Application.Helpers;
 
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Security.Claims;
 
 namespace WorkNest.Infrastructure.Repositories
@@ -24,9 +26,12 @@ namespace WorkNest.Infrastructure.Repositories
         private readonly string _connectionString;
         private readonly IHttpContextAccessor? _httpContextAccessor;
         private readonly IBusinessClock _clock;
+        private readonly ILogger _logger;
 
-        public DbRepository(IConfiguration configuration, IHttpContextAccessor? httpContextAccessor = null, IBusinessClock? clock = null)
+        public DbRepository(IConfiguration configuration, IHttpContextAccessor? httpContextAccessor = null, IBusinessClock? clock = null,
+            ILogger<DbRepository>? logger = null)
         {
+            _logger = (ILogger?)logger ?? NullLogger.Instance;
             _clock = clock ?? BusinessClock.Default;
             _connectionString = configuration.GetConnectionString("DefaultConnection")
                 ?? throw new InvalidOperationException("Connection string 'DefaultConnection' not found.");
@@ -1543,7 +1548,11 @@ WHERE q.Id = @Id";
             string? shiftType = "24_7", int? capacity = null, decimal? perSeatBasePrice = null, bool sendWhtInvoice = false, decimal? whtRate = null, OfferDto? offer = null, int offerSeats = 1)
         {
             await using var c = await Open();
+            // The booking and the discount / deposit / offer written after it are one transaction: when a later step fails,
+            // the booking is rolled back too, instead of staying wrongly priced and holding the space.
+            await using var tx = (SqlTransaction)await c.BeginTransactionAsync();
             await using var cmd = SP("dbo.WN_Bookings_Insert", c);
+            cmd.Transaction = tx;
             cmd.Parameters.AddWithValue("@UserId", userId);
             cmd.Parameters.AddWithValue("@SpaceId", spaceId);
             cmd.Parameters.AddWithValue("@PricingId", pricingId);
@@ -1568,13 +1577,27 @@ WHERE q.Id = @Id";
             // Only sent when set, so the call still works before the WN_Bookings_Insert update adds @PerSeatBasePrice.
             if (capacity is > 0) cmd.Parameters.AddWithValue("@Capacity", capacity.Value);
             if (perSeatBasePrice is > 0) cmd.Parameters.AddWithValue("@PerSeatBasePrice", perSeatBasePrice.Value);
-            await using var r = await cmd.ExecuteReaderAsync();
             IDictionary<string, object?> result = new Dictionary<string, object?>();
-            if (await r.ReadAsync()) result = ToDict(r);
-            await r.CloseAsync();
+            try
+            {
+                await using var r = await cmd.ExecuteReaderAsync();
+                if (await r.ReadAsync()) result = ToDict(r);
+                await r.CloseAsync();
+            }
+            catch (SqlException ex) when (ex.Number == 266 && result.Count > 0)
+            {
+                // WN_Bookings_Insert refused (space taken, or its CATCH): its own ROLLBACK ended this transaction too, and SQL
+                // Server reports the changed transaction count (266) after the procedure's answer row. Nothing was saved;
+                // the answer row (BookingId NULL and the reason) is returned as before.
+                return result;
+            }
 
             // Persist new fields (DiscountType, DiscountAmount, SecurityDepositOverride, FloorId) if booking was created
-            if (result.TryGetValue("BookingId", out var bidObj) && bidObj is not null)
+            if (!result.TryGetValue("BookingId", out var bidObj) || bidObj is null || bidObj is DBNull)
+            {
+                if (tx.Connection != null) await tx.RollbackAsync();
+                return result;
+            }
             {
                 int bookingId = Convert.ToInt32(bidObj);
 
@@ -1633,7 +1656,7 @@ WHERE q.Id = @Id";
                 if (securityDepositOverride.HasValue) updateParts.Add("SecurityDepositOverride = @SDO");
                 if (floorId.HasValue) updateParts.Add("FloorId = @FID");
                 if (!string.IsNullOrWhiteSpace(shiftType)) updateParts.Add("ShiftType = @ST");
-                if (sendWhtInvoice && whtRate is > 0) { updateParts.Add("SendWhtInvoice = 1"); updateParts.Add((await WhtIdColumnAsync(c, "dbo.WN_Bookings", "WHTRate")) + " = @WHTR"); } // rate snapshot
+                if (sendWhtInvoice && whtRate is > 0) { updateParts.Add("SendWhtInvoice = 1"); updateParts.Add((await WhtIdColumnAsync(c, "dbo.WN_Bookings", "WHTRate", tx)) + " = @WHTR"); } // rate snapshot
 
                 var updateSql = $@"
                     UPDATE dbo.WN_Bookings 
@@ -1671,7 +1694,7 @@ WHERE q.Id = @Id";
                         Description = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 1 THEN 'Security Deposit (' + CAST(@SDM AS NVARCHAR(5)) + ' Month(s) Refundable)' ELSE 'Security Deposit (Refundable)' END) ELSE Description END
                     WHERE InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId = @BID);
                 ";
-                await using var upd = new SqlCommand(updateSql, c);
+                await using var upd = new SqlCommand(updateSql, c, tx);
                 upd.Parameters.AddWithValue("@DT", discountType);
                 upd.Parameters.AddWithValue("@DA", discountAmount);
                 upd.Parameters.AddWithValue("@ARM", advRentM);
@@ -1689,12 +1712,12 @@ WHERE q.Id = @Id";
                 // it takes the offer's one-month discount too (DiscountAmount stays the manual part; if the manual part was cut to keep the
                 // room rent above 0, the cut is added back). Only when the snapshot was saved, so nothing changes before the script has run.
                 decimal offerTotalCut = 0m;
-                if (offerSnap != null && await OfferSnapshotStore.WriteAsync(c, OfferEntity.Booking, bookingId, offerSnap))
+                if (offerSnap != null && await OfferSnapshotStore.WriteAsync(c, OfferEntity.Booking, bookingId, offerSnap, tx: tx))
                 {
                     offerTotalCut = (offerSnap.OfferDiscountAmount ?? 0m) + (offerSnap.ManualDiscountAmount ?? discountAmount) - discountAmount;
                     if (offerTotalCut != 0m)
                     {
-                        await using var totCmd = new SqlCommand("UPDATE dbo.WN_Bookings SET TotalAmount = CASE WHEN TotalAmount - @Cut < 0 THEN 0 ELSE TotalAmount - @Cut END WHERE Id = @BID AND TotalAmount IS NOT NULL", c);
+                        await using var totCmd = new SqlCommand("UPDATE dbo.WN_Bookings SET TotalAmount = CASE WHEN TotalAmount - @Cut < 0 THEN 0 ELSE TotalAmount - @Cut END WHERE Id = @BID AND TotalAmount IS NOT NULL", c, tx);
                         totCmd.Parameters.Add("@Cut", SqlDbType.Decimal).Value = offerTotalCut;
                         totCmd.Parameters.Add("@BID", SqlDbType.Int).Value = bookingId;
                         await totCmd.ExecuteNonQueryAsync();
@@ -1718,27 +1741,20 @@ WHERE q.Id = @Id";
                     result["TotalAmount"] = (sub - discountAmount) + tax + secDepReq - offerTotalCut;
                 }
 
-                // Ensure WN_Payments entry is created for this booking cycle
+                // The booking is complete: saved together with its discount, deposit and offer, or not at all.
+                await tx.CommitAsync();
+
+                // Ensure WN_Payments entry is created for this booking cycle (the pending challan record of the Payments list).
+                // Not part of the booking: when it can't be written the booking stands, and the failure is logged.
                 try
                 {
                     var challanNum = result.TryGetValue("ChallanNumber", out var cn) ? cn?.ToString() : null;
-                    var validity = result.TryGetValue("ChallanValidUntil", out var vu) && vu is not null ? Convert.ToDateTime(vu) : _clock.Today.AddDays(5);
+                    var validity = result.TryGetValue("ChallanValidUntil", out var vu) && vu is not null && vu is not DBNull ? Convert.ToDateTime(vu) : _clock.Today.AddDays(5);
 
-                    var amtSql = "SELECT TotalAmount, IdGUID, UserGuid FROM dbo.WN_Bookings WHERE Id = @BID";
-                    await using var amtCmd = new SqlCommand(amtSql, c);
+                    await using var amtCmd = new SqlCommand("SELECT TotalAmount FROM dbo.WN_Bookings WHERE Id = @BID", c);
                     amtCmd.Parameters.AddWithValue("@BID", bookingId);
-                    await using var amtReader = await amtCmd.ExecuteReaderAsync();
-
-                    decimal totalAmt = 0;
-                    Guid? bookingGuid = null;
-                    Guid? userGuid = null;
-                    if (await amtReader.ReadAsync())
-                    {
-                        totalAmt = amtReader.IsDBNull(0) ? 0 : amtReader.GetDecimal(0);
-                        bookingGuid = amtReader.IsDBNull(1) ? null : amtReader.GetGuid(1);
-                        userGuid = amtReader.IsDBNull(2) ? null : amtReader.GetGuid(2);
-                    }
-                    await amtReader.CloseAsync();
+                    var amtObj = await amtCmd.ExecuteScalarAsync();
+                    decimal totalAmt = amtObj is null or DBNull ? 0m : Convert.ToDecimal(amtObj);
 
                     var checkPaymentSql = "SELECT COUNT(1) FROM dbo.WN_Payments WHERE (BookingIdInt = @BID OR TransactionRef = @Ref)";
                     await using var checkCmd = new SqlCommand(checkPaymentSql, c);
@@ -1754,42 +1770,17 @@ WHERE q.Id = @Id";
                         var invIdObj = await invCmd.ExecuteScalarAsync();
                         int? invoiceId = invIdObj != null && invIdObj != DBNull.Value ? Convert.ToInt32(invIdObj) : null;
 
-                        var paySql = @"
-                            IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('dbo.WN_Payments') AND name = 'UserId' AND system_type_id = 56)
-                            BEGIN
-                                INSERT INTO dbo.WN_Payments (
-                                    UserId, BookingId, InvoiceId, Amount, Currency, CurrencyCode,
-                                    PaymentMethod, PaymentMethodId, PaymentStatus, StatusId,
-                                    TransactionRef, GatewayRef, ExpiresOn, ExpiryDate, CreatedById, CreatedAt, CreatedOn
-                                ) VALUES (
-                                    @UID, @BID, @INV, @AMT, 'PKR', 'PKR',
-                                    'Bank Transfer / Challan', 1, 'Pending', 1,
-                                    @REF, @REF, @EXP, @EXP, @CBY, SYSUTCDATETIME(), SYSUTCDATETIME()
-                                );
-                            END
-                            ELSE
-                            BEGIN
-                                INSERT INTO dbo.WN_Payments (
-                                    IdGUID, PublicId, UserId, BookingId, InvoiceId, Amount, Currency, CurrencyCode,
-                                    PaymentMethod, PaymentMethodId, PaymentStatus, StatusId,
-                                    TransactionRef, GatewayRef, ExpiresOn, ExpiryDate, CreatedById, CreatedAt, CreatedOn
-                                ) VALUES (
-                                    NEWID(), NEWID(), @UG, @BG, @INV, @AMT, 'PKR', 'PKR',
-                                    'Bank Transfer / Challan', 1, 'Pending', 1,
-                                    @REF, @REF, @EXP, @EXP, @CBY, SYSUTCDATETIME(), SYSUTCDATETIME()
-                                );
-                            END
-
-                            IF EXISTS (SELECT 1 FROM sys.columns WHERE object_id = OBJECT_ID('dbo.WN_Payments') AND name = 'UserIdInt')
-                            BEGIN
-                                UPDATE dbo.WN_Payments
-                                SET UserIdInt = @UID, BookingIdInt = @BID
-                                WHERE InvoiceId = @INV OR TransactionRef = @REF;
-                            END
-                        ";
+                        // The columns WN_Payments has (as WN_RecordInvoicePayment writes them): a pending (StatusId 1) record,
+                        // method 1 and the challan number as reference, as the rows made before this insert broke in August 2026.
+                        const string paySql = @"
+                            INSERT INTO dbo.WN_Payments (
+                                IdGUID, Amount, TransactionRef, InvoiceId, PaymentMethodId, CurrencyCode, GatewayRef,
+                                StatusId, ExpiresOn, CreatedById, CreatedOn, UserIdInt, BookingIdInt
+                            ) VALUES (
+                                NEWID(), @AMT, @REF, @INV, 1, 'PKR', @REF,
+                                1, @EXP, @CBY, SYSDATETIME(), @UID, @BID
+                            );";
                         await using var payCmd = new SqlCommand(paySql, c);
-                        payCmd.Parameters.AddWithValue("@UG", (object?)userGuid ?? DBNull.Value);
-                        payCmd.Parameters.AddWithValue("@BG", (object?)bookingGuid ?? DBNull.Value);
                         payCmd.Parameters.AddWithValue("@UID", userId);
                         payCmd.Parameters.AddWithValue("@BID", bookingId);
                         payCmd.Parameters.AddWithValue("@INV", (object?)invoiceId ?? DBNull.Value);
@@ -1802,7 +1793,7 @@ WHERE q.Id = @Id";
                 }
                 catch (Exception ex)
                 {
-                    System.Diagnostics.Debug.WriteLine($"Error creating payment entry: {ex.Message}");
+                    _logger.LogError(ex, "Booking {BookingId} was saved, but its pending payment record (WN_Payments) could not be written", bookingId);
                 }
             }
 
@@ -4145,9 +4136,9 @@ WHERE q.Id = @Id";
         /// Column holding the chosen WN_WHTaxRate Id: WHTaxId (after rename) or WHTRate_ID or the old name
         /// (WN_Bookings.WHTRate / WN_Quotations.WithholdingTaxRate), so the API works across schema versions.
         /// </summary>
-        private static async Task<string> WhtIdColumnAsync(SqlConnection c, string table, string oldName)
+        private static async Task<string> WhtIdColumnAsync(SqlConnection c, string table, string oldName, SqlTransaction? tx = null)
         {
-            await using var cmd = new SqlCommand("SELECT CASE WHEN COL_LENGTH(@T, 'WHTaxId') IS NOT NULL THEN 'WHTaxId' WHEN COL_LENGTH(@T, 'WHTRate_ID') IS NOT NULL THEN 'WHTRate_ID' ELSE @O END", c);
+            await using var cmd = new SqlCommand("SELECT CASE WHEN COL_LENGTH(@T, 'WHTaxId') IS NOT NULL THEN 'WHTaxId' WHEN COL_LENGTH(@T, 'WHTRate_ID') IS NOT NULL THEN 'WHTRate_ID' ELSE @O END", c, tx);
             cmd.Parameters.AddWithValue("@T", table);
             cmd.Parameters.AddWithValue("@O", oldName);
             return (string)(await cmd.ExecuteScalarAsync() ?? oldName);

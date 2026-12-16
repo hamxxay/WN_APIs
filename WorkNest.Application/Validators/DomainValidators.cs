@@ -58,16 +58,6 @@ namespace WorkNest.Application.Validators
         }
     }
 
-    public class PayFastInitiateRequestValidator : AbstractValidator<PayFastInitiateRequest>
-    {
-        public PayFastInitiateRequestValidator()
-        {
-            RuleFor(x => x.BookingId).GreaterThan(0);
-            RuleFor(x => x.CustomerEmail).NotEmpty().EmailAddress();
-            RuleFor(x => x.CustomerName).NotEmpty();
-        }
-    }
-
     public class LocationUpsertRequestValidator : AbstractValidator<LocationUpsertRequest>
     {
         public LocationUpsertRequestValidator()

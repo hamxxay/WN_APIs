@@ -18,20 +18,26 @@ namespace WorkNest.API.Controllers
     public class KycController : ControllerBase
     {
         private readonly IKycService _kycService;
+        private readonly IDbRepository _db;
 
-        public KycController(IKycService kycService)
+        public KycController(IKycService kycService, IDbRepository db)
         {
             _kycService = kycService;
+            _db = db;
         }
 
-        private int GetCurrentUserId()
+        /// <summary>
+        /// WN_Users.Id of the signed-in staff member, found by the token's email (the token's own id is the user's GUID, not
+        /// this number). Null when the account can't be found: the action is then refused, never recorded under another user.
+        /// </summary>
+        private async Task<int?> CurrentUserIdAsync()
         {
-            var idClaim = User.FindFirst(ClaimTypes.NameIdentifier)?.Value
-                       ?? User.FindFirst("id")?.Value
-                       ?? User.FindFirst("user_id")?.Value;
-
-            return int.TryParse(idClaim, out var id) ? id : 1;
+            var email = User.GetEmail();
+            return string.IsNullOrWhiteSpace(email) ? null : (await _db.GetUserIdByEmailAsync(email)).Id;
         }
+
+        private ObjectResult UnknownUser() =>
+            StatusCode(403, new { success = false, message = "Your account could not be identified. Sign out and sign in again." });
 
         private string GetCurrentUserRole() => User.GetRole();
         // Admins and Sales Executives are limited to their locations (main + extra); Super Admins see every location (null).
@@ -78,6 +84,7 @@ namespace WorkNest.API.Controllers
             {
                 return BadRequest(new { success = false, message = "Please select a file to upload." });
             }
+            if (await CurrentUserIdAsync() is not int userId) return UnknownUser();
 
             var (success, message, docId) = await _kycService.UploadOrReplaceDocumentAsync(
                 request.CustomerId,
@@ -86,7 +93,7 @@ namespace WorkNest.API.Controllers
                 request.HolderName,
                 request.ExpiryDate,
                 request.File,
-                GetCurrentUserId(),
+                userId,
                 Scope()
             );
 
@@ -105,11 +112,12 @@ namespace WorkNest.API.Controllers
         [Authorize(Policy = "KycVerifyPolicy")]
         public async Task<IActionResult> VerifyDocument([FromBody] VerifyKycDocumentDto request)
         {
+            if (await CurrentUserIdAsync() is not int userId) return UnknownUser();
             var (success, message) = await _kycService.VerifyOrRejectDocumentAsync(
                 request.DocumentId,
                 KycDocumentStatus.Verified,
                 request.Remarks,
-                GetCurrentUserId(),
+                userId,
                 GetCurrentUserRole(),
                 Scope()
             );
@@ -133,12 +141,13 @@ namespace WorkNest.API.Controllers
             {
                 return BadRequest(new { success = false, message = "Rejection remarks are mandatory." });
             }
+            if (await CurrentUserIdAsync() is not int userId) return UnknownUser();
 
             var (success, message) = await _kycService.VerifyOrRejectDocumentAsync(
                 request.DocumentId,
                 KycDocumentStatus.Rejected,
                 request.Remarks,
-                GetCurrentUserId(),
+                userId,
                 GetCurrentUserRole(),
                 Scope()
             );

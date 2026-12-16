@@ -20,7 +20,7 @@ Production base URL: `https://aeo.eaccounting360.com.pk/WorkNest/api`. Swagger U
 | Bookings | `BookingController` | `api/booking` (calendar, availability, smart, admin create, my) |
 | Quotations | `QuotationController` | `api/quotation`, `api/quotations`, `api/offering-types` |
 | Agreements and e-sign | `AgreementController`, `LeaseTemplatesController`, `LeasesController` | `api/agreement` (send, sign, e-signature, signed PDF upload), `api/lease-templates`, `api/leases` |
-| Invoices, payments, challans | `InvoiceController`, `PaymentController`, `ChallanController`, `AmountFieldController`, `AccountCoaController`, `SecurityDepositReportController` | `api/invoice` (incl. advance, sales tax, PDFs), `api/payment` (PayFast, card, voucher), `api/challan`, `api/amount-fields` (incl. WHT rates), `api/account-coa`, `api/securitydepositreport` |
+| Invoices, payments, challans | `InvoiceController`, `PaymentController`, `ChallanController`, `AmountFieldController`, `AccountCoaController`, `SecurityDepositReportController` | `api/invoice` (incl. advance, sales tax, PDFs), `api/payment` (voucher, One Bill / EzPay notify), `api/challan`, `api/amount-fields` (incl. WHT rates), `api/account-coa`, `api/securitydepositreport` |
 | KYC | `KycController` | `api/kyc` (upload, verify, reject, documents, history) |
 | Contacts, tour inquiries, complaints | `ContactController`, `ComplaintController` | `api/contact`, `api/book-tour`, `api/complaints` |
 | Attendants and Hikvision access control | `AttendantController`, `AccessCardController`, `HikDeviceController`, `HikStaffController`, `HikAccessController`, `HikSyncController` | `api/attendants`, `api/access-status`, `api/access-suspensions`, `api/capacity-requests`, `api/access-card`, `api/hik/*`, `api/devices` |
@@ -42,7 +42,7 @@ Clean Architecture, five projects plus tests:
 ```
 WorkNest.API             Controllers, filters, middleware, background services, Program.cs
 WorkNest.Application     Services, interfaces, DTOs, FluentValidation validators
-WorkNest.Infrastructure  Repositories (SQL), JWT, encryption, email, PDF, PayFast, Hikvision, UniFi, WhatsApp
+WorkNest.Infrastructure  Repositories (SQL), JWT, encryption, email, PDF, Hikvision, UniFi, WhatsApp
 WorkNest.Domain          Entities, enums
 WorkNest.Common          ApiResponse, constants (roles), configuration, helpers
 WorkNest.Tests           xUnit tests (references WorkNest.Application)
@@ -102,7 +102,6 @@ Settings live in `WorkNest.API/appsettings.json` and `appsettings.Development.js
 | `Firebase` | `ProjectId`, `RequireIdToken` |
 | `Encryption` | Field encryption key and IV |
 | `Email` | SMTP sender and recipients |
-| `PayFast` | Payment gateway |
 | `FileStorage`, `KycStorage` | Upload folders for signed agreements and KYC documents |
 | `Unifi` | UniFi network dashboard |
 | `OneBill`, `FeeReceipts`, `NetworkAlerts` | One Bill integration, monthly fee receipts, network alert timings |
@@ -157,7 +156,7 @@ dotnet publish WorkNest.API -c Release -o publish
 1. Copy the `publish` folder to the IIS site folder (the API runs as the `/WorkNest` application). The server needs the ASP.NET Core 10 Hosting Bundle.
 2. Keep the server's own `appsettings.json`; do not overwrite it with a local copy.
 3. `web.config` (in-process hosting, `AspNetCoreModuleV2`) is included in the publish output.
-4. The server needs outbound internet access the first time a PDF is rendered (Chromium download) and for Firebase, WhatsApp, email and PayFast.
+4. The server needs outbound internet access the first time a PDF is rendered (Chromium download) and for Firebase, WhatsApp and email.
 5. Recycle the app pool, then check `https://aeo.eaccounting360.com.pk/WorkNest/swagger`.
 
 ## Tests

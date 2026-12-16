@@ -12,9 +12,6 @@ namespace WorkNest.Application.Interfaces
         Task<ApiResponse> GenerateVoucherAsync(VoucherGenerateRequest request, string userEmail);
         Task<ApiResponse> UpdatePaymentStatusAsync(int id, byte statusId, int? actorId);
         Task<ApiResponse> DeletePaymentAsync(int id);
-        Task<ApiResponse> ProcessCardPaymentAsync(CardPaymentRequest request, string userEmail);
-        Task<ApiResponse> InitiatePayFastAsync(PayFastInitiateRequest request, string userEmail);
-        Task<ApiResponse> HandlePayFastNotifyAsync(Dictionary<string, string> formData);
         Task<ApiResponse> CreateAdvanceInvoiceAsync(AdvanceInvoiceRequest request, string userEmail);
     }
 }

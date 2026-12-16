@@ -73,6 +73,10 @@ Order
                             and dbo.WN_CombinedInvoice_FinishOneTimeDiscount; changes nothing else. The API with step 4.6 uses them to
                             take each booking's discount off its own share; without them it bills such a booking on its own, as before.
                             Needs CMB_01, CMB_02 and CMB_43. Undo (after the API without step 4.6 is back): drop the three objects.
+  CMB_73_record_payment_checks.txt  Audit fixes 4 and 5 (16 Dec 2026), after CMB_31: dbo.WN_RecordInvoicePayment pays a WHT invoice
+                            at its net due (total less WHT, as One Bill), refuses more than is owed, a repeated reference and a
+                            double click, and saves the chosen payment method (adds the Cheque method if missing). On SAC400.
+                            Undo: run CMB_31 again.
 
 Checks (they change nothing or roll everything back, except CMB_47 to CMB_62 and CMB_68: see below)
   CMB_35_repository_check\    A C# console check of the combined-invoice repository (step 2.2). See the README inside it.
@@ -138,6 +142,11 @@ Checks (they change nothing or roll everything back, except CMB_47 to CMB_62 and
   CMB_71_browser_check\       The staff site's combined-invoice screens in a real browser (Chromium) against SAC400, through the same
                               test API on port 5200 (no script to deploy). SAC400 ONLY: COMMITS while it runs, then restores and verifies
                               SAC400, as CMB_70. See the README inside.
+  CMB_73_check.txt            Tests CMB_73 (payments: WHT net due, overpayment, repeats, method). SAC400 ONLY; refusals change
+                              nothing and every payment is rolled back. Expect 15 PASS.
+  CMB_73_booking_check\       A C# console test of the booking insert (audit fixes 7 and 8: one transaction, the pending payment
+                              record). SAC400 ONLY: it COMMITS while it runs, then restores every application table with CMB_70's
+                              snapshot and verifies SAC400 is identical. Usage in Program.cs. Expect ALL PASS 10/10.
   CMB_INVENTORY.txt           Lists every database object and C# place that reads invoices by booking.
 
 Undo

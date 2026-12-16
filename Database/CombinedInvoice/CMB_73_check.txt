@@ -1,0 +1,116 @@
+-- =====================================================================================================================
+-- CMB_73 check: dbo.WN_RecordInvoicePayment after CMB_73. NOTHING IS KEPT.
+--   Refusals are run directly: the procedure rolls its own work back. Payments that succeed run inside an outer
+--   transaction that is rolled back; a refusal inside one ends it (the procedure's ROLLBACK), which the test uses on
+--   purpose for the repeat checks. Results go to a table variable, which a rollback does not empty.
+--   Written for SAC400 data of 16 December 2026 (change the four values under "Test data" on another database):
+--     1533  approved, unpaid ordinary invoice          592  WHT invoice, paid 753,188 of a 753,187.50 net due
+--     1493  WHT invoice (WHTAmount 8,750), approved inside the test only
+-- RUN: SAC400 only (never live), the whole file as one batch. Every row must say PASS.
+-- =====================================================================================================================
+SET NOCOUNT ON;
+
+-- Test data
+DECLARE @Ord INT = 1533, @WhtPaid INT = 592, @Wht INT = 1493;
+DECLARE @Ref NVARCHAR(100) = N'CMB73-TEST-' + CONVERT(NVARCHAR(36), NEWID());
+
+DECLARE @R TABLE (No INT, Test NVARCHAR(200), Expected NVARCHAR(300), Actual NVARCHAR(400),
+                  Result AS (CASE WHEN Actual LIKE Expected THEN 'PASS' ELSE 'FAIL' END));
+DECLARE @Out TABLE (IsSuccessful INT, Message NVARCHAR(200), PaidTotal DECIMAL(18,4), StatusId INT);
+DECLARE @Msg NVARCHAR(400), @PaidStatus INT, @PartialStatus INT, @PaymentsBefore INT, @Snap NVARCHAR(200);
+SELECT @PaidStatus = MIN(CASE WHEN LTRIM(RTRIM(Description)) = 'Paid' THEN Id END),
+       @PartialStatus = MIN(CASE WHEN LTRIM(RTRIM(Description)) = 'Partial' THEN Id END) FROM dbo.OrderStatus;
+SELECT @PaymentsBefore = COUNT(*) FROM dbo.WN_Payments;
+SELECT @Snap = CONCAT(StatusId, '|', CAST(PaidTotal AS DECIMAL(18,2))) FROM dbo.WN_Invoices WHERE Id = @Ord;
+DECLARE @Outstanding DECIMAL(18,2) = (SELECT ROUND(GrandTotal - ISNULL(PaidTotal, 0), 2) FROM dbo.WN_Invoices WHERE Id = @Ord);
+
+-- 1-4: refusals, run directly (nothing is written)
+BEGIN TRY EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @WhtPaid, @PaidAmount = 100, @PaymentMethod = N'Cash'; SET @Msg = N'(accepted)'; END TRY
+BEGIN CATCH SET @Msg = ERROR_MESSAGE(); END CATCH;
+INSERT @R (No, Test, Expected, Actual) VALUES (1, N'WHT invoice paid net of WHT counts as fully paid', N'This invoice is already fully paid.', @Msg);
+
+DECLARE @TooMuch DECIMAL(18,4) = @Outstanding + 1;
+BEGIN TRY EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @Ord, @PaidAmount = @TooMuch, @PaymentMethod = N'Cash'; SET @Msg = N'(accepted)'; END TRY
+BEGIN CATCH SET @Msg = ERROR_MESSAGE(); END CATCH;
+INSERT @R (No, Test, Expected, Actual) VALUES (2, N'More than is owed is refused', N'The amount % is more than the % still owed on this invoice.', @Msg);
+
+BEGIN TRY EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @Ord, @PaidAmount = 100, @PaymentMethod = N'Bitcoin'; SET @Msg = N'(accepted)'; END TRY
+BEGIN CATCH SET @Msg = ERROR_MESSAGE(); END CATCH;
+INSERT @R (No, Test, Expected, Actual) VALUES (3, N'Unknown method is refused', N'Unknown payment method "Bitcoin".', @Msg);
+
+BEGIN TRY EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @Ord, @PaidAmount = 0; SET @Msg = N'(accepted)'; END TRY
+BEGIN CATCH SET @Msg = ERROR_MESSAGE(); END CATCH;
+INSERT @R (No, Test, Expected, Actual) VALUES (4, N'Zero amount is refused', N'Payment amount must be greater than 0.', @Msg);
+
+-- 5-9: payments that succeed, each inside a transaction that is rolled back
+DECLARE @M TABLE (Sent NVARCHAR(50), Code NVARCHAR(30));
+INSERT @M VALUES (N'Cash', N'Cash'), (N'Bank Transfer', N'BankTransfer'), (N'Cheque', N'Cheque'), (N'Credit Card', N'Card'), (N'Online', N'Online');
+DECLARE @Sent NVARCHAR(50), @Code NVARCHAR(30), @No INT = 5, @Got NVARCHAR(30);
+DECLARE m CURSOR LOCAL FAST_FORWARD FOR SELECT Sent, Code FROM @M;
+OPEN m; FETCH NEXT FROM m INTO @Sent, @Code;
+WHILE @@FETCH_STATUS = 0
+BEGIN
+    BEGIN TRANSACTION;
+    EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @Ord, @PaidAmount = 1000, @PaymentMethod = @Sent, @TransactionRef = @Ref;
+    SELECT TOP 1 @Got = pm.Code FROM dbo.WN_Payments p JOIN dbo.WN_PaymentMethods pm ON pm.Id = p.PaymentMethodId
+    WHERE p.InvoiceId = @Ord AND p.TransactionRef = @Ref ORDER BY p.Id DESC;
+    ROLLBACK TRANSACTION;
+    INSERT @R (No, Test, Expected, Actual) VALUES (@No, N'Method "' + @Sent + N'" is saved', @Code, ISNULL(@Got, N'(none)'));
+    SET @No += 1; SET @Got = NULL;
+    FETCH NEXT FROM m INTO @Sent, @Code;
+END;
+CLOSE m; DEALLOCATE m;
+
+-- 10-11: a WHT invoice is Paid once the net (total less WHT) is paid; one rupee short is Partial
+DECLARE @WhtDue DECIMAL(18,2) = (SELECT ROUND(GrandTotal, 2) - ROUND(WHTAmount, 2) - ISNULL(PaidTotal, 0) FROM dbo.WN_Invoices WHERE Id = @Wht);
+DECLARE @Short DECIMAL(18,2) = @WhtDue - 1;
+BEGIN TRANSACTION;
+UPDATE dbo.WN_Invoices SET ApprovalStatus = 'Approved' WHERE Id = @Wht;
+INSERT @Out EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @Wht, @PaidAmount = @Short, @PaymentMethod = N'Bank Transfer';
+ROLLBACK TRANSACTION;
+INSERT @R (No, Test, Expected, Actual) SELECT 10, N'WHT invoice, net less 1: Partial', CONCAT(@PartialStatus, ''), CONCAT(StatusId, '') FROM @Out;
+DELETE @Out;
+BEGIN TRANSACTION;
+UPDATE dbo.WN_Invoices SET ApprovalStatus = 'Approved' WHERE Id = @Wht;
+INSERT @Out EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @Wht, @PaidAmount = @WhtDue, @PaymentMethod = N'Bank Transfer';
+ROLLBACK TRANSACTION;
+INSERT @R (No, Test, Expected, Actual) SELECT 11, N'WHT invoice, the net paid: Paid', CONCAT(@PaidStatus, ''), CONCAT(StatusId, '') FROM @Out;
+DELETE @Out;
+
+-- 12: the same reference twice on one invoice (a later amount, so it is not caught as a double click)
+BEGIN TRY
+    BEGIN TRANSACTION;
+    EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @Ord, @PaidAmount = 1000, @PaymentMethod = N'Cheque', @TransactionRef = @Ref;
+    EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @Ord, @PaidAmount = 2000, @PaymentMethod = N'Cheque', @TransactionRef = @Ref;
+    SET @Msg = N'(accepted)';
+    ROLLBACK TRANSACTION;
+END TRY
+BEGIN CATCH SET @Msg = ERROR_MESSAGE(); IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; END CATCH;
+INSERT @R (No, Test, Expected, Actual) VALUES (12, N'Same reference twice is refused', N'A payment with reference "' + @Ref + N'" is already recorded on this invoice.', @Msg);
+
+-- 13: a double click (same amount, no reference)
+BEGIN TRY
+    BEGIN TRANSACTION;
+    EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @Ord, @PaidAmount = 1000, @PaymentMethod = N'Cash';
+    EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @Ord, @PaidAmount = 1000, @PaymentMethod = N'Cash';
+    SET @Msg = N'(accepted)';
+    ROLLBACK TRANSACTION;
+END TRY
+BEGIN CATCH SET @Msg = ERROR_MESSAGE(); IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION; END CATCH;
+INSERT @R (No, Test, Expected, Actual) VALUES (13, N'Same amount twice within 2 minutes is refused', N'The same amount was recorded on this invoice less than 2 minutes ago.%', @Msg);
+
+-- 14: two different part payments are both accepted
+DELETE @Out;
+BEGIN TRANSACTION;
+INSERT @Out EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @Ord, @PaidAmount = 1000, @PaymentMethod = N'Cash';
+INSERT @Out EXEC dbo.WN_RecordInvoicePayment @InvoiceId = @Ord, @PaidAmount = 2500, @PaymentMethod = N'Cash';
+ROLLBACK TRANSACTION;
+INSERT @R (No, Test, Expected, Actual) SELECT 14, N'Two different part payments both recorded', N'2|' + CONCAT(@PartialStatus, ''), CONCAT(COUNT(*), '|', MAX(StatusId)) FROM @Out;
+
+-- 15: nothing kept
+INSERT @R (No, Test, Expected, Actual)
+SELECT 15, N'Nothing kept (payments count, invoice status|paid)', CONCAT(@PaymentsBefore, ' ', @Snap),
+       CONCAT((SELECT COUNT(*) FROM dbo.WN_Payments), ' ', (SELECT CONCAT(StatusId, '|', CAST(PaidTotal AS DECIMAL(18,2))) FROM dbo.WN_Invoices WHERE Id = @Ord));
+
+SELECT No, Result, Test, Expected, Actual FROM @R ORDER BY No;
+SELECT @@TRANCOUNT AS OpenTransactions, (SELECT ApprovalStatus FROM dbo.WN_Invoices WHERE Id = @Wht) AS WhtInvoiceApproval;
