@@ -32,6 +32,9 @@ namespace WorkNest.Application.Services.CombinedInvoices
         public int? WhtTaxId { get; init; }
         /// <summary>The receivable account WN_Invoices_Insert would use (build plan 2.3); null when it cannot be found.</summary>
         public int? ReceivableAccountId { get; init; }
+        /// <summary>The exit date of the booking's issued notice (the latest WN_NoticePeriods row with Status 'Issued'), if any. As the
+        /// billing job: a rent period that starts after it is not billed, so the booking is not put on that month's combined invoice.</summary>
+        public DateTime? NoticeExitDate { get; init; }
     }
 
     /// <summary>The two controls: the system switch (WN_BillingSettings CombineInvoices) and the customer's "keep invoices separate" option.</summary>
@@ -125,6 +128,7 @@ namespace WorkNest.Application.Services.CombinedInvoices
             if (!c.HasRentSchedule) return $"{b} has no rent schedule.";
             if (!c.FirstInvoiceMade) return $"{b} has not had its first invoice yet.";
             if (c.NextPeriodStart == null || c.NextPeriodEnd == null) return $"{b} has nothing left to bill.";
+            if (LeavesBefore(c, c.NextPeriodStart.Value)) return $"{b} is under notice and leaves on {Day(c.NoticeExitDate!.Value)}, before its next rent month.";
             if (c.ReceivableAccountId is not > 0) return $"{b} has no receivable account.";
             return null;
         }
@@ -206,6 +210,8 @@ namespace WorkNest.Application.Services.CombinedInvoices
                         : o.ReceivableAccountId != me.ReceivableAccountId ? $"{b} posts to a different receivable account from this booking."
                         : EndsBefore(o, from) ? $"{b} ends before {MonthName(from)}."
                         : EndsBefore(me, from) ? $"This booking ends before {MonthName(from)}, when it would join {b.ToLowerInvariant()}."
+                        : LeavesBefore(o, from) ? $"{b} is under notice and leaves before {MonthName(from)}."
+                        : LeavesBefore(me, from) ? $"This booking is under notice and leaves before {MonthName(from)}, when it would join {b.ToLowerInvariant()}."
                         : null;
                 }
                 if (why == null) with.Add(new CombineForecastPart(o.BookingId, from)); else leftOut.Add(new CombineExclusion(o.BookingId, why));
@@ -230,12 +236,17 @@ namespace WorkNest.Application.Services.CombinedInvoices
             if (string.Equals(c.BookingKind?.Trim(), "DayPass", StringComparison.OrdinalIgnoreCase)) return $"{name} is a day pass.";
             if (!c.HasRentSchedule) return $"{name} has no rent schedule.";
             if (nextMonth == null) return c.FirstInvoiceMade ? $"{name} has nothing left to bill." : $"{name}'s first invoice bills its whole term.";
+            if (LeavesBefore(c, nextMonth.Value)) return $"{name} is under notice and leaves on {Day(c.NoticeExitDate!.Value)}, before its next rent month.";
             if (c.ReceivableAccountId is not > 0) return $"{name} has no receivable account.";
             return null;
         }
 
         /// <summary>The booking has ended by the start of <paramref name="month"/>, so it is not billed for that month.</summary>
         private static bool EndsBefore(CombineCandidate c, DateTime month) => c.EndOn is { } e && e.Date < month;
+
+        /// <summary>Under an issued notice whose exit date is before <paramref name="periodStart"/>: the billing job does not bill that period
+        /// (WN_Billing_GetDueBookings and RecurringBillingRun), so neither does a combined invoice.</summary>
+        private static bool LeavesBefore(CombineCandidate c, DateTime periodStart) => c.NoticeExitDate is { } x && x.Date < periodStart.Date;
 
         /// <summary>"#592 and #598 from April 2027", or "#592 from April 2027 and #598 from May 2027".</summary>
         public static string WithText(IReadOnlyList<CombineForecastPart> parts)
@@ -250,6 +261,7 @@ namespace WorkNest.Application.Services.CombinedInvoices
         private static string Code(CombineCandidate c) => (c.CustomerCode ?? "").Trim();
         private static DateTime MonthOf(DateTime d) => new(d.Year, d.Month, 1);
         private static string MonthName(DateTime m) => m.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
+        private static string Day(DateTime d) => d.ToString("d MMM yyyy", CultureInfo.InvariantCulture);
         private static string Cycle(int months) => months == 1 ? "every month" : $"every {months} months";
     }
 }

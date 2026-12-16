@@ -124,7 +124,9 @@ namespace WorkNest.Infrastructure.Repositories
                        CASE WHEN bnx.PeriodStart IS NOT NULL THEN bnx.PeriodEnd ELSE rnx.PeriodEnd END AS NextPeriodEnd,
                        ISNULL(NULLIF(b.BillingPeriodMonths, 0), 3) AS BillingCycleMonths,
                        CAST(ISNULL(b.SendWHTInvoice, 0) AS INT) AS SendsWhtInvoice, b.WHTaxId,
-                       {receivable} AS ReceivableAccountId
+                       {receivable} AS ReceivableAccountId,
+                       (SELECT TOP 1 np.ExitDate FROM dbo.WN_NoticePeriods np WITH (NOLOCK)
+                         WHERE np.BookingId = b.Id AND np.Status = 'Issued' AND np.ExitDate IS NOT NULL ORDER BY np.Id DESC) AS NoticeExitDate
                 FROM dbo.WN_Bookings b WITH (NOLOCK)
                 LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
                 LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
@@ -172,7 +174,8 @@ namespace WorkNest.Infrastructure.Repositories
                     BillingCycleMonths = Convert.ToInt32(r["BillingCycleMonths"]),
                     SendsWhtInvoice = Convert.ToInt32(r["SendsWhtInvoice"]) == 1,
                     WhtTaxId = IntN(r["WHTaxId"]),
-                    ReceivableAccountId = IntN(r["ReceivableAccountId"])
+                    ReceivableAccountId = IntN(r["ReceivableAccountId"]),
+                    NoticeExitDate = DateN(r["NoticeExitDate"])
                 });
             }
             return list;

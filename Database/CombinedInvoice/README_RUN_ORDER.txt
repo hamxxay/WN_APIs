@@ -128,6 +128,10 @@ Checks (they change nothing or roll everything back, except CMB_47 to CMB_62 and
   CMB_69_integrity_check\     A C# console test of the combined-invoice checks 16 - 19 in Database\Diagnostics_Invoice_Integrity.txt
                               (step 4.7). SAC400 ONLY; one transaction, always rolled back. See the README inside. Expect ALL PASS 15/15.
                               The Diagnostics file is read-only and is not a deploy script: run it after any test that makes an invoice.
+  CMB_70_phase5_check\        Phase 5: the whole feature end to end through the real API, in the test process (no script to deploy).
+                              SAC400 ONLY: it COMMITS while it runs (test customers, bookings, invoices, payments), then restores every
+                              application table from its own copy and verifies SAC400 is identical. See the README inside and
+                              Tasks/combined_invoice_test_results.md. Expect ALL PASS 88/88.
   CMB_INVENTORY.txt           Lists every database object and C# place that reads invoices by booking.
 
 Undo

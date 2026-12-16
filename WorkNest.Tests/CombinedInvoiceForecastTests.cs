@@ -113,6 +113,20 @@ public class CombinedInvoiceForecastTests
     }
 
     [Fact]
+    public void A_booking_under_notice_is_not_combined_after_its_exit_date()
+    {
+        var noticed = B(598, "2027-03-01") with { NoticeExitDate = new DateTime(2027, 1, 14) };
+        Assert.Equal("Not combined: Booking #598 is under notice and leaves on 14 Jan 2027, before its next rent month.",
+            F(592, On, null, B(592, "2027-03-01"), noticed).Message);
+        Assert.Equal("This booking is under notice and leaves on 14 Jan 2027, before its next rent month.",
+            F(598, On, null, B(592, "2027-03-01"), noticed).Message);
+        Assert.Equal("Not combined: Booking #598 is under notice and leaves before May 2027.",
+            F(700, On, new() { [700] = new DateTime(2027, 5, 1) }, B(598, "2027-04-01") with { NoticeExitDate = new DateTime(2027, 4, 20) }, B(700, "2027-02-01", invoiced: false)).Message);
+        Assert.Equal("This booking's monthly invoice will be combined with #598 from March 2027.",
+            F(592, On, null, B(592, "2027-03-01"), B(598, "2027-03-01") with { NoticeExitDate = new DateTime(2027, 3, 1) }).Message);
+    }
+
+    [Fact]
     public void Several_bookings_from_different_months_are_each_named()
     {
         var f = F(592, On, null, B(592, "2027-03-01"), B(598, "2027-04-01"), B(601, "2027-05-01"));

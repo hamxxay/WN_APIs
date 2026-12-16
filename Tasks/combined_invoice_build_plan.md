@@ -811,6 +811,24 @@ Add these to `Database/Diagnostics_Invoice_Integrity.txt`, read-only:
 
 SAC400 is the test environment. **Nothing reaches `main` until every test below has passed on SAC400 and the owner has reviewed the results.** Testing is not only at the end: every phase is tested on SAC400 before the next one starts (each "Done when"). This phase tests everything together.
 
+> **Status 2026-12-16: 5.1–5.7 done on SAC400. 5.8 and the owner's review are still open.** Full record: `Tasks/combined_invoice_test_results.md`.
+> - **`CMB_70_phase5_check`: ALL PASS 88/88.** It runs the real API in the test process against SAC400.
+>   - Nothing leaves the machine: e-mail, doors and EzPay are fakes, and door runs are rolled back.
+>   - Two passes: switch off, then switch on with customers A–E and 17 bookings made through the real quotation-to-booking path.
+>   - SAC400 is copied first and restored after each pass, then verified identical.
+>   - Tests 5, 28, 36 and 37 are covered by the earlier harnesses. Tests 12 and 14 are covered by unit tests: the day pass cannot be saved on SAC400 (finding F1), and no booking has a transfer credit.
+> - **Defect found and fixed (test 34):** the combining rules ignored an issued notice. The fix:
+>   - `CombineCandidate.NoticeExitDate`, read in `CombinedInvoiceRepository` as the billing job reads it;
+>   - `CombinedInvoiceRules` leaves a booking out of a month that starts after the exit date, in both `Decide` and `Forecast`.
+>
+>   Retested with 3 new unit tests, CMB_70, and the regression harnesses.
+> - **Corrections to the test list below**, following the agreed rules:
+>   - 19: pressing again bills the next month, as for any booking with a rent schedule.
+>   - 21: after a failed combined invoice, the booking is billed on its own (2.x: billing never stops).
+>   - 30: "cancelled" is status 40, as `WN_Invoices_CancelById` writes.
+>   - 15: a WHT invoice's voucher has no WHT debit line, for an ordinary WHT invoice as well.
+>   - 24: a monthly invoice cannot be left part-paid through the API, because a part payment pays the whole Room Rent head.
+
 ### 5.1 How tests are run and recorded
 - Test customers and bookings are made on SAC400 through the normal screens and API (quotation, agreement, conversion), not by inserting rows by hand, so the test follows the real path.
 - For every test, record in `Tasks/combined_invoice_test_results.md`:

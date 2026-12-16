@@ -90,6 +90,23 @@ public class CombinedInvoiceRulesTests
     }
 
     [Fact]
+    public void BookingUnderNotice_LeavingBeforeTheMonth_IsLeftOut()
+    {
+        // As the billing job: a period that starts after the notice exit date is not billed, so not combined either.
+        var d = Decide(546, C(546), C(547) with { NoticeExitDate = new DateTime(2026, 12, 31) });
+        Assert.Equal(new[] { 546 }, d.BookingIds);
+        Assert.Equal("Booking #547 is under notice and leaves on 31 Dec 2026, before its next rent month.", ReasonFor(d, 547));
+    }
+
+    [Fact]
+    public void BookingUnderNotice_LeavingInsideTheMonth_StillCombines()
+    {
+        var d = Decide(546, C(546), C(547) with { NoticeExitDate = new DateTime(2027, 1, 1) });
+        Assert.Equal(new[] { 546, 547 }, d.BookingIds);
+        Assert.Equal(new[] { 546, 547 }, Decide(546, C(546), C(547) with { NoticeExitDate = new DateTime(2027, 1, 14) }).BookingIds);
+    }
+
+    [Fact]
     public void SameCustomerCode_IgnoresCaseAndSpaces()
     {
         var d = Decide(546, C(546), C(547) with { CustomerCode = " wn00003 " });
