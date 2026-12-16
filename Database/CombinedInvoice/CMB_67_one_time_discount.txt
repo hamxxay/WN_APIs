@@ -26,7 +26,9 @@
 --   lines and the per-share voucher (CMB_42) all agree; WN_UpdateInvoiceBreakdown keeps the figures (its "preserve one-time discount"
 --   step sees the discount already in DiscountTotal). A booking with TWO or more matching discounts is still billed on its own:
 --   WN_Invoices_Insert would claim its second one against the whole combined invoice.
--- Needs CMB_01, CMB_02 and CMB_43. Nothing uses these objects until the API with step 4.6 is deployed; the API checks they exist and
+-- Needs CMB_01, CMB_02, CMB_43 and the one-time discounts module (table dbo.WN_OneTimeDiscounts, Database/Invoicing/OTD_01).
+--   Where that table is missing the file stops at its guard and creates nothing: the API then bills without this step, so skip CMB_67.
+--   Nothing uses these objects until the API with step 4.6 is deployed; the API checks they exist and
 --   otherwise keeps billing a booking with a discount waiting on its own.
 --
 -- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file with QUOTED_IDENTIFIER ON and ANSI_NULLS ON (sqlcmd -I,
@@ -35,17 +37,29 @@
 --   DROP PROCEDURE dbo.WN_CombinedInvoice_FinishOneTimeDiscount; DROP PROCEDURE dbo.WN_CombinedInvoice_ClaimOneTimeDiscount;
 --   DROP FUNCTION dbo.WN_CombinedInvoice_PendingOneTimeDiscounts;
 -- =====================================================================================================================
+-- Guard: no dbo.WN_OneTimeDiscounts, no CMB_67. SET NOEXEC ON skips every batch below until SET NOEXEC OFF at the end, so the
+--   two procedures are not made either (they would be, and would break every combined invoice: the API calls the claim one).
+SET NOEXEC OFF;
+GO
+IF OBJECT_ID(N'dbo.WN_OneTimeDiscounts', N'U') IS NULL
+BEGIN
+    RAISERROR(N'CMB_67 skipped: dbo.WN_OneTimeDiscounts does not exist on this database, so one-time discounts are not installed here and CMB_67 is not needed. Nothing was created.', 16, 1);
+    SET NOEXEC ON;
+END;
+GO
 -- Before
 SELECT n.name AS [object], CASE WHEN OBJECT_ID(N'dbo.' + n.name) IS NULL THEN 'missing' ELSE 'exists' END AS [state]
   FROM (VALUES (N'WN_CombinedInvoice_PendingOneTimeDiscounts'), (N'WN_CombinedInvoice_ClaimOneTimeDiscount'), (N'WN_CombinedInvoice_FinishOneTimeDiscount')) n(name);
 GO
 -- CMB_67: the booking's pending one-time discounts that WN_Invoices_Insert step 13.0 would match for a bill of these months.
-CREATE OR ALTER FUNCTION dbo.WN_CombinedInvoice_PendingOneTimeDiscounts (@BookingId INT, @PeriodStart DATE, @PeriodEnd DATE)
+-- Made through EXEC: an inline function binds its tables when created, so even under SET NOEXEC ON its CREATE would fail (Msg 208)
+--   where dbo.WN_OneTimeDiscounts is missing; as text it is never compiled then.
+EXEC (N'CREATE OR ALTER FUNCTION dbo.WN_CombinedInvoice_PendingOneTimeDiscounts (@BookingId INT, @PeriodStart DATE, @PeriodEnd DATE)
 RETURNS TABLE
 AS
 RETURN
 SELECT otd.Id, otd.AppliesTo, otd.TargetInvoiceId, otd.TargetMonth, otd.DiscountType, otd.DiscountValue, otd.Reason, n.Seq AS CurrentInvoiceSeq,
-       ROW_NUMBER() OVER (ORDER BY CASE WHEN otd.AppliesTo = 'Invoice' THEN 0 ELSE 1 END, otd.Id) AS Pick
+       ROW_NUMBER() OVER (ORDER BY CASE WHEN otd.AppliesTo = ''Invoice'' THEN 0 ELSE 1 END, otd.Id) AS Pick
   FROM dbo.WN_OneTimeDiscounts otd
  CROSS APPLY (SELECT COUNT(*) + 1 AS Seq
                 FROM dbo.WN_vw_InvoiceBookings v
@@ -54,11 +68,11 @@ SELECT otd.Id, otd.AppliesTo, otd.TargetInvoiceId, otd.TargetMonth, otd.Discount
                  AND ISNULL(v.IsCustom, 0) = 0
                  AND ISNULL(v.StatusId, 0) NOT IN (5, 40, 86)) n
  WHERE otd.BookingId = @BookingId
-   AND otd.Status = 'Pending'
-   AND ((otd.AppliesTo = 'Invoice' AND (otd.TargetInvoiceId IS NULL OR otd.TargetInvoiceId = n.Seq))
-        OR (otd.AppliesTo = 'Month' AND @PeriodStart IS NOT NULL
+   AND otd.Status = ''Pending''
+   AND ((otd.AppliesTo = ''Invoice'' AND (otd.TargetInvoiceId IS NULL OR otd.TargetInvoiceId = n.Seq))
+        OR (otd.AppliesTo = ''Month'' AND @PeriodStart IS NOT NULL
             AND otd.TargetMonth <= @PeriodEnd
-            AND EOMONTH(otd.TargetMonth) >= @PeriodStart));
+            AND EOMONTH(otd.TargetMonth) >= @PeriodStart))');
 GO
 -- CMB_67: claim one booking's one-time discount for its share of a combined invoice (amount as WN_Invoices_Insert step 13.0).
 CREATE OR ALTER PROCEDURE dbo.WN_CombinedInvoice_ClaimOneTimeDiscount
@@ -237,6 +251,8 @@ BEGIN
     INSERT INTO dbo.WN_AuditLog (EntityName, RecordId, Operation, OldValues, NewValues, ChangedByUserId, ChangedByUserEmail, ChangedAt, SourceApp)
     VALUES (N'WN_OneTimeDiscounts', CAST(@OtdId AS NVARCHAR(64)), 'U', @OtdOldJson, @OtdNewJson, ISNULL(@Actor, -1), @AuditEmailStr, @AppliedAt, @AuditSrc);
 END;
+GO
+SET NOEXEC OFF;
 GO
 -- After
 SELECT n.name AS [object], CASE WHEN OBJECT_ID(N'dbo.' + n.name) IS NULL THEN 'missing' ELSE 'exists' END AS [state]

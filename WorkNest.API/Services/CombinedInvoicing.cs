@@ -305,7 +305,9 @@ namespace WorkNest.API.Services
                 // finds none left for the header booking; the share (and so the sums) carry it from here on. A booking with two or more waiting
                 // was left out (DatabaseProblemAsync).
                 var otds = new List<(int BookingId, int OtdId)>();
-                if (Convert.ToInt32(await ScalarAsync(conn, tx, "SELECT CASE WHEN OBJECT_ID(N'dbo.WN_CombinedInvoice_ClaimOneTimeDiscount', N'P') IS NULL THEN 0 ELSE 1 END;", ct)) == 1)
+                // The table too: a CMB_67 run on a database without one-time discounts could leave the procedure behind, failing every bill.
+                if (Convert.ToInt32(await ScalarAsync(conn, tx, @"SELECT CASE WHEN OBJECT_ID(N'dbo.WN_OneTimeDiscounts', N'U') IS NULL
+                        OR OBJECT_ID(N'dbo.WN_CombinedInvoice_ClaimOneTimeDiscount', N'P') IS NULL THEN 0 ELSE 1 END;", ct)) == 1)
                 {
                     for (int i = 0; i < shares.Count; i++)
                     {
