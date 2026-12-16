@@ -2379,33 +2379,34 @@ WHERE q.Id = @Id";
             return await ReadAll(r);
         }
 
-        public async Task<IDictionary<string, object?>> InsertPaymentAsync(int userId, int? bookingId, byte paymentMethodId, decimal amount, string? notes, int? createdById)
+        public async Task<(int InvoiceId, string? InvoiceNumber, decimal AmountDue, DateTime? DueOn)?> GetBookingOpenInvoiceDbAsync(int bookingId)
         {
+            // The oldest open invoice is paid first. Net due as WN_RecordInvoicePayment (CMB_73) and One Bill: GrandTotal less
+            // WHT (WHTAmount, or WHTRate% of a type 6 invoice without it) less what is paid. 40 = deleted, 86 = cancelled.
+            const string sql = @"
+                SELECT TOP 1 i.Id, i.InvoiceNumber, i.DueOn,
+                       ROUND(ISNULL(i.GrandTotal, 0), 2)
+                       - CASE WHEN ISNULL(i.WHTAmount, 0) > 0 THEN ROUND(i.WHTAmount, 2)
+                              WHEN i.InvoiceTypeId = 6 THEN ROUND(ROUND(ISNULL(i.GrandTotal, 0), 2) * (ISNULL(i.WHTRate, 0) / 100.0), 2)
+                              ELSE 0 END
+                       - ISNULL(i.PaidTotal, 0) AS AmountDue
+                FROM dbo.WN_Invoices i WITH (NOLOCK)
+                WHERE i.BookingId = @BookingId
+                  AND ISNULL(i.StatusId, 0) NOT IN (40, 86)
+                  AND ISNULL(NULLIF(i.ApprovalStatus, ''), 'Approved') = 'Approved'
+                  AND ROUND(ISNULL(i.GrandTotal, 0), 2)
+                      - CASE WHEN ISNULL(i.WHTAmount, 0) > 0 THEN ROUND(i.WHTAmount, 2)
+                             WHEN i.InvoiceTypeId = 6 THEN ROUND(ROUND(ISNULL(i.GrandTotal, 0), 2) * (ISNULL(i.WHTRate, 0) / 100.0), 2)
+                             ELSE 0 END
+                      - ISNULL(i.PaidTotal, 0) >= 1
+                ORDER BY i.Id;";
             await using var c = await Open();
-            await using var cmd = SP("dbo.WN_Payments_Insert", c);
-            cmd.Parameters.AddWithValue("@UserId", userId);
-            cmd.Parameters.AddWithValue("@BookingId", (object?)bookingId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@PaymentMethodId", paymentMethodId);
-            cmd.Parameters.AddWithValue("@Amount", amount);
-            cmd.Parameters.AddWithValue("@Notes", (object?)notes ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@CreatedById", (object?)createdById ?? DBNull.Value);
+            await using var cmd = new SqlCommand(sql, c);
+            cmd.Parameters.AddWithValue("@BookingId", bookingId);
             await using var r = await cmd.ExecuteReaderAsync();
-            if (await r.ReadAsync()) return ToDict(r);
-            return new Dictionary<string, object?>();
-        }
-
-        public async Task<IDictionary<string, object?>> GenerateVoucherAsync(int userId, int? bookingId, decimal amount, DateTime expiresOn, int? createdById)
-        {
-            await using var c = await Open();
-            await using var cmd = SP("dbo.WN_Payments_GenerateVoucher", c);
-            cmd.Parameters.AddWithValue("@UserId", userId);
-            cmd.Parameters.AddWithValue("@BookingId", (object?)bookingId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@Amount", amount);
-            cmd.Parameters.AddWithValue("@ExpiresOn", expiresOn);
-            cmd.Parameters.AddWithValue("@CreatedById", (object?)createdById ?? DBNull.Value);
-            await using var r = await cmd.ExecuteReaderAsync();
-            if (await r.ReadAsync()) return ToDict(r);
-            return new Dictionary<string, object?>();
+            if (!await r.ReadAsync()) return null;
+            return (r.GetInt32(0), r.IsDBNull(1) ? null : r.GetString(1), Convert.ToDecimal(r.GetValue(3)),
+                    r.IsDBNull(2) ? null : Convert.ToDateTime(r.GetValue(2)));
         }
 
         public async Task UpdatePaymentStatusAsync(int id, byte statusId, int? updatedById)

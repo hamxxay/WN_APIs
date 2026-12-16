@@ -29,28 +29,6 @@ namespace WorkNest.Application.Services
             return ApiResponse.Ok(payment);
         }
 
-        public async Task<ApiResponse> CreatePaymentAsync(PaymentCreateRequest request, string userEmail)
-        {
-            var userRow = await _db.GetUserByEmailAsync(userEmail);
-            if (userRow is null) return ApiResponse.Fail("User not found");
-            var userId = Convert.ToInt32(userRow["Id"]);
-
-            var result = await _db.InsertPaymentAsync(userId, request.BookingId,
-                request.PaymentMethodId, request.Amount, request.Notes, userId);
-            return ApiResponse.Ok(result, "Payment created.");
-        }
-
-        public async Task<ApiResponse> GenerateVoucherAsync(VoucherGenerateRequest request, string userEmail)
-        {
-            var userRow = await _db.GetUserByEmailAsync(userEmail);
-            if (userRow is null) return ApiResponse.Fail("User not found");
-            var userId = Convert.ToInt32(userRow["Id"]);
-
-            var result = await _db.GenerateVoucherAsync(userId, request.BookingId,
-                request.Amount, request.ExpiresOn, userId);
-            return ApiResponse.Ok(result, "Voucher generated.");
-        }
-
         public async Task<ApiResponse> UpdatePaymentStatusAsync(int id, byte statusId, int? actorId)
         {
             await _db.UpdatePaymentStatusAsync(id, statusId, actorId);
@@ -61,19 +39,6 @@ namespace WorkNest.Application.Services
         {
             await _db.DeletePaymentAsync(id);
             return ApiResponse.Ok("Payment deleted.");
-        }
-
-        public async Task<ApiResponse> CreateAdvanceInvoiceAsync(AdvanceInvoiceRequest request, string userEmail)
-        {
-            var userRow = await _db.GetUserByEmailAsync(userEmail);
-            if (userRow is null) return ApiResponse.Fail("User not found");
-            var userId = Convert.ToInt32(userRow["Id"]);
-
-            var result = await _db.InsertPaymentAsync(
-                userId, request.BookingId, request.PaymentMethodId,
-                request.Amount, request.Notes ?? "Advance invoice", userId);
-
-            return ApiResponse.Ok(result, "Advance invoice created.");
         }
     }
 }

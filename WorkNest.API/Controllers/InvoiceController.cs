@@ -958,22 +958,6 @@ namespace WorkNest.API.Controllers
             }
         }
 
-        [HttpPost("api/invoice/advance")]
-        [Authorize(Roles = StaffRoles)]
-        public async Task<IActionResult> CreateAdvance([FromBody] AdvanceInvoiceRequest request)
-        {
-            var email = ResolveUserEmail();
-            if (string.IsNullOrWhiteSpace(email))
-                return Unauthorized(new { isSuccessful = false, message = "User identity required" });
-
-            if (!await RecordScopeAttribute.AllowsAsync(HttpContext, RecordKind.Booking, request.BookingId.ToString()))
-                return NotFound(new { isSuccessful = false, message = "Booking not found." });
-
-            var result = await _payments.CreateAdvanceInvoiceAsync(request, email);
-            if (!result.IsSuccessful) return BadRequest(result);
-            return StatusCode(201, result);
-        }
-
         [HttpPost("api/invoice")]
         [Authorize(Roles = StaffRoles)]
         public async Task<IActionResult> CreateCustomInvoice([FromBody] CreateCustomInvoiceDto req)

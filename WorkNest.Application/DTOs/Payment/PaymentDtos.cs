@@ -1,31 +1,8 @@
 namespace WorkNest.Application.DTOs.Payment
 {
-    public class VoucherGenerateRequest
-    {
-        public int BookingId { get; set; }
-        public decimal Amount { get; set; }
-        public DateTime ExpiresOn { get; set; }
-    }
-
-    public class PaymentCreateRequest
-    {
-        public int? BookingId { get; set; }
-        public byte PaymentMethodId { get; set; }
-        public decimal Amount { get; set; }
-        public string? Notes { get; set; }
-    }
-
     public class PaymentStatusUpdateRequest
     {
         public byte StatusId { get; set; }
-    }
-
-    public class AdvanceInvoiceRequest
-    {
-        public int BookingId { get; set; }
-        public decimal Amount { get; set; }
-        public byte PaymentMethodId { get; set; }
-        public string? Notes { get; set; }
     }
 
     public class AdvanceInvoiceMonthDto

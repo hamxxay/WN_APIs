@@ -138,14 +138,6 @@ namespace WorkNest.API.Controllers
             return Ok(result);
         }
 
-        [HttpPost("api/payment")]
-        public async Task<IActionResult> Create([FromBody] PaymentCreateRequest request)
-        {
-            var (userEmail, error) = await ResolveCallerForBookingAsync(request?.BookingId);
-            if (error != null) return error;
-            return StatusCode(201, await _payments.CreatePaymentAsync(request!, userEmail!));
-        }
-
         [HttpPatch("api/payment/{id:int}/status")]
         [Authorize(Roles = StaffRoles)]
         public async Task<IActionResult> UpdateStatus(
@@ -194,14 +186,35 @@ namespace WorkNest.API.Controllers
             return Ok(await _payments.DeletePaymentAsync(id));
         }
 
-        [HttpPost("api/payment/voucher/generate")]
-        public async Task<IActionResult> GenerateVoucher([FromBody] VoucherGenerateRequest request)
+        /// <summary>
+        /// The 1Bill number to pay a booking with (checkout's 1Bill tab): the One Bill number of the booking's open invoice
+        /// (approved, money still due), created on EzPay now when it should be (IOneBillService.EnsureAsync, as the invoice
+        /// PDF and e-mail do). found = false while the booking has no such invoice (a new booking: the number comes with its
+        /// invoice) or the invoice has no One Bill number (One Bill off at the location, or EzPay not reached).
+        /// The booking's owner or staff of its location only.
+        /// </summary>
+        [HttpGet("api/booking/{bookingId:int}/one-bill")]
+        public async Task<IActionResult> BookingOneBill(int bookingId)
         {
-            var (userEmail, error) = await ResolveCallerForBookingAsync(request?.BookingId);
+            var (_, error) = await ResolveCallerForBookingAsync(bookingId);
             if (error != null) return error;
-            var result = await _payments.GenerateVoucherAsync(request!, userEmail!);
-            if (!result.IsSuccessful) return NotFound(result);
-            return Ok(result);
+            var invoice = await _db.GetBookingOpenInvoiceDbAsync(bookingId);
+            if (invoice is null)
+                return Ok(ApiResponse.Ok(new { found = false },
+                    "This booking has no invoice to pay yet. Its 1Bill number comes with the invoice."));
+            var number = await _oneBill.EnsureAsync(invoice.Value.InvoiceId);
+            var data = new
+            {
+                found = !string.IsNullOrWhiteSpace(number),
+                oneBillNumber = number,
+                invoiceId = invoice.Value.InvoiceId,
+                invoiceNumber = invoice.Value.InvoiceNumber,
+                amountDue = invoice.Value.AmountDue,
+                dueOn = invoice.Value.DueOn,
+            };
+            return Ok(ApiResponse.Ok(data, data.found
+                ? "1Bill number ready."
+                : $"Invoice {invoice.Value.InvoiceNumber} has no 1Bill number yet. Pay it at the counter, or try again later."));
         }
 
         /// <summary>

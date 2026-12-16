@@ -185,8 +185,11 @@ namespace WorkNest.Application.Interfaces
         Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetPaymentsAsync(int page, int limit, string? search);
         Task<IDictionary<string, object?>?> GetPaymentSummaryAsync(int id);
         Task<IEnumerable<IDictionary<string, object?>>> GetMyPaymentsAsync(string userEmail);
-        Task<IDictionary<string, object?>> InsertPaymentAsync(int userId, int? bookingId, byte paymentMethodId, decimal amount, string? notes, int? createdById);
-        Task<IDictionary<string, object?>> GenerateVoucherAsync(int userId, int? bookingId, decimal amount, DateTime expiresOn, int? createdById);
+        /// <summary>
+        /// The booking's newest invoice still to pay (approved or needing no approval, not deleted / cancelled, net due after
+        /// WHT and payments above 0), for its One Bill number; null when there is none.
+        /// </summary>
+        Task<(int InvoiceId, string? InvoiceNumber, decimal AmountDue, DateTime? DueOn)?> GetBookingOpenInvoiceDbAsync(int bookingId);
         Task UpdatePaymentStatusAsync(int id, byte statusId, int? updatedById);
         Task DeletePaymentAsync(int id);
 
