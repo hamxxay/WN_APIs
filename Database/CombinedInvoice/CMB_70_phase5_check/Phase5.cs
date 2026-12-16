@@ -26,6 +26,8 @@ public sealed partial class Phase5
         _http = api.Staff();
     }
     public void Use(TestApi api) { _api = api; _http = api.Staff(); }
+    /// <summary>Act as another staff user (CMB_71 persist: super admin user 2, so records kept in SAC400 show a real staff creator).</summary>
+    public void ActAs(int userId) { _http = _api.Staff("super_admin", userId); }
 
     public void Test(string id, string title)
     {

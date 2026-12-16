@@ -110,6 +110,7 @@ namespace WorkNest.API.Controllers
                     if (limit <= 0) limit = 10;
                     var (rows, count) = await MultiLocationList.FetchAsync(User.ScopedLocations(locationId), page, limit,
                         (p, l, loc) => lists.GetInvoicesAsync(p, l, search, typeId, loc, filter));
+                    await PutCombinedSpacesAsync(rows);
                     return Ok(new { isSuccessful = true, data = rows, totalCount = count, page = page, limit = limit });
                 });
 
@@ -154,6 +155,7 @@ namespace WorkNest.API.Controllers
 
                 // Location-bound staff see every location they are assigned to (merged newest first).
                 var (items, totalCount) = await MultiLocationList.FetchAsync(User.ScopedLocations(locationId), page, limit, FetchPage);
+                await PutCombinedSpacesAsync(items);
 
                 return Ok(new
                 {
@@ -167,6 +169,35 @@ namespace WorkNest.API.Controllers
             catch (Exception ex)
             {
                 return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+            }
+        }
+
+        /// <summary>
+        /// Combined invoices in a list: the Space column names every booking's space with its number, "Office 345 (#592), Office 339 (#844)",
+        /// as the invoice e-mail does (<see cref="InvoiceBookingsReader.SpacesLabelForInvoiceAsync"/>), instead of only the header booking's
+        /// space. Only rows whose BookingNumbers lists more than one booking (CMB_54) are read again; every other row is left as it is.
+        /// </summary>
+        private async Task PutCombinedSpacesAsync(IEnumerable<IDictionary<string, object?>> rows)
+        {
+            static object? Get(IDictionary<string, object?> r, string key) =>
+                r.FirstOrDefault(kv => string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
+            var combined = rows.Where(r => Get(r, "BookingNumbers") is string bn && bn.Contains(',')).ToList();
+            if (combined.Count == 0) return;
+            await using var conn = await OpenConnectionAsync();
+            foreach (var row in combined)
+            {
+                if (!int.TryParse(Convert.ToString(Get(row, "Id")), out var invoiceId) || invoiceId <= 0) continue;
+                try
+                {
+                    var label = await InvoiceBookingsReader.SpacesLabelForInvoiceAsync(conn, invoiceId);
+                    if (string.IsNullOrWhiteSpace(label)) continue;
+                    var key = row.Keys.FirstOrDefault(k => string.Equals(k, "SpaceName", StringComparison.OrdinalIgnoreCase)) ?? "SpaceName";
+                    row[key] = label;
+                }
+                catch (SqlException ex)
+                {
+                    HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()?.LogWarning(ex, "Spaces of combined invoice {Id} not read.", invoiceId);
+                }
             }
         }
 
@@ -1498,6 +1529,7 @@ namespace WorkNest.API.Controllers
                         catch (SqlException ex) { HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()?.LogWarning(ex, "Offers of invoice {Id} not read.", row["Id"]); }
                     }
                 }
+                await PutCombinedSpacesAsync(results);
 
                 return Ok(new { isSuccessful = true, data = results });
             }

@@ -16,6 +16,53 @@ if (!string.Equals(new SqlConnectionStringBuilder(cs).InitialCatalog, "SAC400", 
 string mode = args.Length > 1 ? args[1] : "serve";
 var snap = new DbSnapshot(cs, s => Console.WriteLine(s));
 
+// persist <appsettings> <email> <partner booking> <space> <start> <end> <billing months> <capacity>: one combined invoice KEPT in SAC400
+// (no copy, no restore), made through the API with the same fakes and no background jobs; the switch is put back as it was.
+if (mode == "persist")
+{
+    if (await snap.ExistsAsync()) { Console.WriteLine("cmb70bak exists: run 'restore' first."); return 2; }
+    await using (var c = new SqlConnection(cs))
+    {
+        await c.OpenAsync();
+        int others = Convert.ToInt32(await new SqlCommand("SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE database_id = DB_ID() AND session_id <> @@SPID", c).ExecuteScalarAsync());
+        // Nothing is copied or restored here, so another program may be running; it is only reported.
+        if (others > 0) Console.WriteLine($"Note: {others} other session(s) on SAC400 (another WorkNest.API?). The switch is on only for the generate step.");
+    }
+    using var papi = new TestApi(cs);
+    var pp = new Phase5(cs, papi);
+    await using (var c = new SqlConnection(cs))
+    {
+        await c.OpenAsync();
+        // super admin user 2's e-mail: in memory only (the actor some services look up by e-mail); never printed
+        TestAuth.StaffEmail = Convert.ToString(await new SqlCommand("SELECT Email FROM dbo.WN_Users WHERE Id = 2 AND RoleId = 1", c).ExecuteScalarAsync()) ?? TestAuth.StaffEmail;
+    }
+    pp.ActAs(2);
+    try
+    {
+        await pp.PersistCombinedAsync(args[2], int.Parse(args[3]), int.Parse(args[4]), DateTime.Parse(args[5]), DateTime.Parse(args[6]), int.Parse(args[7]), int.Parse(args[8]));
+    }
+    catch (Exception ex) { Console.WriteLine("FAIL  unexpected error: " + ex.Message); pp.Fail++; }
+    Console.WriteLine("ids: " + JsonSerializer.Serialize(pp.Ids));
+    Console.WriteLine(pp.Fail == 0 ? $"ALL PASS {pp.Pass}/{pp.Pass}" : $"FAILED {pp.Fail} of {pp.Pass + pp.Fail}");
+    return pp.Fail == 0 ? 0 : 1;
+}
+// peek <appsettings> <api path>: READ-ONLY. Calls a list endpoint in this process (new code, fakes) and prints only Id, InvoiceNumber,
+// SpaceName and BookingNumbers of each row (no customer data). Writes nothing, so it may run next to another WorkNest.API.
+if (mode == "peek")
+{
+    using var kapi = new TestApi(cs);
+    var http = kapi.Staff();
+    var resp = await http.GetAsync(args[2]);
+    var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+    Console.WriteLine($"GET {args[2]} -> {(int)resp.StatusCode}");
+    if (doc.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
+        foreach (var row in data.EnumerateArray())
+        {
+            string F(string name) => row.EnumerateObject().FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)).Value.ToString();
+            Console.WriteLine($"  {F("Id")} | {F("InvoiceNumber")} | space: {F("SpaceName")} | bookings: {F("BookingNumbers")}");
+        }
+    return 0;
+}
 if (mode == "restore")
 {
     if (!await snap.ExistsAsync()) { Console.WriteLine("nothing to restore"); return 0; }

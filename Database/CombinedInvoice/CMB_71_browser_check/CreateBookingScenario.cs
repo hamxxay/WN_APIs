@@ -7,11 +7,11 @@ using System.Text.Json;
 public sealed partial class Phase5
 {
     /// <summary>A staff "Create Booking" as the staff site sends it (customer by e-mail). Returns the booking id and the answer's data.</summary>
-    async Task<(int Booking, JsonElement Data)> AdminBooking(string email, int spaceId, DateTime start, DateTime end, int? capacity)
+    async Task<(int Booking, JsonElement Data)> AdminBooking(string email, int spaceId, DateTime start, DateTime end, int? capacity, int bpm = 1)
     {
         var (st, body, text) = await Call(HttpMethod.Post, "api/booking/create-admin", new
         {
-            SpaceId = spaceId, CustomerEmail = email, StartDateTime = start, EndDateTime = end, BillingPeriodMonths = 1, SecurityDepositMonths = 2,
+            SpaceId = spaceId, CustomerEmail = email, StartDateTime = start, EndDateTime = end, BillingPeriodMonths = bpm, SecurityDepositMonths = 2,
             OfferingTypeId = 1, OfferingType = "24/7", DiscountType = "Percentage", DiscountValue = 0m, Capacity = capacity
         }, quiet: true);
         if (st >= 300) throw new InvalidOperationException($"Create Booking refused: {text[..Math.Min(300, text.Length)]}");
@@ -92,5 +92,42 @@ public sealed partial class Phase5
         Check("integrity checks 16-19", "16=0 17=0 18=0 19=0", await Integrity());
         Note($"combined invoice {await Header(invF)} shares {await Shares(invF)}");
         foreach (var (k, v) in new (string, object)[] { ("f1", f1), ("f2", f2), ("invF", invF), ("customerF", F.Id), ("g1", g1), ("h1", h1), ("k1", k1) }) Ids[k] = v;
+    }
+}
+
+/// <summary>CMB_71 "persist": one combined invoice kept in SAC400 (nothing restored), for an existing customer.</summary>
+public sealed partial class Phase5
+{
+    /// <summary>
+    /// A new "Create Booking" booking for the customer (by e-mail) that lines up with their running booking <paramref name="partner"/>, its
+    /// first invoice sent and approved, then the partner's next invoice generated with the switch on: one combined invoice for both, left
+    /// waiting for approval. The switch is put back as it was.
+    /// </summary>
+    public async Task PersistCombinedAsync(string email, int partner, int spaceId, DateTime start, DateTime end, int bpm, int capacity)
+    {
+        Test("persist", $"a Create Booking booking that combines with #{partner}, kept in SAC400");
+        string switchBefore = await S("SELECT SettingValue FROM dbo.WN_BillingSettings WHERE SettingKey = N'CombineInvoices'");
+        var (b, d) = await AdminBooking(email, spaceId, start, end, capacity, bpm);
+        Note($"new booking #{b} (space {spaceId}), schedule rows {(d.TryGetProperty("rentScheduleRows", out var r) ? r.ToString() : "?")}");
+        int first = await FirstInvoice(b);
+        Note($"#{b}'s first invoice {first}: {await FirstFigures(first)}");
+        string partnerNext = await S(@"SELECT MIN(CONVERT(CHAR(10), bs.PeriodStart, 23)) FROM dbo.WN_BookingSchedule bs LEFT JOIN dbo.WN_Invoices i ON i.Id = bs.InvoiceId
+            WHERE bs.BookingId = @b AND (bs.InvoiceId IS NULL OR i.StatusId IN (5, 40, 86))", ("@b", partner));
+        string mineNext = await S(@"SELECT MIN(CONVERT(CHAR(10), bs.PeriodStart, 23)) FROM dbo.WN_BookingSchedule bs LEFT JOIN dbo.WN_Invoices i ON i.Id = bs.InvoiceId
+            WHERE bs.BookingId = @b AND (bs.InvoiceId IS NULL OR i.StatusId IN (5, 40, 86))", ("@b", b));
+        Check($"#{b}'s next period lines up with #{partner}'s", partnerNext, mineNext);
+
+        if (switchBefore != "true") await SetSwitch(true);
+        Note($"#{b}: {await Forecast(b)}");
+        long before = await MaxInvoice();
+        var (st, _, text) = await Call(HttpMethod.Post, $"api/booking/{partner}/generate-recurring-invoice");
+        int inv = await LiveInvoiceFor(partner, DateTime.Parse(partnerNext));
+        Note($"made: {await NewInvoices(before)}");
+        Check($"one invoice for #{partner} and #{b}", $"{Math.Min(partner, b)}+{Math.Max(partner, b)}", await OnInvoice(inv));
+        Check("shares add up, voucher balances", "adds up|0.00", $"{await SharesAddUp(inv)}|{(await VoucherBalance(inv)).Split(' ').Last()}");
+        Check("integrity checks 16-19", "16=0 17=0 18=0 19=0", await Integrity());
+        Note($"combined invoice {await Header(inv)} shares {await Shares(inv)}");
+        if (switchBefore != "true") await SetSwitch(false);
+        Ids["booking"] = b; Ids["firstInvoice"] = first; Ids["combinedInvoice"] = inv;
     }
 }
