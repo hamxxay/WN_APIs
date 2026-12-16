@@ -186,10 +186,48 @@ namespace WorkNest.Application.Services
             });
         }
 
+        /// <summary>
+        /// The User Details popup (staff site, Bookings / Users): the user's bookings and their payments, with totals.
+        /// stats / recentBookings / recentPayments are what the popup reads; history / total stay for older callers.
+        /// </summary>
         public async Task<ApiResponse> GetUserHistoryAsync(int id)
         {
             var rows = (await _db.GetUserHistoryAsync(id)).ToList();
-            return ApiResponse.Ok(new { history = rows, total = rows.Count });
+            var paymentRows = (await _db.GetUserPaymentHistoryAsync(id)).ToList();
+            static object? V(IDictionary<string, object?> r, string key) => r.TryGetValue(key, out var v) && v is not DBNull ? v : null;
+            static decimal Dec(object? v) => v is null ? 0m : Convert.ToDecimal(v);
+
+            var bookings = rows.Select(r => new
+            {
+                id = V(r, "BookingId"),
+                publicId = V(r, "BookingPublicId"),
+                spaceName = V(r, "SpaceName"),
+                spaceCode = V(r, "SpaceCode"),
+                startDateTime = V(r, "StartOn"),
+                endDateTime = V(r, "EndOn"),
+                totalAmount = V(r, "TotalAmount") ?? V(r, "RoomPrice"),
+                bookingStatus = V(r, "BookingStatus"),
+            }).ToList();
+            var payments = paymentRows.Select(r => new
+            {
+                id = V(r, "PaymentId"),
+                publicId = V(r, "PaymentPublicId"),
+                amount = Dec(V(r, "Amount")),
+                paymentMethod = V(r, "PaymentMethod"),
+                paymentStatus = V(r, "PaymentStatus"),
+                paidAt = V(r, "PaidOn") ?? V(r, "CreatedOn"),
+                transactionRef = V(r, "TransactionRef"),
+                bookingId = V(r, "BookingId"),
+                invoiceId = V(r, "InvoiceId"),
+            }).ToList();
+            var stats = new
+            {
+                totalBookings = bookings.Count,
+                totalPaidAmount = payments.Where(p => Equals(p.paymentStatus, "Paid")).Sum(p => p.amount),
+                cancelledBookings = bookings.Count(b => string.Equals(b.bookingStatus?.ToString(), "Cancelled", StringComparison.OrdinalIgnoreCase)),
+                failedPayments = payments.Count(p => Equals(p.paymentStatus, "Failed")),
+            };
+            return ApiResponse.Ok(new { stats, recentBookings = bookings, recentPayments = payments, history = rows, total = rows.Count });
         }
 
         public async Task<ApiResponse> CreateUserAsync(UserCreateRequest request, int? actorId)

@@ -1094,6 +1094,38 @@ WHERE q.Id = @Id";
             return result;
         }
 
+        /// <summary>
+        /// The bookings of user @UserId (alias b): booked under their user id, or under their customer code (a booking staff
+        /// made for the customer).
+        /// </summary>
+        private const string UserBookingsFilter =
+            "(b.UserId = @UserId OR b.CustomerCode IN (SELECT c.Code FROM dbo.WN_Customers c WITH (NOLOCK) WHERE c.UserId = @UserId AND c.Code IS NOT NULL))";
+
+        /// <summary>
+        /// The payments of user @UserId's bookings: on the booking itself, or on one of its invoices. Status and method as the
+        /// Payments list shows them (WN_Payments_GetList). Newest first.
+        /// </summary>
+        public async Task<IEnumerable<IDictionary<string, object?>>> GetUserPaymentHistoryAsync(int userId)
+        {
+            await using var c = await Open();
+            string sql = @"
+                WITH bk AS (SELECT b.Id FROM dbo.WN_Bookings b WITH (NOLOCK) WHERE b.IsDeleted = 0 AND " + UserBookingsFilter + @")
+                SELECT p.Id AS PaymentId, p.IdGUID AS PaymentPublicId, p.Amount, p.StatusId,
+                       ISNULL(pm.Label, 'Bank Transfer / Challan') AS PaymentMethod,
+                       CASE WHEN ISNULL(p.StatusId, 1) = 2 THEN 'Paid' WHEN ISNULL(p.StatusId, 1) = 3 THEN 'Failed'
+                            WHEN ISNULL(p.StatusId, 1) = 4 THEN 'Refunded' WHEN ISNULL(p.StatusId, 1) = 5 THEN 'Cancelled' ELSE 'Pending' END AS PaymentStatus,
+                       p.TransactionRef, p.PaidOn, p.CreatedOn, p.BookingIdInt AS BookingId, p.InvoiceId
+                FROM dbo.WN_Payments p WITH (NOLOCK)
+                LEFT JOIN dbo.WN_PaymentMethods pm WITH (NOLOCK) ON pm.Id = p.PaymentMethodId
+                WHERE p.BookingIdInt IN (SELECT Id FROM bk)
+                   OR p.InvoiceId IN (SELECT i.Id FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.BookingId IN (SELECT Id FROM bk))
+                ORDER BY ISNULL(p.PaidOn, p.CreatedOn) DESC, p.Id DESC;";
+            await using var cmd = new SqlCommand(sql, c);
+            cmd.Parameters.AddWithValue("@UserId", userId);
+            await using var r = await cmd.ExecuteReaderAsync();
+            return await ReadAll(r);
+        }
+
         public async Task<IEnumerable<IDictionary<string, object?>>> GetUserHistoryAsync(int userId)
         {
             await using var c = await Open();
@@ -1108,6 +1140,8 @@ WHERE q.Id = @Id";
                     bs.Label        AS BookingStatus,
                     bp.Label        AS BillingPeriod,
                     ISNULL(b.SubtotalAmount, b.TotalAmount) AS RoomPrice,
+                    b.TotalAmount,
+                    b.BookingStatusId,
                     b.CreatedOn     AS BookedOn
                 FROM dbo.WN_Bookings        b  WITH (NOLOCK)
                 LEFT JOIN dbo.WN_Spaces          s  WITH (NOLOCK) ON s.Id  = b.SpaceId
@@ -1115,8 +1149,8 @@ WHERE q.Id = @Id";
                 LEFT JOIN dbo.WN_SpacePricing    sp WITH (NOLOCK) ON sp.Id = b.PricingId
                 LEFT JOIN dbo.WN_BillingPeriods  bp WITH (NOLOCK) ON bp.Id = sp.BillingPeriodId
                 LEFT JOIN dbo.WN_BookingStatuses bs WITH (NOLOCK) ON bs.Id = b.BookingStatusId
-                WHERE b.UserId    = @UserId
-                  AND b.IsDeleted = 0
+                WHERE b.IsDeleted = 0
+                  AND " + UserBookingsFilter + @"
                 ORDER BY b.CreatedOn DESC;";
 
             await using var cmd = new SqlCommand(sql, c);
