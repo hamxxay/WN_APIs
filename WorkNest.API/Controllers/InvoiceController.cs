@@ -173,9 +173,9 @@ namespace WorkNest.API.Controllers
         }
 
         /// <summary>
-        /// Combined invoices in a list: the Space column names every booking's space with its number, "Office 345 (#592), Office 339 (#844)",
-        /// as the invoice e-mail does (<see cref="InvoiceBookingsReader.SpacesLabelForInvoiceAsync"/>), instead of only the header booking's
-        /// space. Only rows whose BookingNumbers lists more than one booking (CMB_54) are read again; every other row is left as it is.
+        /// Combined invoices in a list: the Space column names every booking's space, comma separated, in the invoice's booking order
+        /// ("Office 345, Office 343, Office 339"; the booking numbers are already in the Booking # column), instead of only the header
+        /// booking's space. Only rows whose BookingNumbers lists more than one booking (CMB_54) are read again; every other row is left as it is.
         /// </summary>
         private async Task PutCombinedSpacesAsync(IEnumerable<IDictionary<string, object?>> rows)
         {
@@ -189,8 +189,9 @@ namespace WorkNest.API.Controllers
                 if (!int.TryParse(Convert.ToString(Get(row, "Id")), out var invoiceId) || invoiceId <= 0) continue;
                 try
                 {
-                    var label = await InvoiceBookingsReader.SpacesLabelForInvoiceAsync(conn, invoiceId);
-                    if (string.IsNullOrWhiteSpace(label)) continue;
+                    var read = await InvoiceBookingsReader.ReadAsync(conn, invoiceId);
+                    if (!read.IsCombined) continue;
+                    var label = string.Join(", ", read.Bookings.Select(b => string.IsNullOrWhiteSpace(b.SpaceName) ? $"Booking #{b.BookingId}" : b.SpaceName.Trim()).Distinct());
                     var key = row.Keys.FirstOrDefault(k => string.Equals(k, "SpaceName", StringComparison.OrdinalIgnoreCase)) ?? "SpaceName";
                     row[key] = label;
                 }
