@@ -77,6 +77,10 @@ Order
                             at its net due (total less WHT, as One Bill), refuses more than is owed, a repeated reference and a
                             double click, and saves the chosen payment method (adds the Cheque method if missing). On SAC400.
                             Undo: run CMB_31 again.
+  CMB_74_wht_stuck_invoices.txt  One-time correction after CMB_73: WHT invoices left "Partial" although the net amount
+                            was paid. @Apply = 0 (as saved) only lists them; @Apply = 1 sets them to Paid in one transaction
+                            and keeps the old statuses in dbo.WN_CMB74_Undo. Does not open door cards (lists closed ones).
+                            SAC400 has one (592); tested with @Apply = 1 inside a rolled-back transaction. Undo: in the header.
 
 Checks (they change nothing or roll everything back, except CMB_47 to CMB_62 and CMB_68: see below)
   CMB_35_repository_check\    A C# console check of the combined-invoice repository (step 2.2). See the README inside it.
@@ -142,6 +146,8 @@ Checks (they change nothing or roll everything back, except CMB_47 to CMB_62 and
   CMB_71_browser_check\       The staff site's combined-invoice screens in a real browser (Chromium) against SAC400, through the same
                               test API on port 5200 (no script to deploy). SAC400 ONLY: COMMITS while it runs, then restores and verifies
                               SAC400, as CMB_70. See the README inside.
+  CMB_73_precheck.txt         READ ONLY: before CMB_73 / CMB_74, lists what they use (WN_InvoiceBookings, WN_RecordInvoicePayment,
+                              columns, status and method rows) as OK or MISSING. SAC400: all OK.
   CMB_73_check.txt            Tests CMB_73 (payments: WHT net due, overpayment, repeats, method). SAC400 ONLY; refusals change
                               nothing and every payment is rolled back. Expect 15 PASS.
   CMB_73_booking_check\       A C# console test of the booking insert (audit fixes 7 and 8: one transaction, the pending payment

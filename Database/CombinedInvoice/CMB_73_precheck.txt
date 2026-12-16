@@ -1,0 +1,37 @@
+-- =====================================================================================================================
+-- CMB_73 pre-check. READ ONLY (catalog and two lookup tables; no customer data). Run it before CMB_73 and CMB_74.
+--   Every row must say OK. A MISSING row means the database lacks something CMB_73 / CMB_74 use: do not run them,
+--   bring that object in first (the earlier CMB scripts) and run this again.
+-- =====================================================================================================================
+SET NOCOUNT ON;
+
+DECLARE @c TABLE (n INT IDENTITY, [Check] NVARCHAR(200), Result VARCHAR(10));
+
+INSERT @c ([Check], Result) SELECT N'Table dbo.WN_InvoiceBookings (CMB_01)', CASE WHEN OBJECT_ID(N'dbo.WN_InvoiceBookings', N'U') IS NOT NULL THEN 'OK' ELSE 'MISSING' END;
+INSERT @c ([Check], Result) SELECT N'Procedure dbo.WN_RecordInvoicePayment (CMB_31)', CASE WHEN OBJECT_ID(N'dbo.WN_RecordInvoicePayment', N'P') IS NOT NULL THEN 'OK' ELSE 'MISSING' END;
+INSERT @c ([Check], Result) SELECT N'Table dbo.WN_AccessCards', CASE WHEN OBJECT_ID(N'dbo.WN_AccessCards', N'U') IS NOT NULL THEN 'OK' ELSE 'MISSING' END;
+
+INSERT @c ([Check], Result)
+SELECT N'Column dbo.WN_Invoices.' + v.c, CASE WHEN COL_LENGTH(N'dbo.WN_Invoices', v.c) IS NOT NULL THEN 'OK' ELSE 'MISSING' END
+FROM (VALUES ('GrandTotal'), ('WHTAmount'), ('WHTRate'), ('InvoiceTypeId'), ('PaidTotal'), ('StatusId'), ('ApprovalStatus'),
+             ('BookingId'), ('BillingPeriodStart'), ('BillingPeriodEnd'), ('UpdatedOn')) v(c);
+
+INSERT @c ([Check], Result)
+SELECT N'Column dbo.WN_Payments.' + v.c, CASE WHEN COL_LENGTH(N'dbo.WN_Payments', v.c) IS NOT NULL THEN 'OK' ELSE 'MISSING' END
+FROM (VALUES ('IdGUID'), ('Amount'), ('TransactionRef'), ('InvoiceId'), ('PaymentMethodId'), ('StatusId'), ('PaidOn'),
+             ('CreatedById'), ('CreatedOn'), ('Notes'), ('UserIdInt'), ('BookingIdInt')) v(c);
+
+INSERT @c ([Check], Result)
+SELECT N'Column dbo.WN_PaymentMethods.' + v.c, CASE WHEN COL_LENGTH(N'dbo.WN_PaymentMethods', v.c) IS NOT NULL THEN 'OK' ELSE 'MISSING' END
+FROM (VALUES ('Id'), ('Code'), ('Label'), ('IsActive')) v(c);
+
+INSERT @c ([Check], Result)
+SELECT N'dbo.OrderStatus row "' + v.d + N'"', CASE WHEN EXISTS (SELECT 1 FROM dbo.OrderStatus WHERE LTRIM(RTRIM(Description)) = v.d) THEN 'OK' ELSE 'MISSING' END
+FROM (VALUES (N'Paid'), (N'Partial'), (N'Un Paid')) v(d);
+
+INSERT @c ([Check], Result)
+SELECT N'dbo.WN_PaymentMethods row "' + v.d + N'"', CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_PaymentMethods WHERE Code = v.d OR Label = v.d) THEN 'OK' ELSE 'MISSING' END
+FROM (VALUES (N'Cash'), (N'Card'), (N'BankTransfer'), (N'Online')) v(d);
+
+SELECT [Check], Result FROM @c ORDER BY n;
+SELECT CASE WHEN EXISTS (SELECT 1 FROM @c WHERE Result <> 'OK') THEN 'NOT READY: fix the MISSING rows first' ELSE 'READY for CMB_73 and CMB_74' END AS Verdict;

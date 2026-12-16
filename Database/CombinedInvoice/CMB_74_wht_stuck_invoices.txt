@@ -1,0 +1,89 @@
+-- =====================================================================================================================
+-- CMB_74 One-time correction: WHT invoices stuck at "Partial" although the customer paid the full net amount.
+--   Before CMB_73, dbo.WN_RecordInvoicePayment compared the payments with GrandTotal, not with the net due (GrandTotal
+--   less withholding tax). A customer who paid the net amount stayed "Partial" (OrderStatus 12). CMB_73 stops new
+--   cases; this script finds the old ones and, only when asked, marks them "Paid".
+--   Net due, as CMB_73, One Bill (CMB_34) and the fee receipts: ROUND(GrandTotal,2) - ROUND(WHTAmount,2), or for an
+--   InvoiceTypeId 6 invoice without WHTAmount, ROUND(GrandTotal,2) - ROUND(ROUND(GrandTotal,2) x WHTRate%, 2).
+--   An invoice is corrected when: status Partial, approved (or no approval), there is WHT, and PaidTotal >= net due.
+--
+-- What it does NOT do: it does not open or extend door access cards. A booking's card can be closed for another
+--   reason (a later unpaid invoice), so the second list shows the bookings of the corrected invoices whose cards are
+--   not active (Status <> 1): staff check those by hand.
+--
+-- HOW TO RUN: after CMB_73. Run once as it is (@Apply = 0): it only lists. Read the list. Then set @Apply = 1 and run
+--   again: it saves each invoice's old status in dbo.WN_CMB74_Undo and sets the status to Paid, all in one transaction.
+--   SAC400 first, then live with the owner's permission. On SAC400 (16 Dec 2026) it finds one invoice (592).
+-- Undo:  UPDATE i SET i.StatusId = u.OldStatusId, i.UpdatedOn = u.OldUpdatedOn
+--          FROM dbo.WN_Invoices i JOIN dbo.WN_CMB74_Undo u ON u.InvoiceId = i.Id;
+--        then, when no longer needed: DROP TABLE dbo.WN_CMB74_Undo;
+-- =====================================================================================================================
+
+SET QUOTED_IDENTIFIER ON;
+SET ANSI_NULLS ON;
+SET XACT_ABORT ON;
+SET NOCOUNT ON;
+
+DECLARE @Apply BIT = 0;   -- 0 = list only; 1 = correct
+
+DECLARE @Partial TINYINT = (SELECT TOP 1 Id FROM dbo.OrderStatus WHERE LTRIM(RTRIM(Description)) = 'Partial' ORDER BY Id);
+DECLARE @Paid    TINYINT = (SELECT TOP 1 Id FROM dbo.OrderStatus WHERE LTRIM(RTRIM(Description)) = 'Paid' ORDER BY Id);
+IF @Partial IS NULL OR @Paid IS NULL
+BEGIN
+    RAISERROR('dbo.OrderStatus has no "Partial" or "Paid" row. Nothing done.', 16, 1);
+    RETURN;
+END;
+
+DECLARE @Stuck TABLE (InvoiceId INT PRIMARY KEY, InvoiceNumber NVARCHAR(100), BookingId INT, GrandTotal DECIMAL(18,2),
+                      NetDue DECIMAL(18,2), PaidTotal DECIMAL(18,2), OldStatusId TINYINT, OldUpdatedOn DATETIME2);
+
+INSERT INTO @Stuck (InvoiceId, InvoiceNumber, BookingId, GrandTotal, NetDue, PaidTotal, OldStatusId, OldUpdatedOn)
+SELECT i.Id, i.InvoiceNumber, i.BookingId, n.G, n.NetDue, ROUND(ISNULL(i.PaidTotal, 0), 2), i.StatusId, i.UpdatedOn
+FROM dbo.WN_Invoices i
+CROSS APPLY (SELECT ROUND(ISNULL(i.GrandTotal, 0), 2) AS G) g
+CROSS APPLY (SELECT g.G AS G,
+                    g.G - CASE WHEN ISNULL(i.WHTAmount, 0) > 0 THEN ROUND(i.WHTAmount, 2)
+                               WHEN i.InvoiceTypeId = 6 THEN ROUND(g.G * (ISNULL(i.WHTRate, 0) / 100.0), 2)
+                               ELSE 0 END AS NetDue) n
+WHERE i.StatusId = @Partial
+  AND ISNULL(NULLIF(i.ApprovalStatus, ''), 'Approved') = 'Approved'
+  AND n.NetDue > 0
+  AND n.NetDue < n.G                                  -- there is WHT
+  AND ROUND(ISNULL(i.PaidTotal, 0), 2) >= n.NetDue;   -- the net amount is paid
+
+-- 1. The invoices (no customer details).
+SELECT InvoiceId, InvoiceNumber, BookingId, GrandTotal, NetDue, PaidTotal, GrandTotal - NetDue AS WHT
+FROM @Stuck ORDER BY InvoiceId;
+
+-- 2. Their bookings whose door cards are not active: staff check these by hand (this script does not open cards).
+SELECT DISTINCT s.BookingId, s.InvoiceId, ac.Status AS CardStatus, ac.EndDate AS CardEndDate
+FROM @Stuck s
+JOIN dbo.WN_AccessCards ac ON ac.BookingId = s.BookingId
+WHERE ISNULL(ac.Status, 0) <> 1
+ORDER BY s.BookingId;
+
+IF @Apply = 0
+BEGIN
+    DECLARE @Count INT = (SELECT COUNT(*) FROM @Stuck);
+    PRINT CONCAT(N'List only: ', @Count, N' invoice(s) would be set to Paid. Set @Apply = 1 to correct.');
+    RETURN;
+END;
+
+BEGIN TRAN;
+    IF OBJECT_ID(N'dbo.WN_CMB74_Undo', N'U') IS NULL
+        CREATE TABLE dbo.WN_CMB74_Undo (InvoiceId INT NOT NULL PRIMARY KEY, OldStatusId TINYINT NULL,
+                                        OldUpdatedOn DATETIME2 NULL, CorrectedOn DATETIME2 NOT NULL DEFAULT SYSDATETIME());
+
+    INSERT INTO dbo.WN_CMB74_Undo (InvoiceId, OldStatusId, OldUpdatedOn)
+    SELECT s.InvoiceId, s.OldStatusId, s.OldUpdatedOn
+    FROM @Stuck s
+    WHERE NOT EXISTS (SELECT 1 FROM dbo.WN_CMB74_Undo u WHERE u.InvoiceId = s.InvoiceId);
+
+    UPDATE i
+    SET i.StatusId = @Paid, i.UpdatedOn = SYSDATETIME()
+    FROM dbo.WN_Invoices i
+    JOIN @Stuck s ON s.InvoiceId = i.Id
+    WHERE i.StatusId = @Partial;
+
+    PRINT CONCAT(N'Corrected: ', @@ROWCOUNT, N' invoice(s) set to Paid. Old statuses are in dbo.WN_CMB74_Undo.');
+COMMIT;
