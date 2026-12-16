@@ -151,6 +151,40 @@ The billing job bills no period that starts after an issued notice's exit date (
 | CMB_35, 47, 48, 49, 50, 51, 59, 60, 62, 66, 68, 69; SQL checks 37, 38, 46, 64; integrity | All pass (16 Dec, after the fix): CMB_35 23/0, CMB_47 53/53, CMB_48 35/35, CMB_49 49/49, CMB_50 44/44, CMB_51 16/16, CMB_59 33/33, CMB_60 94/94, CMB_62 51/51, CMB_66 64/64, CMB_68 31/31, CMB_69 15/15; SQL checks CMB_37 9 PASS, CMB_38 10 PASS, CMB_46 21 PASS, CMB_64 ALL PASS (0 FAIL, 0 errors); integrity identical to the baseline |
 | Before the fix (same day): CMB_52 PDF 52/52, CMB_53 e-mail 33/33, CMB_55 lists 114/114, CMB_58 shares 134/135 (order only, see 5.7) | not affected by the fix (no candidate reading) |
 
+## Browser test (16 December 2026)
+
+The staff site's development build ran against the same test API on SAC400 (`Database/CombinedInvoice/CMB_71_browser_check`). SAC400 was put back and verified identical afterwards; the integrity check was identical to the baseline.
+
+**Automated checks in Chromium: all pass.** On the first run, 16 of 17 passed; the one failure was in the script (it looked for booking rows by number), and after fixing it, that step passed 5 of 5. The checks covered:
+- Billing Settings: the switch, with a confirm step to turn it off and on again.
+- Invoice Approvals: A's January combined invoice listed as "Bookings #801, #802, #803"; the review shows "One invoice for 3 bookings"; approval works.
+- Generate Recurring Invoice on #802: "Combined invoice … for bookings #801, #802, #803 and #804", waiting for approval.
+- Invoices: the details pop-up shows the bookings table.
+- Fee Receipts: the picker and the selected invoice name every booking.
+- Customers: "Keep invoices separate" is ticked for D and not for A.
+- Bookings: the "Monthly invoice" notes for combined, every-3-months, withholding-tax and kept-separate bookings.
+- No API call answered an error.
+
+**The whole flow by hand, in the user's Chrome:**
+1. A quotation for customer A (Office 335, billed monthly from 1 Jan 2027).
+2. The agreement sent and signed for WorkNest, then the customer's signed copy uploaded. This created **booking #819**, and the site said *"This booking's monthly invoice will be combined with #801, #802, #803 and #804 from March 2027."*
+3. The first invoice (January, on its own) approved.
+4. February billed on its own, because A's February invoice already existed.
+5. March generated as **one invoice for #801, #802, #803, #804 and #819** (PKR 1,015,000), shown as "One invoice for 5 bookings", and approved.
+6. Fee Receipts listed it with all five bookings. The payment itself was not completed: the receipt needs a depositor CNIC, which is left to a person.
+
+**Findings:**
+- **F7: bookings made with "Create Booking" have no rent schedule, so they never combine.** Booking #818 was made with that button (`booking/create-admin`); its page correctly says "This booking has no rent schedule". Only the quotation → agreement path makes a schedule. On SAC400, only 4 of the 33 running bookings that existed before the tests have one. The plan expected this only for older bookings. The owner should decide whether to:
+  - accept few combined invoices at launch;
+  - have "Create Booking" make a rent schedule; or
+  - add schedules to existing bookings (through sales-manager change requests).
+- **F8:** sending the agreement replaced the customer's name in lists with the signatory name entered on the agreement form. This is existing agreement behaviour, not part of this feature.
+
+**Changes made during the browser test (committed and pushed):**
+- Billing Settings now shows readable setting names, values and descriptions, and the generation day, send deadline, reminder days and custom-invoice auto-approve can be edited there.
+- The API checks every change: both days 1–28, the deadline after the generation day, reminders within that gap, auto-approve Yes or No. Each change is written to the audit log.
+- The combined-invoices switch moved into its table row.
+
 ## Still to do
 
 - **5.8:** leave the API running with the switch on for test customers through one real generation day (the 15th), one approval cycle and one door-access run, and check the job's log. This needs the API deployed on SAC400 and the elapsed time. The CMB_70 run did each step once, in compressed form.

@@ -12,6 +12,9 @@ public sealed partial class Phase5
     TestApi _api;
     HttpClient _http;
     public int Pass, Fail;
+    /// <summary>CMB_71: PassOnAsync stops after the billing job (tests 16 and 17) and fills <see cref="Ids"/>.</summary>
+    public bool StopAfterJob;
+    public readonly Dictionary<string, object> Ids = new();
     public readonly List<(string Test, string What, bool Ok, string Expected, string Actual)> Results = new();
     string _test = "";
     public long MaxInvoiceBefore;

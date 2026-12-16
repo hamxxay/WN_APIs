@@ -32,9 +32,14 @@ public sealed class TestApi : WebApplicationFactory<InvoiceController>
     public readonly List<string> BlockedHttp = new();    // refused outgoing requests
     public readonly List<string> EzPay = new();         // requests the fake EzPay answered: "login" / "add <ref> <amount>"
     readonly string _cs;
-    public TestApi(string cs)
+    readonly int? _port;
+    /// <param name="kestrelPort">CMB_71 (browser check): also listen on http://localhost:{port} for a browser. A request with the X-Test-User header
+    /// still uses the test sign-in; any other request uses the API's own JWT check (a token signed by its IJwtService).</param>
+    public TestApi(string cs, int? kestrelPort = null)
     {
         _cs = cs;
+        _port = kestrelPort;
+        if (kestrelPort is int p) UseKestrel(o => o.ListenLocalhost(p));
         // the signed-in staff user's own e-mail, kept in memory only (some services find the actor by e-mail); never printed
         using (var sc = new Microsoft.Data.SqlClient.SqlConnection(cs)) { sc.Open(); using var q = new Microsoft.Data.SqlClient.SqlCommand("SELECT Email FROM dbo.WN_Users WHERE Id = 17", sc); TestAuth.StaffEmail = Convert.ToString(q.ExecuteScalar()) is { Length: > 0 } m ? m : TestAuth.StaffEmail; }
         Environment.SetEnvironmentVariable("ASPNETCORE_TEST_CONTENTROOT_WORKNEST_API", "E:/WN_APIs/WorkNest.API");
@@ -63,10 +68,13 @@ public sealed class TestApi : WebApplicationFactory<InvoiceController>
             ReplaceByName(s, "IUnifiClient");
             ReplaceByName(s, "IGwnClient");
             ReplaceByName(s, "IWhatsAppClient");
-            s.ConfigureAll<HttpClientFactoryOptions>(o => o.HttpMessageHandlerBuilderActions.Add(h => h.PrimaryHandler = h.Name == "OneBill" ? new FakeEzPay(EzPay) : new Refuse(BlockedHttp)));
-            s.AddAuthentication(o => { o.DefaultScheme = "Test"; o.DefaultAuthenticateScheme = "Test"; o.DefaultChallengeScheme = "Test"; o.DefaultForbidScheme = "Test"; })
+            s.ConfigureAll<HttpClientFactoryOptions>(o => o.HttpMessageHandlerBuilderActions.Add(h => h.PrimaryHandler = h.Name == "OneBill" ? new FakeEzPay(EzPay) : new Refuse(BlockedHttp, allowGoogleKeys: _port != null)));
+            string scheme = _port == null ? "Test" : "TestOrJwt";
+            var auth = s.AddAuthentication(o => { o.DefaultScheme = scheme; o.DefaultAuthenticateScheme = scheme; o.DefaultChallengeScheme = scheme; o.DefaultForbidScheme = scheme; })
              .AddScheme<AuthenticationSchemeOptions, TestAuth>("Test", _ => { });
-            s.PostConfigure<AuthenticationOptions>(o => { o.DefaultScheme = "Test"; o.DefaultAuthenticateScheme = "Test"; o.DefaultChallengeScheme = "Test"; o.DefaultForbidScheme = "Test"; });
+            if (_port != null)
+                auth.AddPolicyScheme("TestOrJwt", "Test header or the API's JWT", o => o.ForwardDefaultSelector = ctx => ctx.Request.Headers.ContainsKey("X-Test-User") ? "Test" : "Bearer");
+            s.PostConfigure<AuthenticationOptions>(o => { o.DefaultScheme = scheme; o.DefaultAuthenticateScheme = scheme; o.DefaultChallengeScheme = scheme; o.DefaultForbidScheme = scheme; });
         });
     }
 
@@ -108,10 +116,17 @@ public sealed class TestApi : WebApplicationFactory<InvoiceController>
         }
     }
 
-    sealed class Refuse(List<string> log) : HttpMessageHandler
+    /// <summary>Refuses every outgoing request. With <paramref name="allowGoogleKeys"/> (browser mode, CMB_71) one kind is let through: a GET of
+    /// Google's public signing keys (https://www.googleapis.com/service_accounts/v1/jwk/...), which the API needs to check a staff
+    /// member's Firebase sign-in. Nothing is sent but the GET.</summary>
+    sealed class Refuse(List<string> log, bool allowGoogleKeys = false) : HttpMessageHandler
     {
+        static readonly HttpMessageInvoker Real = new(new SocketsHttpHandler());
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct)
         {
+            if (allowGoogleKeys && r.Method == HttpMethod.Get && r.RequestUri is { Scheme: "https", Host: "www.googleapis.com" } u
+                && u.AbsolutePath.StartsWith("/service_accounts/v1/jwk/", StringComparison.Ordinal))
+                return Real.SendAsync(r, ct);
             lock (log) log.Add($"{r.Method} {r.RequestUri?.Host}{r.RequestUri?.AbsolutePath}");
             throw new HttpRequestException("CMB_70: outgoing requests are refused in this test.");
         }
@@ -120,7 +135,7 @@ public sealed class TestApi : WebApplicationFactory<InvoiceController>
     /// <summary>A client signed in as staff (user 17 by default). Headers X-Test-User / X-Test-Role change who.</summary>
     public HttpClient Staff(string role = "super_admin", int userId = 17)
     {
-        var c = CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+        var c = CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false, BaseAddress = _port is int kp ? new Uri($"http://localhost:{kp}") : new Uri("http://localhost") });
         c.DefaultRequestHeaders.Add("X-Test-User", userId.ToString());
         c.DefaultRequestHeaders.Add("X-Test-Role", role);
         return c;

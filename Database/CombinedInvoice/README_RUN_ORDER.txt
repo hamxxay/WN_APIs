@@ -132,6 +132,9 @@ Checks (they change nothing or roll everything back, except CMB_47 to CMB_62 and
                               SAC400 ONLY: it COMMITS while it runs (test customers, bookings, invoices, payments), then restores every
                               application table from its own copy and verifies SAC400 is identical. See the README inside and
                               Tasks/combined_invoice_test_results.md. Expect ALL PASS 88/88.
+  CMB_71_browser_check\       The staff site's combined-invoice screens in a real browser (Chromium) against SAC400, through the same
+                              test API on port 5200 (no script to deploy). SAC400 ONLY: COMMITS while it runs, then restores and verifies
+                              SAC400, as CMB_70. See the README inside.
   CMB_INVENTORY.txt           Lists every database object and C# place that reads invoices by booking.
 
 Undo

@@ -203,6 +203,17 @@ public sealed partial class Phase5
         await RunBillingJob();
         Check("the second run makes nothing", "null", await NewInvoices(beforeJob2));
 
+        // CMB_71 (browser check): stop here, with the test data and the January invoices made, and hand the ids to the browser script.
+        if (StopAfterJob)
+        {
+            foreach (var (k, v) in new (string, object)[] { ("a1", a1), ("a2", a2), ("a3", a3), ("a4", a4), ("a5", a5), ("a5b", a5b), ("a6", a6), ("a7", a7), ("a8", a8),
+                ("b1", b1), ("b2", b2), ("c1", c1), ("c2", c2), ("d1", d1), ("d2", d2), ("e1", e1), ("e2", e2),
+                ("invA", invA), ("invA5", invA5), ("invB", invB), ("invC", invC), ("invE", invE),
+                ("customerA", A.Id), ("customerB", B.Id), ("customerC", C.Id), ("customerD", D.Id), ("customerE", E.Id), ("codeA", A.Code) })
+                Ids[k] = v;
+            return;
+        }
+
         // ---- 1, 2, 11, 13, 15: what each combined invoice holds ---------------------------------------------------------------
         Test("1/2", "A's combined January invoice");
         Note(await Header(invA) + " shares " + await Shares(invA));
