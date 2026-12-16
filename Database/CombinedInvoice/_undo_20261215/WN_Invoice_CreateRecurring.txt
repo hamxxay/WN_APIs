@@ -1,0 +1,398 @@
+-- BE_01b: End booking, part 2 of 2. WN_Invoice_CreateRecurring: only the last-month rule changes (search for BE_01):
+-- a period from day 1 that ends mid-month (e.g. 1-15 Dec) bills DAY(end)/30 of a month instead of a full month.
+-- Run on SAC400 first, then live (save live's current definition first). Select the database, select all, Ctrl+Enter.
+
+CREATE   PROCEDURE [dbo].[WN_Invoice_CreateRecurring]
+    @BookingId INT,
+    @BillingPeriodStart DATETIME,
+    @BillingPeriodEnd DATETIME
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @UnPaidStatusId TINYINT = (SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Un Paid' ORDER BY Id);
+    DECLARE @InitialTranCount INT = @@TRANCOUNT;
+
+    IF @InitialTranCount = 0
+        BEGIN TRANSACTION;
+    ELSE
+        SAVE TRANSACTION WN_Invoice_CreateRecurring_Save;
+
+    BEGIN TRY
+        -- Idempotency guard (Rule 4): if the recurring job retries for the same booking and period,
+        -- return the already-created active invoice without creating a duplicate or re-applying discounts.
+        DECLARE @ExistingInvId INT = NULL,
+                @ExistingInvNum NVARCHAR(50) = NULL,
+                @ExistingTotal DECIMAL(18,2) = 0;
+
+        SELECT TOP 1
+            @ExistingInvId  = i.Id,
+            @ExistingInvNum = i.InvoiceNumber,
+            @ExistingTotal  = i.GrandTotal
+        FROM dbo.WN_Invoices i WITH (UPDLOCK, HOLDLOCK)
+        WHERE i.BookingId = @BookingId
+          AND ISNULL(i.InvoiceTypeId, 1) <> 7
+          AND ISNULL(i.IsCustom, 0) = 0
+          AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)
+          AND CAST(i.BillingPeriodStart AS DATE) = CAST(@BillingPeriodStart AS DATE)
+          AND CAST(i.BillingPeriodEnd AS DATE)   = CAST(@BillingPeriodEnd AS DATE);
+
+        IF @ExistingInvId IS NOT NULL
+        BEGIN
+            IF @InitialTranCount = 0 AND @@TRANCOUNT > 0
+                COMMIT TRANSACTION;
+            SELECT @ExistingInvId AS InvoiceId, @ExistingInvNum AS InvoiceNumber, @ExistingTotal AS TotalAmount;
+            RETURN;
+        END;
+
+        DECLARE @UserId INT;
+        DECLARE @MonthlyRent DECIMAL(18,2);
+        DECLARE @DiscountAmt DECIMAL(18,2);
+        DECLARE @DiscountPct DECIMAL(5,2);
+        DECLARE @BillingPeriodMonths INT;
+        DECLARE @SpaceId INT;
+        DECLARE @BookingGuid UNIQUEIDENTIFIER;
+        DECLARE @RentAccountId INT;
+
+        SELECT TOP 1 
+            @UserId = COALESCE(
+                b.UserId,
+                c.UserId,
+                (SELECT TOP 1 u.Id FROM dbo.WN_Users u WITH (NOLOCK) WHERE u.Email = c.Email AND c.Email IS NOT NULL AND c.Email <> '')
+            ),
+            @MonthlyRent = COALESCE(
+                NULLIF(b.MonthlyRent, 0),
+                NULLIF(q.MonthlyBasePrice, 0),
+                NULLIF(b.MonthlyBasePrice, 0),
+                CASE WHEN ISNULL(b.BillingPeriodMonths, 0) > 0 AND ISNULL(b.SubtotalAmount, 0) > 0 THEN ROUND(b.SubtotalAmount / b.BillingPeriodMonths, 2) ELSE NULLIF(b.SubtotalAmount, 0) END,
+                NULLIF(b.TotalAmount, 0),
+                0.00
+            ),
+            @DiscountAmt = ISNULL(b.DiscountAmount, 0.00),
+            @DiscountPct = ISNULL(b.DiscountPercentage, 0.00),
+            @BillingPeriodMonths = ISNULL(NULLIF(b.BillingPeriodMonths, 0), 1),
+            @SpaceId = b.SpaceId,
+            @BookingGuid = b.IdGUID,
+            @RentAccountId = ISNULL(b.RentAccountId, 2852)
+        FROM dbo.WN_Bookings b WITH (NOLOCK)
+        LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Code = b.CustomerCode
+        LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.BookingId = b.Id
+        WHERE b.Id = @BookingId
+          AND ISNULL(b.IsDeleted, 0) = 0
+          AND b.BookingStatusId IN (1, 2, 5, 33); -- Active
+
+        IF @UserId IS NULL
+        BEGIN
+            RAISERROR('Active booking %d was not found or has no associated UserId.', 16, 1, @BookingId);
+        END
+
+        -- Compute effective months from @BillingPeriodStart..@BillingPeriodEnd (1.0 for standard 1-month recurring cycle,
+        -- multi-month when period spans several months, and 30-day proration when period starts mid-month)
+        DECLARE @PeriodStartMonth DATE = DATEFROMPARTS(YEAR(@BillingPeriodStart), MONTH(@BillingPeriodStart), 1);
+        DECLARE @PeriodEndMonth   DATE = DATEFROMPARTS(YEAR(@BillingPeriodEnd), MONTH(@BillingPeriodEnd), 1);
+        DECLARE @SpanMonths INT = CASE WHEN @PeriodEndMonth >= @PeriodStartMonth THEN DATEDIFF(MONTH, @PeriodStartMonth, @PeriodEndMonth) + 1 ELSE 1 END;
+        DECLARE @EffectiveMonths DECIMAL(18,6) = CAST(@SpanMonths AS DECIMAL(18,6));
+        IF DAY(@BillingPeriodStart) > 1
+        BEGIN
+            DECLARE @FirstMonthShare DECIMAL(18,6) = CAST(30 - CASE WHEN DAY(@BillingPeriodStart) > 30 THEN 30 ELSE DAY(@BillingPeriodStart) END AS DECIMAL(18,6)) / 30.0;
+            SET @EffectiveMonths = @FirstMonthShare + CAST(CASE WHEN @SpanMonths > 1 THEN @SpanMonths - 1 ELSE 0 END AS DECIMAL(18,6));
+        END;
+
+        -- BE_01: a period from day 1 that ends before the last day of its month (an ended booking) counts the last month as DAY(end) / 30, max 1.
+        IF DAY(@BillingPeriodStart) = 1 AND CAST(@BillingPeriodEnd AS DATE) < EOMONTH(@BillingPeriodEnd)
+            SET @EffectiveMonths = CAST(@SpanMonths - 1 AS DECIMAL(18,6)) + CASE WHEN CAST(DAY(@BillingPeriodEnd) AS DECIMAL(18,6)) / 30.0 > 1 THEN CAST(1 AS DECIMAL(18,6)) ELSE CAST(DAY(@BillingPeriodEnd) AS DECIMAL(18,6)) / 30.0 END;
+
+        -- INV_REC_01: a date-to-date period (contract-start anchored, BillingPeriods.cs) is whole months, not calendar months.
+        IF DAY(@BillingPeriodStart) > 1 AND CAST(@BillingPeriodEnd AS DATE) <> EOMONTH(@BillingPeriodEnd)
+        BEGIN
+            DECLARE @RecStart DATE = CAST(@BillingPeriodStart AS DATE), @RecNext DATE = DATEADD(DAY, 1, CAST(@BillingPeriodEnd AS DATE));
+            DECLARE @RecWhole INT = DATEDIFF(MONTH, @RecStart, @RecNext);
+            IF @RecWhole >= 1 AND ABS(DATEDIFF(DAY, DATEADD(MONTH, @RecWhole, @RecStart), @RecNext)) <= 3
+            BEGIN
+                SET @EffectiveMonths = @RecWhole;
+                SET @SpanMonths = @RecWhole;
+            END
+            ELSE
+            BEGIN
+                WHILE @RecWhole > 0 AND DATEADD(MONTH, @RecWhole, @RecStart) > @RecNext SET @RecWhole = @RecWhole - 1;
+                IF @RecWhole < 0 SET @RecWhole = 0;
+                SET @EffectiveMonths = @RecWhole + CAST(DATEDIFF(DAY, DATEADD(MONTH, @RecWhole, @RecStart), @RecNext) AS DECIMAL(18,6)) / 30.0;
+                SET @SpanMonths = CASE WHEN CEILING(@EffectiveMonths) < 1 THEN 1 ELSE CAST(CEILING(@EffectiveMonths) AS INT) END;
+            END
+        END;
+
+        SET @BillingPeriodMonths = @SpanMonths;
+        DECLARE @RentAmount DECIMAL(18,2) = ROUND(@MonthlyRent * @EffectiveMonths, 2);
+        IF @DiscountPct > 0
+            SET @DiscountAmt = ROUND(@RentAmount * (@DiscountPct / 100.0), 2);
+        ELSE IF @DiscountAmt > 0 AND @EffectiveMonths <> 1.0
+            SET @DiscountAmt = ROUND(@DiscountAmt * @EffectiveMonths, 2);
+
+        DECLARE @DiscountedRent DECIMAL(18,2) = @RentAmount - @DiscountAmt;
+        IF @DiscountedRent < 0 SET @DiscountedRent = 0;
+
+        -- Attendant Surcharges for this booking and cycle
+        DECLARE @AttendantSurchargeSubtotal DECIMAL(18,2) = 0.00;
+        SELECT @AttendantSurchargeSubtotal = ISNULL(SUM(ISNULL(ba.SurchargeApplied, 0.00) * @BillingPeriodMonths), 0.00)
+        FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)
+        JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = ba.BookingDetailId
+        WHERE bd.BookingGuid = @BookingGuid
+          AND ba.IsOverCapacity = 1
+          AND ISNULL(ba.SurchargeApplied, 0.00) > 0
+          AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(@BillingPeriodStart AS DATE))
+          AND ba.AssignedFrom <= CAST(@BillingPeriodEnd AS DATE);
+
+        /* OFFER_01 BEGIN */
+        -- OFFER_01 (a): seats and the per-seat service rate, the same source the first invoice uses.
+        DECLARE @OfrSeats INT = 1, @OfrRate DECIMAL(18,2) = NULL, @OfrStart DATETIME = NULL;
+        DECLARE @OfrId INT = NULL, @OfrApplyTo VARCHAR(20) = NULL, @OfrType VARCHAR(10) = NULL, @OfrValue DECIMAL(10,2) = NULL;
+        SELECT TOP 1
+            @OfrSeats   = COALESCE(NULLIF(q.Capacity, 0), NULLIF(s.Capacity, 0), 1),
+            @OfrRate    = bd.PerSeatSupportRate,
+            @OfrStart   = b.StartOn,
+            @OfrId      = b.OfferId,
+            @OfrApplyTo = b.OfferApplyTo,
+            @OfrType    = b.OfferDiscountType,
+            @OfrValue   = b.OfferDiscountValue
+        FROM dbo.WN_Bookings b WITH (NOLOCK)
+        LEFT JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.BookingGuid = b.IdGUID
+        LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.BookingId = b.Id
+        LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+        WHERE b.Id = @BookingId
+        ORDER BY CASE WHEN bd.PerSeatSupportRate > 0 THEN 0 ELSE 1 END;   -- some bookings have several detail rows: take the one with a rate
+        -- Rate: same order as WN_GetBookingInvoiceDetails (booking detail, rate valid at the booking start, latest rate, 2000).
+        IF @OfrRate IS NULL OR @OfrRate <= 0
+            SELECT TOP 1 @OfrRate = FixedAmount FROM dbo.WN_ChargeTypeRate WITH (NOLOCK)
+            WHERE ChargeTypeId = 4 AND FixedAmount > 0
+              AND (StartDate IS NULL OR StartDate <= ISNULL(@OfrStart, @BillingPeriodStart)) AND (EndDate IS NULL OR EndDate >= ISNULL(@OfrStart, @BillingPeriodStart))
+            ORDER BY StartDate DESC;
+        IF @OfrRate IS NULL OR @OfrRate <= 0
+            SELECT TOP 1 @OfrRate = FixedAmount FROM dbo.WN_ChargeTypeRate WITH (NOLOCK)
+            WHERE ChargeTypeId = 4 AND FixedAmount > 0
+            ORDER BY StartDate DESC;
+        IF @OfrRate IS NULL OR @OfrRate <= 0 SET @OfrRate = 2000.00;
+        DECLARE @OfrSvcFull DECIMAL(18,2) = ROUND(@OfrRate * @OfrSeats * @EffectiveMonths, 2);
+
+        -- OFFER_01 (b): the manual discount never exceeds the rent; a whole-term offer takes room rent only
+        -- (rent without the service charge) and never more than the room rent left after the manual discount.
+        DECLARE @OfrManual DECIMAL(18,2), @OfrOffer DECIMAL(18,2) = 0;
+        IF @DiscountAmt > @RentAmount SET @DiscountAmt = @RentAmount;
+        SET @OfrManual = @DiscountAmt;
+        IF @OfrId IS NOT NULL AND @OfrApplyTo = 'WHOLE_TERM' AND @OfrValue > 0
+        BEGIN
+            DECLARE @OfrMonthlyRoom DECIMAL(18,2) = @MonthlyRent - ROUND(@OfrRate * @OfrSeats, 2);
+            IF @OfrMonthlyRoom < 0 SET @OfrMonthlyRoom = 0;
+            SET @OfrOffer = CASE WHEN @OfrType = 'PERCENT' THEN ROUND(@OfrMonthlyRoom * @OfrValue / 100.0 * @EffectiveMonths, 2)
+                                 WHEN @OfrType = 'FIXED' THEN ROUND(CASE WHEN @OfrValue < @OfrMonthlyRoom THEN @OfrValue ELSE @OfrMonthlyRoom END * @EffectiveMonths, 2)
+                                 ELSE 0 END;
+            DECLARE @OfrRoomLeft DECIMAL(18,2) = @RentAmount - @DiscountAmt - @OfrSvcFull;
+            IF @OfrRoomLeft < 0 SET @OfrRoomLeft = 0;
+            IF @OfrOffer > @OfrRoomLeft SET @OfrOffer = @OfrRoomLeft;
+            SET @DiscountAmt = @DiscountAmt + @OfrOffer;
+        END
+        SET @DiscountedRent = @RentAmount - @DiscountAmt;
+        IF @DiscountedRent < 0 SET @DiscountedRent = 0;
+        /* OFFER_01 END */
+        DECLARE @TotalBaseAmount DECIMAL(18,2) = @DiscountedRent + @AttendantSurchargeSubtotal;
+
+        -- Determine Taxes and Support Charges
+        DECLARE @AppliedChargePercentage DECIMAL(5,2) = 10.00;
+        DECLARE @AppliedTaxPercentage DECIMAL(5,2) = 16.00;
+        DECLARE @ProvinceId INT = NULL;
+        SELECT TOP 1 
+            @AppliedChargePercentage = ISNULL(bd.AppliedChargePercentage, 10.00),
+            @AppliedTaxPercentage = ISNULL(bd.AppliedTaxPercentage, 16.00)
+        FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
+        WHERE bd.BookingGuid = @BookingGuid;
+
+        IF @AppliedChargePercentage IS NULL OR @AppliedChargePercentage <= 0
+        BEGIN
+            SELECT TOP 1 @AppliedChargePercentage = ISNULL(ChargePercentage, 10.00)
+            FROM dbo.WN_ChargeTypeRate WITH (NOLOCK)
+            WHERE ChargeTypeId = 4
+              AND (StartDate IS NULL OR StartDate <= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))
+              AND (EndDate IS NULL OR EndDate > CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))
+            ORDER BY StartDate DESC;
+
+            IF @AppliedChargePercentage IS NULL OR @AppliedChargePercentage <= 0
+                SET @AppliedChargePercentage = 10.00;
+        END
+
+        IF @AppliedTaxPercentage IS NULL OR @AppliedTaxPercentage <= 0
+        BEGIN
+            SELECT TOP 1 @ProvinceId = l.ProvinceId
+            FROM dbo.WN_Spaces s WITH (NOLOCK)
+            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
+            WHERE s.Id = @SpaceId;
+            IF @ProvinceId IS NOT NULL
+            BEGIN
+                SELECT TOP 1 @AppliedTaxPercentage = ISNULL(TaxPercentage, 16.00)
+                FROM dbo.WN_Tax WITH (NOLOCK)
+                WHERE ProvinceId = @ProvinceId
+                  AND StartDate <= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0))
+                  AND (EndDate IS NULL OR EndDate > CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0)))
+                ORDER BY StartDate DESC;
+            END
+        END
+
+        DECLARE @SupportChargeAmount DECIMAL(18,2) = ROUND(@TotalBaseAmount * (@AppliedChargePercentage / 100.0), 2);
+        /* OFFER_01 BEGIN */
+        -- OFFER_01 (a): service charge = per-seat rate x seats x months (same as the first invoice), PST on it as before.
+        -- Never more than the rent left to pay, so RoomRent + Service = SubTotal - DiscountTotal always holds.
+        SET @SupportChargeAmount = @OfrSvcFull;
+        IF @SupportChargeAmount > @DiscountedRent SET @SupportChargeAmount = @DiscountedRent;
+        IF @SupportChargeAmount < 0 SET @SupportChargeAmount = 0;
+        /* OFFER_01 END */
+        DECLARE @TaxAmount DECIMAL(18,2) = ROUND(@SupportChargeAmount * (@AppliedTaxPercentage / 100.0), 2);
+        DECLARE @GrandTotal DECIMAL(18,2) = @TotalBaseAmount + @TaxAmount;
+        DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+        DECLARE @DueDate DATE = EOMONTH(@Today);
+        DECLARE @BaseInvNum NVARCHAR(50) = 'INV-REC-' + CAST(@BookingId AS NVARCHAR(10)) + '-' + CONVERT(NVARCHAR(8), @BillingPeriodStart, 112);
+        DECLARE @InvNum NVARCHAR(50) = @BaseInvNum;
+
+        -- Ensure @InvNum is unique against UQ_WN_Invoices_Number if a deleted/cancelled invoice already used @BaseInvNum
+        DECLARE @DupSeq INT = 2;
+        WHILE EXISTS (SELECT 1 FROM dbo.WN_Invoices WITH (NOLOCK) WHERE InvoiceNumber = @InvNum)
+        BEGIN
+            SET @InvNum = @BaseInvNum + '-R' + CAST(@DupSeq AS NVARCHAR(10));
+            SET @DupSeq = @DupSeq + 1;
+        END;
+
+        DECLARE @SubTotalAmount DECIMAL(18,2) = @RentAmount + @AttendantSurchargeSubtotal;
+        DECLARE @InvoiceNotes NVARCHAR(MAX) = 'Recurring Invoice for Period ' + CONVERT(NVARCHAR(10), @BillingPeriodStart, 120) + ' to ' + CONVERT(NVARCHAR(10), @BillingPeriodEnd, 120);
+
+        DECLARE @RoomRentAmount DECIMAL(18,2) = @TotalBaseAmount - @SupportChargeAmount;
+        IF @RoomRentAmount < 0 SET @RoomRentAmount = 0;
+
+        -- Call Centralized SP to insert invoice header (One-Time Discount consumption & GL posting handled atomically within WN_Invoices_Insert)
+        DECLARE @InvoiceId INT = NULL;
+        DECLARE @InsertRet INT = 0;
+        EXEC @InsertRet = dbo.WN_Invoices_Insert
+            @UserId                 = @UserId,
+            @BookingId              = @BookingId,
+            @InvoiceNumber          = @InvNum,
+            @IssuedOn               = @Today,
+            @DueOn                  = @DueDate,
+            @SubTotal               = @SubTotalAmount,
+            @DiscountTotal          = @DiscountAmt,
+            @TaxTotal               = @TaxAmount,
+            @GrandTotal             = @GrandTotal,
+            @PaidTotal              = 0.00,
+            @CurrencyCode           = 'PKR',
+            @StatusId               = @UnPaidStatusId,
+            @Notes                  = @InvoiceNotes,
+            @InvoiceTypeId          = 2, -- Recurring/Advance
+            @AdvanceRentMonths      = @BillingPeriodMonths,
+            @SecurityDepositMonths  = 0,
+            @SecurityDepositAmount  = 0.00,
+            @AccountsCoaId          = @RentAccountId,
+            @BillingPeriodMonths    = @BillingPeriodMonths,
+            @BillingPeriodStart     = @BillingPeriodStart,
+            @BillingPeriodEnd       = @BillingPeriodEnd,
+            @SyncCustomerVendor     = 1,
+            @RoomRentExclTax        = @RoomRentAmount,
+            @ServiceCharges         = @SupportChargeAmount,
+            @TaxOnServiceCharges    = @TaxAmount,
+            @InvoiceId              = @InvoiceId OUTPUT,
+            @GeneratedInvoiceNumber = @InvNum OUTPUT;
+
+        IF @InsertRet <> 0 OR @InvoiceId IS NULL OR @InvoiceId <= 0
+        BEGIN
+            RAISERROR('WN_Invoices_Insert failed to create recurring invoice for BookingId %d.', 16, 1, @BookingId);
+        END
+
+        -- Read back final RoomRentExclTax and GrandTotal (in case a one-time discount or WHT gross-up was applied inside WN_Invoices_Insert)
+        SELECT TOP 1
+            @RoomRentAmount = CAST(RoomRentExclTax AS DECIMAL(18,2)),
+            @GrandTotal     = CAST(GrandTotal AS DECIMAL(18,2))
+        FROM dbo.WN_Invoices
+        WHERE Id = @InvoiceId;
+
+        /* OFFER_01 BEGIN */
+        -- OFFER_01 (c): a whole-term offer marks this invoice (amounts of THIS invoice; the rest is the booking snapshot).
+        IF @OfrId IS NOT NULL AND @OfrApplyTo = 'WHOLE_TERM'
+            UPDATE i
+               SET i.OfferId = b.OfferId, i.OfferName = b.OfferName, i.OfferDiscountType = b.OfferDiscountType,
+                   i.OfferDiscountValue = b.OfferDiscountValue, i.OfferApplyTo = b.OfferApplyTo,
+                   i.OfferApplyToDeposit = b.OfferApplyToDeposit,
+                   i.OfferDiscountAmount = @OfrOffer, i.ManualDiscountAmount = @OfrManual,
+                   i.FinalMonthlyRent = b.FinalMonthlyRent, i.FinalSecurityDeposit = b.FinalSecurityDeposit
+              FROM dbo.WN_Invoices i
+              JOIN dbo.WN_Bookings b ON b.Id = @BookingId
+             WHERE i.Id = @InvoiceId;
+        /* OFFER_01 END */
+        -- Set ApprovalStatus to PendingApproval
+        UPDATE dbo.WN_Invoices
+        SET ApprovalStatus = 'PendingApproval'
+        WHERE Id = @InvoiceId;
+
+        DECLARE @LineTaxRate DECIMAL(6,4) = CASE WHEN @TotalBaseAmount > 0 THEN CAST(ROUND(@TaxAmount / @TotalBaseAmount, 4) AS DECIMAL(6,4)) ELSE 0 END;
+
+        -- Line Item 1: Recurring Room Rent
+        INSERT INTO dbo.WN_InvoiceLines (
+            InvoiceId, ChargeTypeId, Description, Quantity, UnitPrice, DiscountAmount, TaxRate, AccountId, SortOrder
+        )
+        VALUES (
+            @InvoiceId, 1, 'Recurring Room Rent', @BillingPeriodMonths, @MonthlyRent, @DiscountAmt, @LineTaxRate, @RentAccountId, 1
+        );
+
+        -- Line Items for Active Attendant Surcharges
+        INSERT INTO dbo.WN_InvoiceLines (
+            InvoiceId, ChargeTypeId, Description, Quantity, UnitPrice, DiscountAmount, TaxRate, AccountId, SortOrder
+        )
+        SELECT 
+            @InvoiceId,
+            1,
+            'Capacity Overage Surcharge for Attendant: ' + ISNULL(p.Name, 'Attendant') + ' (' + ISNULL(p.IdNumber, '') + ') in ' + ISNULL(bd.SpaceName, 'Workspace'),
+            ISNULL(NULLIF(ba.ExcessSeatCount, 0), 1),
+            ISNULL(ba.SurchargeApplied, 0.00) * @BillingPeriodMonths / CASE WHEN ISNULL(ba.ExcessSeatCount, 1) > 0 THEN ba.ExcessSeatCount ELSE 1 END,
+            0,
+            @LineTaxRate,
+            @RentAccountId,
+            3
+        FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)
+        JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = ba.BookingDetailId
+        LEFT JOIN dbo.WN_Persons p WITH (NOLOCK) ON p.PersonId = ba.PersonId
+        WHERE bd.BookingGuid = @BookingGuid
+          AND ba.IsOverCapacity = 1
+          AND ISNULL(ba.SurchargeApplied, 0.00) > 0
+          AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(@BillingPeriodStart AS DATE))
+          AND ba.AssignedFrom <= CAST(@BillingPeriodEnd AS DATE);
+
+        -- If taxes apply, ensure customer ST invoice is created specifically for this cycle
+        IF @TaxAmount > 0
+        BEGIN
+            DECLARE @STInvNum NVARCHAR(50) = REPLACE(@InvNum, 'INV-', 'ST-INV-');
+            DECLARE @STGrandTotal DECIMAL(18,2) = @SupportChargeAmount + @TaxAmount;
+
+            EXEC dbo.WN_EnsureCustomerSTInvoice
+                @InvoiceId           = @InvoiceId,
+                @PublicId            = NULL,
+                @STInvoiceNumber     = @STInvNum,
+                @RoomRentAmount      = @RoomRentAmount,
+                @ServiceChargeAmount = @SupportChargeAmount,
+                @STTaxRate           = @AppliedTaxPercentage,
+                @SubTotal            = @SupportChargeAmount,
+                @TaxAmount           = @TaxAmount,
+                @GrandTotal          = @STGrandTotal;
+        END
+
+        IF @InitialTranCount = 0 AND @@TRANCOUNT > 0
+            COMMIT TRANSACTION;
+
+        SELECT @InvoiceId AS InvoiceId, @InvNum AS InvoiceNumber, @GrandTotal AS TotalAmount;
+    END TRY
+    BEGIN CATCH
+        IF @InitialTranCount = 0 AND @@TRANCOUNT > 0
+            ROLLBACK TRANSACTION;
+        ELSE IF @InitialTranCount > 0 AND XACT_STATE() = 1
+            ROLLBACK TRANSACTION WN_Invoice_CreateRecurring_Save;
+
+        DECLARE @ErrMsg NVARCHAR(4000) = ERROR_MESSAGE();
+        DECLARE @ErrSev INT = ERROR_SEVERITY();
+        DECLARE @ErrState INT = ERROR_STATE();
+        RAISERROR(@ErrMsg, @ErrSev, @ErrState);
+    END CATCH;
+END;
+

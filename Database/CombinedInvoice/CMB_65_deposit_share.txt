@@ -1,0 +1,579 @@
+-- =====================================================================================================================
+-- CMB_65 Security deposit adjustment on a combined invoice (combined invoice step 4.5).
+--   A deposit belongs to one booking. A combined invoice is one invoice for several bookings, so a booking's deposit pays at most
+--   that booking's own share of it. Before this script, only the header booking saw a combined invoice in the deposit form, with
+--   the WHOLE invoice net, and every other booking on it was told "The invoice does not belong to this booking."
+--
+--   New function dbo.WN_SDA_CombinedShare(@InvoiceId, @BookingId, @ExcludeRequestId): no row for an ordinary invoice; for a combined
+--   invoice one row with
+--     IsOnInvoice     the booking is one of the invoice's bookings (dbo.WN_InvoiceBookings);
+--     ShareNet        the booking's share total less its part of the WHT (share total / invoice total, rounded to 2; the last
+--                     booking by SortOrder takes the rounding, so the shares' nets add up to the invoice net exactly);
+--     UsedByBooking   this booking's Pending and Approved deposit requests on the invoice (the request @ExcludeRequestId left out);
+--     PendingOthers   the other bookings' Pending deposit requests on the invoice (@ExcludeRequestId left out);
+--     InvoiceBalance  invoice total - WHT - paid, rounded to 2;
+--     Cap             what this booking's deposit may pay now: the smaller of (ShareNet - UsedByBooking) and
+--                     (InvoiceBalance - PendingOthers), never below 0; 0 when the booking is not on the invoice;
+--     BookingList     '#598, #592' in SortOrder, for the messages.
+--   The cap uses what each booking's DEPOSIT paid, not the display split of PaidTotal (WN_vw_BookingInvoiceShares): with the
+--   display split, repeated requests from one booking could pay the whole invoice from its deposit.
+--
+--   WN_SDA_Context, result set [1] (the unpaid invoices):
+--     - also lists a combined invoice the booking is on but is not the header of;
+--     - for a combined invoice: NetAmount = Cap, Covered compares Cap with the free deposit, HasOpenRequest looks at this booking's
+--       requests only; it is listed while its balance is above 0 and (Cap > 0 or this booking has an open request on it);
+--       a WHT combined invoice is listed only when Cap is its whole balance (a WHT invoice is paid in full or not at all);
+--     - three new columns at the end: IsCombined, InvoiceNetAmount (the whole invoice's balance), CombinedBookings ('#598, #592',
+--       or NULL). Ordinary invoices: every column as before, IsCombined 0, InvoiceNetAmount = NetAmount.
+--   WN_SDA_Request_Create, for a combined invoice:
+--     - any booking on it may ask; a booking not on it still gets "The invoice does not belong to this booking.";
+--     - "already a security deposit adjustment for this invoice" counts this booking's requests only;
+--     - Kind NULL (today's request) asks for Cap, not the whole invoice net; the free deposit must cover Cap;
+--     - Kind 'RoomEndAdjust': @Amount at most Cap;
+--     - Cap 0, or a WHT invoice that Cap does not pay in full: refused, naming the invoice and its bookings.
+--   WN_SDA_Request_Decide, approving a request on a combined invoice:
+--     - re-checks @Amount <= Cap (this request left out) instead of "Amount = invoice balance";
+--     - a Kind NULL request may pay part of the invoice: the invoice goes Partial and the receipt is split in proportion, exactly
+--       as for a part room-end adjust (FR_02); the top-up invoice is for the amount used, for this booking alone, as before;
+--     - when it pays the invoice in full, every booking's access cards on the invoice are renewed to the end of its own months,
+--       as WN_FeeReceipts_Insert does (CMB_32);
+--     - the deposit movement note adds "(booking #598's share)".
+--   Index UX_WN_SDA_OpenPerInvoice (MRQ_52: one open request per invoice) is rebuilt on (InvoiceId, BookingId), same name, same
+--     filter, so each booking on a combined invoice can have its own open request. An ordinary invoice only ever gets requests from
+--     its own booking (Create refuses any other), so for it the index still means one open request per invoice.
+--   Ordinary invoices, Refund requests and Reject: unchanged. Each change is marked CMB_65.
+--
+-- Base: the SAC400 texts of 15 December 2026 (MRQ_55 / MRQ_56 / SDA_01 with later changes), saved in
+--   Database/CombinedInvoice/_undo_20261215/WN_SDA_Context.txt, WN_SDA_Request_Create.txt and WN_SDA_Request_Decide.txt.
+--   SAC400 may be newer than live: before running on live, compare those files with the live texts
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_SDA_Context')) and the two others). If they differ, rebuild this script from the
+--   live texts.
+-- Needs CMB_01 (dbo.WN_InvoiceBookings) and the SDA / MRQ deposit objects.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file with QUOTED_IDENTIFIER ON and ANSI_NULLS ON (sqlcmd -I,
+--   or SSMS / DBeaver by default). GO separates the grids, the function and the procedures. It is safe to run again.
+-- Undo: run the three _undo_20261215 files back, each with its first word CREATE changed to CREATE OR ALTER, then
+--   DROP FUNCTION dbo.WN_SDA_CombinedShare;
+--   and, only while no invoice has two open requests (SELECT InvoiceId FROM dbo.WN_SecurityDepositAdjustments WHERE Status IN
+--   ('Pending','Approved') AND InvoiceId IS NOT NULL GROUP BY InvoiceId HAVING COUNT(*) > 1 returns nothing):
+--   DROP INDEX UX_WN_SDA_OpenPerInvoice ON dbo.WN_SecurityDepositAdjustments;
+--   CREATE UNIQUE INDEX UX_WN_SDA_OpenPerInvoice ON dbo.WN_SecurityDepositAdjustments (InvoiceId) WHERE Status IN ('Pending','Approved') AND InvoiceId IS NOT NULL;
+-- =====================================================================================================================
+-- Before
+SELECT o.name AS [object], o.type_desc, o.modify_date,
+       CASE WHEN OBJECT_DEFINITION(o.object_id) LIKE N'%CMB_65%' THEN 'caps at the booking''s share' ELSE 'as before' END AS [combined invoice]
+  FROM sys.objects o WHERE o.name IN (N'WN_SDA_CombinedShare', N'WN_SDA_Context', N'WN_SDA_Request_Create', N'WN_SDA_Request_Decide') ORDER BY o.name;
+SELECT i.name AS [index], i.filter_definition,
+       STUFF((SELECT N', ' + c.name FROM sys.index_columns ic JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+               WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id ORDER BY ic.key_ordinal FOR XML PATH('')), 1, 2, N'') AS [key]
+  FROM sys.indexes i WHERE i.object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND i.name = N'UX_WN_SDA_OpenPerInvoice';
+GO
+-- CMB_65: one open request per invoice AND booking (each booking on a combined invoice may ask for its own share)
+IF NOT EXISTS (SELECT 1 FROM sys.index_columns ic JOIN sys.indexes i ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+                JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                WHERE i.object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND i.name = N'UX_WN_SDA_OpenPerInvoice' AND c.name = N'BookingId')
+BEGIN
+    IF EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND name = N'UX_WN_SDA_OpenPerInvoice')
+        DROP INDEX UX_WN_SDA_OpenPerInvoice ON dbo.WN_SecurityDepositAdjustments;
+    CREATE UNIQUE INDEX UX_WN_SDA_OpenPerInvoice ON dbo.WN_SecurityDepositAdjustments (InvoiceId, BookingId)
+        WHERE Status IN ('Pending', 'Approved') AND InvoiceId IS NOT NULL;
+END;
+GO
+-- CMB_65: what one booking's deposit may pay of a combined invoice. No row for an ordinary invoice.
+CREATE OR ALTER FUNCTION dbo.WN_SDA_CombinedShare (@InvoiceId INT, @BookingId INT, @ExcludeRequestId INT)
+RETURNS TABLE
+AS
+RETURN
+SELECT x.IsOnInvoice, x.ShareNet, x.UsedByBooking, x.PendingOthers, x.InvoiceBalance,
+       CAST(CASE WHEN x.IsOnInvoice = 0 THEN 0
+                 WHEN x.ShareNet - x.UsedByBooking <= x.InvoiceBalance - x.PendingOthers
+                      THEN CASE WHEN x.ShareNet - x.UsedByBooking > 0 THEN x.ShareNet - x.UsedByBooking ELSE 0 END
+                 ELSE CASE WHEN x.InvoiceBalance - x.PendingOthers > 0 THEN x.InvoiceBalance - x.PendingOthers ELSE 0 END END AS DECIMAL(18, 2)) AS Cap,
+       x.BookingList
+FROM (
+    SELECT CAST(CASE WHEN ib.BookingId IS NULL THEN 0 ELSE 1 END AS BIT) AS IsOnInvoice,
+           CAST(CASE WHEN ib.BookingId IS NULL THEN 0
+                     ELSE ib.Total - w.WhtShare END AS DECIMAL(18, 2)) AS ShareNet,
+           CAST(ISNULL((SELECT SUM(a.Amount) FROM dbo.WN_SecurityDepositAdjustments a
+                         WHERE a.InvoiceId = i.Id AND a.BookingId = @BookingId AND a.Status IN ('Pending', 'Approved')
+                           AND a.Id <> ISNULL(@ExcludeRequestId, 0)), 0) AS DECIMAL(18, 2)) AS UsedByBooking,
+           CAST(ISNULL((SELECT SUM(a.Amount) FROM dbo.WN_SecurityDepositAdjustments a
+                         WHERE a.InvoiceId = i.Id AND a.BookingId <> @BookingId AND a.Status = 'Pending'
+                           AND a.Id <> ISNULL(@ExcludeRequestId, 0)), 0) AS DECIMAL(18, 2)) AS PendingOthers,
+           CAST(ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) AS DECIMAL(18, 2)) AS InvoiceBalance,
+           STUFF((SELECT N', #' + CAST(z.BookingId AS NVARCHAR(12)) FROM dbo.WN_InvoiceBookings z WITH (NOLOCK)
+                   WHERE z.InvoiceId = i.Id ORDER BY z.SortOrder, z.BookingId FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, N'') AS BookingList
+      FROM dbo.WN_Invoices i WITH (NOLOCK)
+      LEFT JOIN dbo.WN_InvoiceBookings ib WITH (NOLOCK) ON ib.InvoiceId = i.Id AND ib.BookingId = @BookingId
+     OUTER APPLY (
+        -- the booking's part of the WHT: rounded per share; the last share (SortOrder, then BookingId) takes what rounding leaves
+        SELECT CASE WHEN ISNULL(i.WHTAmount, 0) = 0 OR ISNULL(i.GrandTotal, 0) = 0 OR ib.BookingId IS NULL THEN 0
+                    WHEN NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings l WITH (NOLOCK)
+                                      WHERE l.InvoiceId = i.Id AND (l.SortOrder > ib.SortOrder OR (l.SortOrder = ib.SortOrder AND l.BookingId > ib.BookingId)))
+                         THEN i.WHTAmount - ISNULL((SELECT SUM(ROUND(q.W * q.T / q.G, 2))
+                                                      FROM (SELECT i.WHTAmount AS W, o.Total AS T, i.GrandTotal AS G FROM dbo.WN_InvoiceBookings o WITH (NOLOCK)
+                                                             WHERE o.InvoiceId = i.Id AND o.BookingId <> ib.BookingId) q), 0)
+                    ELSE ROUND(i.WHTAmount * ib.Total / i.GrandTotal, 2) END AS WhtShare
+     ) w
+     WHERE i.Id = @InvoiceId
+       AND EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings c WITH (NOLOCK) WHERE c.InvoiceId = i.Id)
+) x;
+GO
+CREATE OR ALTER PROCEDURE dbo.WN_SDA_Context
+    @BookingId          INT,
+    @AllowedLocationIds NVARCHAR(MAX) = NULL      -- NULL = every location
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @AllowedLocs TABLE (LocId INT PRIMARY KEY);
+    IF @AllowedLocationIds IS NOT NULL
+        INSERT INTO @AllowedLocs SELECT DISTINCT TRY_CAST(LTRIM(RTRIM(value)) AS INT) FROM STRING_SPLIT(@AllowedLocationIds, ',') WHERE TRY_CAST(LTRIM(RTRIM(value)) AS INT) > 0;
+
+    DECLARE @LocationId INT, @CustomerCode NVARCHAR(50);
+    SELECT @LocationId = s.LocationId, @CustomerCode = b.CustomerCode
+      FROM dbo.WN_Bookings b WITH (NOLOCK) LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId WHERE b.Id = @BookingId;
+    IF NOT EXISTS (SELECT 1 FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @BookingId) RAISERROR('Booking not found.', 16, 2);
+    IF @AllowedLocationIds IS NOT NULL AND (@LocationId IS NULL OR NOT EXISTS (SELECT 1 FROM @AllowedLocs WHERE LocId = @LocationId))
+        RAISERROR('You are not authorized for bookings outside your assigned location(s).', 16, 3);
+
+    EXEC dbo.WN_SDA_SyncRestores @BookingId = @BookingId;
+
+    DECLARE @Received DECIMAL(18,2) = dbo.WN_SDA_Received(@BookingId);
+    DECLARE @Available DECIMAL(18,2) = dbo.WN_SDA_Available(@BookingId);
+    DECLARE @PendingTotal DECIMAL(18,2) = ISNULL((SELECT SUM(Amount) FROM dbo.WN_SecurityDepositAdjustments WHERE BookingId = @BookingId AND Status = 'Pending'), 0);
+    DECLARE @ExitDate DATE = (SELECT TOP 1 np.ExitDate FROM dbo.WN_NoticePeriods np WITH (NOLOCK)
+                               WHERE np.BookingId = @BookingId AND np.Status IN ('Requested', 'Issued') AND np.ExitDate IS NOT NULL ORDER BY np.Id DESC);
+
+    SELECT @BookingId AS BookingId, @LocationId AS LocationId, @CustomerCode AS CustomerCode,
+           @Received AS DepositReceived, @Received - @Available AS DepositAdjusted, @Available AS DepositAvailable,
+           @PendingTotal AS PendingRequests, @Available - @PendingTotal AS DepositFree, @ExitDate AS NoticeEndDate;
+
+    DECLARE @UnPaidId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Un Paid' ORDER BY Id), 1);
+    DECLARE @PartialId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Partial' ORDER BY Id), 3);
+    DECLARE @OverdueId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Challan Expire' ORDER BY Id), 4);
+
+    -- CMB_65: a combined invoice the booking is on is listed too, with NetAmount = what this booking's deposit may pay of it (c.Cap)
+    SELECT i.Id AS InvoiceId, i.PublicId, i.InvoiceNumber, i.IssuedOn, i.DueOn, i.BillingPeriodStart, i.BillingPeriodEnd,
+           i.GrandTotal, ISNULL(i.WHTAmount, 0) AS WHTAmount, ISNULL(i.PaidTotal, 0) AS PaidTotal,
+           CASE WHEN c.IsOnInvoice IS NULL THEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) ELSE c.Cap END AS NetAmount,   -- CMB_65
+           i.StatusId, os.Description AS StatusDescription,
+           CAST(CASE WHEN i.WHTAmount > 0 OR i.InvoiceTypeId = 6 THEN 1 ELSE 0 END AS BIT) AS IsWht,
+           CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_SecurityDepositAdjustments a WHERE a.InvoiceId = i.Id AND a.Status IN ('Pending','Approved')
+                                    AND (c.IsOnInvoice IS NULL OR a.BookingId = @BookingId)) THEN 1 ELSE 0 END AS BIT) AS HasOpenRequest,   -- CMB_65
+           CAST(CASE WHEN CASE WHEN c.IsOnInvoice IS NULL THEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) ELSE c.Cap END
+                          <= @Available - @PendingTotal THEN 1 ELSE 0 END AS BIT) AS Covered,   -- CMB_65
+           CAST(CASE WHEN c.IsOnInvoice IS NULL THEN 0 ELSE 1 END AS BIT) AS IsCombined,                                          -- CMB_65
+           ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) AS InvoiceNetAmount,               -- CMB_65
+           c.BookingList AS CombinedBookings                                                                                     -- CMB_65
+      FROM dbo.WN_Invoices i WITH (NOLOCK)
+      LEFT JOIN dbo.OrderStatus os WITH (NOLOCK) ON os.Id = i.StatusId
+     OUTER APPLY dbo.WN_SDA_CombinedShare(i.Id, @BookingId, NULL) c   -- CMB_65: no row for an ordinary invoice
+     WHERE (i.BookingId = @BookingId OR EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id AND ib.BookingId = @BookingId))   -- CMB_65
+       AND (c.IsOnInvoice IS NULL OR c.IsOnInvoice = 1)                                                                     -- CMB_65
+       AND i.StatusId IN (1, 3, 4, @UnPaidId, @PartialId, @OverdueId)
+       AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus <> 'PendingApproval')
+       AND NOT EXISTS (SELECT 1 FROM dbo.WN_SecurityDepositAdjustments a WHERE a.TopUpInvoiceId = i.Id)   -- a top-up is paid in cash
+       AND ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) > 0
+       -- CMB_65: a combined invoice while this booking's deposit can pay some of it, or this booking has an open request on it;
+       --         a WHT one only when this booking's deposit pays all of it
+       AND (c.IsOnInvoice IS NULL
+            OR ((c.Cap > 0 OR EXISTS (SELECT 1 FROM dbo.WN_SecurityDepositAdjustments a WHERE a.InvoiceId = i.Id AND a.BookingId = @BookingId AND a.Status IN ('Pending','Approved')))
+                AND NOT ((ISNULL(i.WHTAmount, 0) > 0 OR i.InvoiceTypeId = 6) AND c.Cap <> c.InvoiceBalance)))
+     ORDER BY i.DueOn, i.Id;
+
+    SELECT m.Id, m.AdjustmentId, m.InvoiceId, i.InvoiceNumber, m.MovementType, m.Amount, m.Notes, m.CreatedOn
+      FROM dbo.WN_SecurityDepositMovements m WITH (NOLOCK) LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = m.InvoiceId
+     WHERE m.BookingId = @BookingId ORDER BY m.Id DESC;
+
+    EXEC dbo.WN_SDA_Requests_List @BookingId = @BookingId, @Status = NULL, @AllowedLocationIds = @AllowedLocationIds;
+END
+GO
+CREATE OR ALTER PROCEDURE dbo.WN_SDA_Request_Create
+    @BookingId          INT,
+    @InvoiceId          INT = NULL,
+    @TopUpDueOn         DATE = NULL,
+    @Remarks            NVARCHAR(500) = NULL,
+    @RequestedById      INT,
+    @AllowedLocationIds NVARCHAR(MAX) = NULL,
+    @Kind               NVARCHAR(20) = NULL,          -- NULL = today's invoice adjustment | 'RoomEndAdjust' | 'Refund'
+    @Amount             DECIMAL(18,2) = NULL,         -- RoomEndAdjust / Refund only
+    @BookingRoomEndId   INT = NULL                    -- RoomEndAdjust / Refund only
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    BEGIN TRY
+        DECLARE @AllowedLocs TABLE (LocId INT PRIMARY KEY);
+        IF @AllowedLocationIds IS NOT NULL
+            INSERT INTO @AllowedLocs SELECT DISTINCT TRY_CAST(LTRIM(RTRIM(value)) AS INT) FROM STRING_SPLIT(@AllowedLocationIds, ',') WHERE TRY_CAST(LTRIM(RTRIM(value)) AS INT) > 0;
+        DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+        DECLARE @UnPaidId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Un Paid' ORDER BY Id), 1);
+        DECLARE @PartialId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Partial' ORDER BY Id), 3);
+        DECLARE @OverdueId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Challan Expire' ORDER BY Id), 4);
+        IF @Kind IS NULL AND @TopUpDueOn IS NULL RAISERROR('The top-up due date is required.', 16, 1);
+        IF @Kind IS NULL AND @TopUpDueOn < @Today RAISERROR('The top-up due date cannot be in the past.', 16, 1);
+        DECLARE @LocationId INT, @InvNo NVARCHAR(50), @Status INT, @Net DECIMAL(18,2), @Appr NVARCHAR(50), @InvBooking INT, @IsWht BIT;
+        DECLARE @CmbOn BIT, @CmbCap DECIMAL(18,2), @CmbList NVARCHAR(MAX), @CmbMsg NVARCHAR(1000);   -- CMB_65: @CmbOn NULL = not a combined invoice
+        IF @Kind IS NULL OR @Kind = N'RoomEndAdjust'
+        BEGIN
+            IF @InvoiceId IS NULL RAISERROR('Choose the invoice.', 16, 1);
+            SELECT @InvBooking = i.BookingId, @InvNo = i.InvoiceNumber, @Status = i.StatusId, @Appr = i.ApprovalStatus,
+                   @Net = ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2),
+                   @IsWht = CASE WHEN ISNULL(i.WHTAmount, 0) > 0 OR ISNULL(i.InvoiceTypeId, 1) = 6 THEN 1 ELSE 0 END
+              FROM dbo.WN_Invoices i WITH (UPDLOCK, HOLDLOCK) WHERE i.Id = @InvoiceId;
+            IF @InvNo IS NULL RAISERROR('Invoice not found.', 16, 2);
+            -- CMB_65: a combined invoice belongs to every booking on it; the booking's deposit pays at most its share (Cap)
+            SELECT @CmbOn = c.IsOnInvoice, @CmbCap = c.Cap, @CmbList = c.BookingList FROM dbo.WN_SDA_CombinedShare(@InvoiceId, @BookingId, NULL) c;
+            IF (@CmbOn IS NULL AND (@InvBooking IS NULL OR @InvBooking <> @BookingId)) OR @CmbOn = 0
+                RAISERROR('The invoice does not belong to this booking.', 16, 1);
+        END;
+        SELECT @LocationId = s.LocationId FROM dbo.WN_Bookings b WITH (NOLOCK) LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId WHERE b.Id = @BookingId;
+        IF @AllowedLocationIds IS NOT NULL AND (@LocationId IS NULL OR NOT EXISTS (SELECT 1 FROM @AllowedLocs WHERE LocId = @LocationId))
+            RAISERROR('You are not authorized for bookings outside your assigned location(s).', 16, 3);
+        IF @Kind IS NULL OR @Kind = N'RoomEndAdjust'
+        BEGIN
+            IF @Status NOT IN (1, 3, 4, @UnPaidId, @PartialId, @OverdueId) RAISERROR('Only an unpaid invoice can be paid from the security deposit.', 16, 1);
+            IF ISNULL(@Appr, '') = 'PendingApproval' RAISERROR('This invoice is awaiting approval and cannot be paid yet.', 16, 1);
+            IF EXISTS (SELECT 1 FROM dbo.WN_SecurityDepositAdjustments WHERE TopUpInvoiceId = @InvoiceId)
+                RAISERROR('A security deposit top-up invoice must be paid in cash, not from the deposit.', 16, 1);
+            IF @Net <= 0 RAISERROR('This invoice has nothing left to pay.', 16, 1);
+            IF EXISTS (SELECT 1 FROM dbo.WN_SecurityDepositAdjustments WHERE InvoiceId = @InvoiceId AND Status IN ('Pending','Approved')
+                         AND (@CmbOn IS NULL OR BookingId = @BookingId))   -- CMB_65: on a combined invoice, this booking's requests only
+                RAISERROR('There is already a security deposit adjustment for this invoice.', 16, 1);
+            -- CMB_65: nothing left for this booking's deposit, or a WHT combined invoice it cannot pay in full
+            IF @CmbOn = 1 AND @CmbCap <= 0
+            BEGIN
+                SET @CmbMsg = CONCAT(N'Invoice ', @InvNo, N' is one invoice for bookings ', @CmbList, N': nothing is left on it for booking #', @BookingId,
+                                     N'''s deposit to pay. The rest is paid or already asked for by another booking.');
+                RAISERROR(N'%s', 16, 1, @CmbMsg);
+            END;
+            IF @CmbOn = 1 AND @IsWht = 1 AND @CmbCap <> @Net
+            BEGIN
+                SET @CmbMsg = CONCAT(N'Invoice ', @InvNo, N' is one invoice for bookings ', @CmbList, N' with withholding tax, so it can only be paid in full: booking #',
+                                     @BookingId, N'''s deposit can pay only its share of PKR ', CONVERT(NVARCHAR(40), CAST(@CmbCap AS MONEY), 1),
+                                     N'. Collect it with a normal cash receipt.');
+                RAISERROR(N'%s', 16, 1, @CmbMsg);
+            END;
+        END;
+        -- Room end: the amount asked for (part of the invoice, or the refund)
+        IF @Kind = N'RoomEndAdjust'
+        BEGIN
+            IF @Amount IS NULL OR @Amount <= 0 OR @Amount > @Net RAISERROR('The amount is more than the invoice balance.', 16, 1);
+            IF @CmbOn = 1 AND @Amount > @CmbCap   -- CMB_65
+            BEGIN
+                SET @CmbMsg = CONCAT(N'The amount is more than booking #', @BookingId, N'''s share of invoice ', @InvNo, N' (PKR ',
+                                     CONVERT(NVARCHAR(40), CAST(@CmbCap AS MONEY), 1), N'): it is one invoice for bookings ', @CmbList, N'.');
+                RAISERROR(N'%s', 16, 1, @CmbMsg);
+            END;
+            IF @IsWht = 1 AND @Amount <> @Net RAISERROR('A WHT invoice can only be paid in full from the deposit.', 16, 1);
+        END;
+        IF @Kind = N'Refund' AND (@Amount IS NULL OR @Amount <= 0) RAISERROR('The refund amount must be more than zero.', 16, 1);
+        DECLARE @Need DECIMAL(18,2) = CASE WHEN @Kind IS NULL THEN CASE WHEN @CmbOn = 1 THEN @CmbCap ELSE @Net END ELSE @Amount END;   -- CMB_65
+        DECLARE @Free DECIMAL(18,2) = dbo.WN_SDA_Available(@BookingId)
+            - ISNULL((SELECT SUM(Amount) FROM dbo.WN_SecurityDepositAdjustments WHERE BookingId = @BookingId AND Status = 'Pending'), 0);
+        IF @Free < @Need
+        BEGIN
+            DECLARE @M NVARCHAR(400) = N'The deposit available is PKR ' + CONVERT(NVARCHAR(40), CAST(@Free AS MONEY), 1)
+                + CASE WHEN @Kind = N'Refund' THEN N', less than the refund of PKR ' + CONVERT(NVARCHAR(40), CAST(@Need AS MONEY), 1) + N'.'
+                       WHEN @Kind IS NULL AND @CmbOn = 1   -- CMB_65
+                            THEN N', less than booking #' + CAST(@BookingId AS NVARCHAR(12)) + N'''s share of invoice ' + @InvNo + N', PKR '
+                                 + CONVERT(NVARCHAR(40), CAST(@Need AS MONEY), 1) + N'. Collect the rest with a normal cash receipt.'
+                       ELSE N', less than the invoice net amount of PKR ' + CONVERT(NVARCHAR(40), CAST(@Need AS MONEY), 1) + N'. Collect the rest with a normal cash receipt.' END;
+            RAISERROR(@M, 16, 1);
+        END;
+        -- Exit: the top-up must fall due on or before the notice end date (today's request only: a room-end request has no top-up).
+        DECLARE @ExitDate DATE = (SELECT TOP 1 np.ExitDate FROM dbo.WN_NoticePeriods np WITH (NOLOCK)
+                                   WHERE np.BookingId = @BookingId AND np.Status IN ('Requested', 'Issued') AND np.ExitDate IS NOT NULL ORDER BY np.Id DESC);
+        IF @Kind IS NULL AND @ExitDate IS NOT NULL AND @TopUpDueOn > @ExitDate
+        BEGIN
+            DECLARE @M2 NVARCHAR(300) = N'The booking is in its notice period: the top-up due date must be on or before the notice end date ' + CONVERT(NVARCHAR(10), @ExitDate, 23) + N'.';
+            RAISERROR(@M2, 16, 1);
+        END;
+        INSERT INTO dbo.WN_SecurityDepositAdjustments (BookingId, InvoiceId, InvoiceNumber, Amount, TopUpDueOn, LocationId, Remarks, RequestedById, Kind, BookingRoomEndId)
+        VALUES (@BookingId, CASE WHEN @Kind = N'Refund' THEN NULL ELSE @InvoiceId END, @InvNo, @Need, CASE WHEN @Kind IS NULL THEN @TopUpDueOn END,
+                @LocationId, NULLIF(LTRIM(RTRIM(@Remarks)), ''), @RequestedById, @Kind, @BookingRoomEndId);
+        EXEC dbo.WN_SDA_Requests_List @BookingId = @BookingId, @Status = 'Pending', @AllowedLocationIds = NULL;
+    END TRY
+    BEGIN CATCH
+        THROW;
+    END CATCH;
+END
+GO
+CREATE OR ALTER PROCEDURE dbo.WN_SDA_Request_Decide
+    @Id                 INT,
+    @Approve            BIT,
+    @DecidedById        INT,
+    @Note               NVARCHAR(500) = NULL,
+    @AllowedLocationIds NVARCHAR(MAX) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    BEGIN TRY
+        BEGIN TRANSACTION;
+        DECLARE @AllowedLocs TABLE (LocId INT PRIMARY KEY);
+        IF @AllowedLocationIds IS NOT NULL
+            INSERT INTO @AllowedLocs SELECT DISTINCT TRY_CAST(LTRIM(RTRIM(value)) AS INT) FROM STRING_SPLIT(@AllowedLocationIds, ',') WHERE TRY_CAST(LTRIM(RTRIM(value)) AS INT) > 0;
+        DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+        DECLARE @Now DATETIME2(3) = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(3));
+        DECLARE @PaidId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Paid' ORDER BY Id), 2);
+        DECLARE @UnPaidId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Un Paid' ORDER BY Id), 1);
+        DECLARE @PartialId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Partial' ORDER BY Id), 3);
+        DECLARE @OverdueId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Challan Expire' ORDER BY Id), 4);
+        DECLARE @BookingId INT, @InvoiceId INT, @Amount DECIMAL(18,2), @TopUpDueOn DATE, @ReqStatus NVARCHAR(20), @LocationId INT, @Kind NVARCHAR(20), @RoomEndId INT;
+        SELECT @BookingId = BookingId, @InvoiceId = InvoiceId, @Amount = Amount, @TopUpDueOn = TopUpDueOn, @ReqStatus = Status, @LocationId = LocationId,
+               @Kind = Kind, @RoomEndId = BookingRoomEndId
+          FROM dbo.WN_SecurityDepositAdjustments WITH (UPDLOCK, HOLDLOCK) WHERE Id = @Id;
+        IF @BookingId IS NULL RAISERROR('Request not found.', 16, 2);
+        IF @AllowedLocationIds IS NOT NULL AND (@LocationId IS NULL OR NOT EXISTS (SELECT 1 FROM @AllowedLocs WHERE LocId = @LocationId))
+            RAISERROR('You are not authorized for bookings outside your assigned location(s).', 16, 3);
+        IF @ReqStatus <> 'Pending' RAISERROR('This request has already been decided.', 16, 1);
+        DECLARE @DecidedByEmail NVARCHAR(256) = (SELECT Email FROM dbo.WN_Users WITH (NOLOCK) WHERE Id = @DecidedById);
+        IF @Approve = 0
+        BEGIN
+            UPDATE dbo.WN_SecurityDepositAdjustments
+               SET Status = 'Rejected', DecidedById = @DecidedById, DecidedOn = @Now, DecisionNote = NULLIF(LTRIM(RTRIM(@Note)), '')
+             WHERE Id = @Id;
+            INSERT INTO dbo.WN_AuditLog (EntityName, RecordId, Operation, OldValues, NewValues, ChangedByUserId, ChangedByUserEmail, ChangedAt, SourceApp)
+            VALUES (N'WN_SecurityDepositAdjustments', CAST(@Id AS NVARCHAR(64)), 'U', N'{"Status":"Pending"}',
+                    CONCAT(N'{"Status":"Rejected","Note":"', REPLACE(ISNULL(@Note, N''), N'"', N''''), N'"}'), @DecidedById, @DecidedByEmail, @Now, N'WebAPI');
+            COMMIT TRANSACTION;
+            SELECT @Id AS Id, N'Rejected' AS Status;
+            RETURN;
+        END;
+        -- room-end requests: the room's name for the movement notes
+        DECLARE @RoomName NVARCHAR(255) = (SELECT rd.SpaceName FROM dbo.WN_BookingRoomEnds re WITH (NOLOCK)
+                                             JOIN dbo.WN_BookingDetails rd WITH (NOLOCK) ON rd.Id = re.BookingDetailId WHERE re.Id = @RoomEndId);
+        -- ---- re-validate against today's figures ----
+        DECLARE @InvGuid UNIQUEIDENTIFIER, @InvNo NVARCHAR(50), @InvStatus INT, @Grand DECIMAL(18,4), @Wht DECIMAL(18,4), @Paid DECIMAL(18,4),
+                @InvType INT, @Rent DECIMAL(18,4), @Serv DECIMAL(18,4), @Tax DECIMAL(18,4), @SecAmt DECIMAL(18,2), @UserId INT, @InvCust NVARCHAR(50),
+                @InvAR INT, @InvSec INT, @BillEnd DATETIME2, @Appr NVARCHAR(50);
+        IF @Kind IS NULL OR @Kind <> N'Refund'
+        BEGIN
+            SELECT @InvGuid = i.PublicId, @InvNo = i.InvoiceNumber, @InvStatus = i.StatusId, @Grand = ISNULL(i.GrandTotal, 0), @Wht = ISNULL(i.WHTAmount, 0),
+                   @Paid = ISNULL(i.PaidTotal, 0), @InvType = ISNULL(i.InvoiceTypeId, 1), @Rent = ISNULL(i.RoomRentExclTax, 0), @Serv = ISNULL(i.ServiceCharges, 0),
+                   @Tax = ISNULL(i.TaxOnServiceCharges, 0), @SecAmt = ISNULL(i.SecurityDepositAmount, 0), @UserId = i.UserId,
+                   @InvCust = NULLIF(LTRIM(RTRIM(i.CustomerCode)), ''), @InvAR = i.AccountReceivableId, @InvSec = i.SecurityReceivedId,
+                   @BillEnd = i.BillingPeriodEnd, @Appr = i.ApprovalStatus
+              FROM dbo.WN_Invoices i WITH (UPDLOCK, HOLDLOCK) WHERE i.Id = @InvoiceId;
+            IF @InvGuid IS NULL RAISERROR('Invoice not found.', 16, 2);
+            IF @InvStatus NOT IN (1, 3, 4, @UnPaidId, @PartialId, @OverdueId) RAISERROR('The invoice is no longer unpaid.', 16, 1);
+            IF ISNULL(@Appr, '') = 'PendingApproval' RAISERROR('This invoice is awaiting approval and cannot be paid yet.', 16, 1);
+            -- CMB_65: a combined invoice: the booking's deposit pays at most what is still its share (this request left out)
+            DECLARE @CmbOn BIT, @CmbCap DECIMAL(18,2), @CmbList NVARCHAR(MAX), @CmbMsg NVARCHAR(1000);
+            SELECT @CmbOn = c.IsOnInvoice, @CmbCap = c.Cap, @CmbList = c.BookingList FROM dbo.WN_SDA_CombinedShare(@InvoiceId, @BookingId, @Id) c;
+            IF @CmbOn = 0 RAISERROR('The invoice does not belong to this booking.', 16, 1);
+            IF @CmbOn = 1 AND @Amount > @CmbCap
+            BEGIN
+                SET @CmbMsg = CONCAT(N'The invoice balance changed since the request was made: invoice ', @InvNo, N' is one invoice for bookings ', @CmbList,
+                                     N' and booking #', @BookingId, N'''s deposit can now pay PKR ', CONVERT(NVARCHAR(40), CAST(@CmbCap AS MONEY), 1),
+                                     N' of it. Reject this request and raise a new one.');
+                RAISERROR(N'%s', 16, 1, @CmbMsg);
+            END;
+            -- today's request pays the whole balance; a room-end adjust may pay part of it, never more
+            IF @CmbOn IS NULL AND ROUND(@Grand - @Wht - @Paid, 2) <> @Amount AND (@Kind IS NULL OR @Amount > ROUND(@Grand - @Wht - @Paid, 2))   -- CMB_65: ordinary invoices
+                RAISERROR('The invoice balance changed since the request was made. Reject this request and raise a new one.', 16, 1);
+        END;
+        DECLARE @Avail DECIMAL(18,2) = dbo.WN_SDA_Available(@BookingId);
+        IF @Avail < @Amount
+        BEGIN
+            DECLARE @M NVARCHAR(300) = N'The deposit available is now PKR ' + CONVERT(NVARCHAR(40), CAST(@Avail AS MONEY), 1) + N', less than PKR ' + CONVERT(NVARCHAR(40), CAST(@Amount AS MONEY), 1) + N'.';
+            RAISERROR(@M, 16, 1);
+        END;
+        -- ---- Refund: a 'Refund' movement only. No receipt, voucher or invoice (finance pays the client). ----
+        IF @Kind = N'Refund'
+        BEGIN
+            INSERT INTO dbo.WN_SecurityDepositMovements (BookingId, AdjustmentId, InvoiceId, MovementType, Amount, Notes, CreatedById)
+            VALUES (@BookingId, @Id, NULL, 'Refund', -@Amount, CONCAT('Room ', @RoomName, ' ended: deposit refund'), @DecidedById);
+            UPDATE dbo.WN_SecurityDepositAdjustments
+               SET Status = 'Approved', DecidedById = @DecidedById, DecidedOn = @Now, DecisionNote = NULLIF(LTRIM(RTRIM(@Note)), '')
+             WHERE Id = @Id;
+            INSERT INTO dbo.WN_AuditLog (EntityName, RecordId, Operation, OldValues, NewValues, ChangedByUserId, ChangedByUserEmail, ChangedAt, SourceApp)
+            VALUES (N'WN_SecurityDepositAdjustments', CAST(@Id AS NVARCHAR(64)), 'U', N'{"Status":"Pending"}',
+                    CONCAT(N'{"Status":"Approved","Kind":"Refund","BookingId":', @BookingId, N',"BookingRoomEndId":', ISNULL(CAST(@RoomEndId AS NVARCHAR(20)), N'null'),
+                           N',"Amount":', @Amount, N'}'),
+                    @DecidedById, @DecidedByEmail, @Now, N'WebAPI');
+            COMMIT TRANSACTION;
+            SELECT @Id AS Id, N'Approved' AS Status, CAST(NULL AS INT) AS TopUpInvoiceId, CAST(NULL AS NVARCHAR(50)) AS TopUpInvoiceNumber,
+                   CAST(NULL AS INT) AS FeeReceiptId, CAST(NULL AS VARCHAR(50)) AS FeeReceiptCode, CAST(NULL AS INT) AS VoucherId;
+            RETURN;
+        END;
+        IF @TopUpDueOn < @Today SET @TopUpDueOn = @Today;   -- approved late: the top-up cannot start overdue (NULL for a room-end adjust: no top-up)
+        DECLARE @ExitDate DATE = (SELECT TOP 1 np.ExitDate FROM dbo.WN_NoticePeriods np WITH (NOLOCK)
+                                   WHERE np.BookingId = @BookingId AND np.Status IN ('Requested', 'Issued') AND np.ExitDate IS NOT NULL ORDER BY np.Id DESC);
+        IF @ExitDate IS NOT NULL AND @TopUpDueOn > @ExitDate
+            RAISERROR('The top-up due date is after the notice end date. Reject this request and raise a new one.', 16, 1);
+        -- ---- booking / customer / location ----
+        DECLARE @SpaceId INT, @SpaceTypeId INT, @BkCust NVARCHAR(50), @BkUser INT, @WhtTaxId INT, @CompanyId INT, @BranchId INT;
+        SELECT @SpaceId = b.SpaceId, @BkCust = NULLIF(LTRIM(RTRIM(b.CustomerCode)), ''), @BkUser = b.UserId, @WhtTaxId = TRY_CAST(b.WHTaxId AS INT)
+          FROM dbo.WN_Bookings b WITH (NOLOCK) WHERE b.Id = @BookingId;
+        SELECT @SpaceTypeId = s.SpaceTypeId, @LocationId = COALESCE(s.LocationId, @LocationId) FROM dbo.WN_Spaces s WITH (NOLOCK) WHERE s.Id = @SpaceId;
+        SELECT @CompanyId = l.CompanyId, @BranchId = l.BranchId FROM dbo.WN_Locations l WITH (NOLOCK) WHERE l.Id = @LocationId;
+        IF @LocationId IS NULL OR @CompanyId IS NULL OR @BranchId IS NULL RAISERROR('Unable to resolve the location, company or branch of the booking.', 16, 1);
+        DECLARE @CustomerCode NVARCHAR(50) = COALESCE(@BkCust, @InvCust);
+        -- ---- GL accounts: space type -> space -> invoice -> WN_ChargeTypeAccountMapping of the booking's location ----
+        DECLARE @ARAcc INT, @SecAcc INT, @WhtAcc INT;
+        SELECT @ARAcc = COALESCE(NULLIF(st.AccountReceivableId, 0), NULLIF(s.AccountReceivableId, 0), NULLIF(@InvAR, 0)),
+               @SecAcc = COALESCE(NULLIF(st.SecurityReceivedId, 0), NULLIF(s.SecurityReceivedId, 0), NULLIF(s.SecurityRecivedId, 0), NULLIF(@InvSec, 0))
+          FROM dbo.WN_Spaces s WITH (NOLOCK) LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId WHERE s.Id = @SpaceId;
+        IF @ARAcc IS NULL
+            SELECT TOP 1 @ARAcc = NULLIF(m.AccountReceivableId, 0) FROM dbo.WN_ChargeTypeAccountMapping m WITH (NOLOCK)
+             WHERE m.LocationId = @LocationId AND m.ChargeTypeId = 1 AND m.EffectiveFrom <= @Today AND (m.EffectiveTo IS NULL OR m.EffectiveTo >= @Today) ORDER BY m.EffectiveFrom DESC;
+        IF @SecAcc IS NULL
+            SELECT TOP 1 @SecAcc = NULLIF(m.SecurityReceivedId, 0) FROM dbo.WN_ChargeTypeAccountMapping m WITH (NOLOCK)
+             WHERE m.LocationId = @LocationId AND m.ChargeTypeId = 2 AND m.EffectiveFrom <= @Today AND (m.EffectiveTo IS NULL OR m.EffectiveTo >= @Today) ORDER BY m.EffectiveFrom DESC;
+        IF @ARAcc IS NULL RAISERROR('Cannot resolve the Accounts Receivable GL account for this booking''s location.', 16, 1);
+        IF @SecAcc IS NULL RAISERROR('Cannot resolve the Security Received GL account for this booking''s location.', 16, 1);
+        DECLARE @IsWht BIT = CASE WHEN @InvType = 6 OR @Wht > 0 THEN 1 ELSE 0 END;
+        IF (@Kind = N'RoomEndAdjust' OR @CmbOn = 1) AND @IsWht = 1 AND @Amount <> ROUND(@Grand - @Wht - @Paid, 2)   -- CMB_65: or any request on a combined invoice
+            RAISERROR('A WHT invoice can only be paid in full from the deposit.', 16, 1);
+        IF @IsWht = 1 AND @Wht > 0
+        BEGIN
+            IF @WhtTaxId > 0 SELECT TOP 1 @WhtAcc = NULLIF(WHAccountId, 0) FROM dbo.WN_WHTaxRate WITH (NOLOCK) WHERE Id = @WhtTaxId;
+            IF @WhtAcc IS NULL SELECT TOP 1 @WhtAcc = NULLIF(WHAccountId, 0) FROM dbo.WN_WHTaxRate WITH (NOLOCK) WHERE WHAccountId > 0 ORDER BY Id;
+            IF @WhtAcc IS NULL RAISERROR('No WHT GL account is mapped for this WHT invoice.', 16, 1);
+        END;
+        DECLARE @CustVendorId INT;
+        IF @CustomerCode IS NOT NULL SELECT TOP 1 @CustVendorId = Id FROM dbo.CustomersVendors WITH (NOLOCK) WHERE Code = @CustomerCode ORDER BY Id DESC;
+        IF @CustVendorId IS NULL AND COALESCE(@UserId, @BkUser) IS NOT NULL
+            SELECT TOP 1 @CustVendorId = cv.Id FROM dbo.CustomersVendors cv WITH (NOLOCK) JOIN dbo.WN_Users u WITH (NOLOCK) ON cv.Email = u.Email
+             WHERE u.Id = COALESCE(@UserId, @BkUser) AND cv.Email IS NOT NULL AND cv.Email <> '' ORDER BY cv.Id DESC;
+        IF @CustVendorId IS NULL RAISERROR('The customer has no customer ledger account (CustomersVendors) to post to.', 16, 1);
+        -- balance before this payment; @Full = 1 for every Kind NULL request on an ordinary invoice (its Amount equals the balance, checked above)
+        DECLARE @Bal DECIMAL(18,2) = ROUND(@Grand - @Wht - @Paid, 2);
+        DECLARE @Full BIT = CASE WHEN (@Kind IS NULL AND @CmbOn IS NULL) OR @Amount >= @Bal THEN 1 ELSE 0 END;   -- CMB_65: a combined invoice's request may be a part
+        -- a room-end adjust that is not the whole invoice in one receipt: the invoice's parts (deposit included) in proportion
+        -- to the amount over the invoice net, as WN_FeeReceipts_Insert does for a part payment (FR_02 @Share = @Amount / @Payable)
+        DECLARE @InvNet DECIMAL(18,2) = ROUND(@Grand - @Wht, 2);
+        DECLARE @Part BIT = CASE WHEN (@Kind IS NOT NULL OR @CmbOn = 1) AND (@Full = 0 OR @Paid > 0) AND @InvNet > 0 THEN 1 ELSE 0 END;   -- CMB_65: or a combined invoice
+        IF @Part = 1
+            SELECT @Rent = ROUND(@Rent * @Amount / @InvNet, 2), @Serv = ROUND(@Serv * @Amount / @InvNet, 2), @Tax = ROUND(@Tax * @Amount / @InvNet, 2),
+                   @SecAmt = ROUND(@SecAmt * @Amount / @InvNet, 2);
+        -- (a) negative movement, linked to the invoice
+        INSERT INTO dbo.WN_SecurityDepositMovements (BookingId, AdjustmentId, InvoiceId, MovementType, Amount, Notes, CreatedById)
+        VALUES (@BookingId, @Id, @InvoiceId, 'Adjustment', -@Amount,
+                CASE WHEN @Kind = N'RoomEndAdjust' THEN CONCAT('Room ', @RoomName, ' ended: invoice ', @InvNo, ' paid from its deposit share')
+                     WHEN @CmbOn = 1 THEN CONCAT('Invoice ', @InvNo, ' paid from the security deposit (booking #', @BookingId, '''s share)')   -- CMB_65
+                     ELSE CONCAT('Invoice ', @InvNo, ' paid from the security deposit') END, @DecidedById);
+        -- (b) the invoice is Paid (Partial for a part room-end adjust): a fee receipt of kind 'Security deposit adjustment'
+        DECLARE @Prefix VARCHAR(40) = 'FR-' + CAST(@CompanyId AS VARCHAR(10)) + '-' + CAST(@BranchId AS VARCHAR(10)) + '-' + CAST(YEAR(@Today) AS VARCHAR(4)) + '-';
+        DECLARE @NextSeq INT, @Code VARCHAR(50), @ReceiptId INT, @MonthNo INT;
+        SELECT @NextSeq = ISNULL(MAX(TRY_CAST(SUBSTRING(fr.Code, LEN(@Prefix) + 1, 20) AS INT)), 0) + 1 FROM dbo.WN_FeeReceipts fr WITH (UPDLOCK, HOLDLOCK) WHERE fr.Code LIKE @Prefix + '%';
+        SET @Code = @Prefix + RIGHT('00000' + CAST(@NextSeq AS VARCHAR(10)), CASE WHEN @NextSeq > 99999 THEN LEN(CAST(@NextSeq AS VARCHAR(10))) ELSE 5 END);
+        SELECT @MonthNo = ISNULL(MAX(MonthNo), 0) + 1 FROM dbo.WN_FeeReceipts WITH (NOLOCK) WHERE InvoiceIdGUID = @InvGuid AND Status = 1;
+        IF @Part = 1 SET @MonthNo = NULL;   -- a part payment sits outside the month plan, as in WN_FeeReceipts_Insert
+        DECLARE @CustGuid UNIQUEIDENTIFIER;
+        SELECT TOP 1 @CustGuid = c.IdGUID FROM dbo.WN_Customers c WITH (NOLOCK) WHERE c.Code = @CustomerCode ORDER BY c.Id;
+        IF @CustGuid IS NULL SELECT TOP 1 @CustGuid = c.IdGUID FROM dbo.WN_Customers c WITH (NOLOCK) WHERE c.UserId = COALESCE(@UserId, @BkUser) ORDER BY c.Id;
+        INSERT INTO dbo.WN_FeeReceipts (IdGUID, Code, CustomerIdGUID, InvoiceIdGUID, InvoiceTypeId, TotalAmount, RoomRentExclTax, ServiceCharges, TaxOnServiceCharges,
+               WHTAmount, SecurityDepositAmount, MonthNo, MonthCount, CashInHandAccountId, PaymentType, BranchId, CompanyId, FeeStatus, Status, ReceiptDate, CreatedOn,
+               CreatedById, Remarks, InvoiceTotal, PreviousPaid, BalanceAfter)
+        VALUES (NEWID(), @Code, @CustGuid, @InvGuid, @InvType, @Amount, @Rent, @Serv, @Tax, @Wht, @SecAmt, @MonthNo, @MonthNo, @SecAcc,
+                'Security deposit adjustment', @BranchId, @CompanyId, 1, 1, @Today, SYSDATETIME(), @DecidedById,
+                CONCAT('Paid from the security deposit (adjustment #', @Id, ')'), @Amount + @Paid, @Paid, CASE WHEN @Full = 1 THEN 0 ELSE @Bal - @Amount END);
+        SET @ReceiptId = CAST(SCOPE_IDENTITY() AS INT);
+        UPDATE dbo.WN_Invoices SET PaidTotal = @Paid + @Amount, StatusId = CASE WHEN @Full = 1 THEN @PaidId ELSE @PartialId END WHERE Id = @InvoiceId;
+        IF @Full = 1 AND @CmbOn IS NULL   -- CMB_65: an ordinary invoice, as before
+            UPDATE dbo.WN_AccessCards SET Status = 1, EndDate = ISNULL(@BillEnd, EndDate), UpdatedOn = SYSDATETIME() WHERE BookingId = @BookingId;
+        IF @Full = 1 AND @CmbOn = 1       -- CMB_65: a combined invoice opens every booking on it, each to the end of its own months (as CMB_32)
+            UPDATE ac SET Status = 1, EndDate = ib.PeriodEnd, UpdatedOn = SYSDATETIME()
+              FROM dbo.WN_AccessCards ac
+              JOIN dbo.WN_InvoiceBookings ib ON ib.InvoiceId = @InvoiceId AND ib.BookingId = ac.BookingId;
+        -- (c) GL: Dr SecurityReceived (+ Dr WHT for WHT invoices), Cr AccountReceivable, Cr CustomerLedger
+        DECLARE @Gross DECIMAL(18,4) = @Amount + CASE WHEN @IsWht = 1 THEN @Wht ELSE 0 END;
+        DECLARE @DebitSum DECIMAL(18,4) = @Amount + CASE WHEN @IsWht = 1 THEN @Wht ELSE 0 END;
+        IF ABS(@DebitSum - @Gross) > 0.005 RAISERROR('The adjustment voucher does not balance.', 16, 1);
+        DECLARE @GLName NVARCHAR(255);
+        SELECT TOP 1 @GLName = CASE WHEN c.Company IS NOT NULL AND LTRIM(RTRIM(c.Company)) <> '' THEN LTRIM(RTRIM(c.Company))
+                                    ELSE NULLIF(LTRIM(RTRIM(CONCAT_WS(' ', NULLIF(LTRIM(RTRIM(c.FirstName)), ''), NULLIF(LTRIM(RTRIM(c.LastName)), '')))), '') END
+          FROM dbo.WN_Customers c WITH (NOLOCK) WHERE c.Code = @CustomerCode;
+        DECLARE @TAR NVARCHAR(150), @TSec NVARCHAR(150), @TWht NVARCHAR(150);
+        SELECT @TAR = MAX(CASE WHEN Id = @ARAcc THEN NULLIF(LTRIM(RTRIM(Description)), '') END),
+               @TSec = MAX(CASE WHEN Id = @SecAcc THEN NULLIF(LTRIM(RTRIM(Description)), '') END),
+               @TWht = MAX(CASE WHEN Id = @WhtAcc THEN NULLIF(LTRIM(RTRIM(Description)), '') END)
+          FROM dbo.AccountsCOA WITH (NOLOCK) WHERE Id IN (@ARAcc, @SecAcc, @WhtAcc);
+        DECLARE @DescAR VARCHAR(500) = LEFT(CONCAT_WS(' - ', @TAR, 'Accounts Receivable', @InvNo, @Code, @CustomerCode, @GLName), 500);
+        DECLARE @DescSec VARCHAR(500) = LEFT(CONCAT_WS(' - ', @TSec, 'Security Received (adjusted against invoice)', @InvNo, @Code, @CustomerCode, @GLName), 500);
+        DECLARE @DescWht VARCHAR(500) = LEFT(CONCAT_WS(' - ', @TWht, 'Withholding Tax Deducted', @InvNo, @Code, @CustomerCode, @GLName), 500);
+        DECLARE @DescCL VARCHAR(500) = LEFT(CONCAT_WS(' - ', @TAR, 'Accounts Receivable', @Code), 500);
+        DECLARE @VT TABLE (Id INT, Code VARCHAR(50));
+        DECLARE @VoucherId INT, @ShortGuid VARCHAR(50) = CONVERT(VARCHAR(50), NEWID());
+        DECLARE @TransDate DATETIME = @Now;
+        INSERT INTO @VT (Id, Code)
+        EXEC dbo.Vouchers_Insert @TypeId = 27, @TransDate = @TransDate, @TotalAmount = @Gross, @CompanyId = @CompanyId, @CreatedById = @DecidedById,
+             @ShortGUID = @ShortGuid, @RefNo = @Code, @RefId = @ReceiptId, @BranchId = @BranchId, @FundMangId = NULL,
+             @CreatedByBranchId = @BranchId, @CreatedByCompanyId = @CompanyId;
+        SELECT TOP 1 @VoucherId = Id FROM @VT;
+        IF @VoucherId IS NULL OR @VoucherId <= 0 RAISERROR('Failed to create the voucher.', 16, 1);
+        UPDATE dbo.Vouchers SET Status = 1 WHERE Id = @VoucherId;
+        UPDATE dbo.WN_FeeReceipts SET VoucherId = @VoucherId WHERE Id = @ReceiptId;
+        EXEC dbo.Ledgers_Insert @VoucherId = @VoucherId, @AccountId = @SecAcc, @Description = @DescSec, @ProjectId = NULL, @Debit = @Amount, @Credit = 0.0000, @VehicleId = NULL, @ConstructionProjectActiveId = NULL;
+        IF @IsWht = 1 AND @Wht > 0
+            EXEC dbo.Ledgers_Insert @VoucherId = @VoucherId, @AccountId = @WhtAcc, @Description = @DescWht, @ProjectId = NULL, @Debit = @Wht, @Credit = 0.0000, @VehicleId = NULL, @ConstructionProjectActiveId = NULL;
+        EXEC dbo.Ledgers_Insert @VoucherId = @VoucherId, @AccountId = @ARAcc, @Description = @DescAR, @ProjectId = NULL, @Debit = 0.0000, @Credit = @Gross, @VehicleId = NULL, @ConstructionProjectActiveId = NULL;
+        DECLARE @CLGuid VARCHAR(50) = CONVERT(VARCHAR(50), NEWID());
+        EXEC dbo.CustomerLedger_Insert @Description = @DescCL, @Debit = 0.0000, @Credit = @Gross, @LedgerDate = @TransDate, @CustomerVendorId = @CustVendorId,
+             @AccountId = @SecAcc, @Status = 1, @CreatedById = @DecidedById, @ShortGUID = @CLGuid, @CompanyId = @CompanyId, @RefNo = @Code, @RefId = @ReceiptId,
+             @TypeId = 27, @CreatedByBranchId = @BranchId, @CreatedByCompanyId = @CompanyId, @BranchId = @BranchId;
+        UPDATE dbo.CustomerLedger SET Status = 1 WHERE ShortGUID = @CLGuid;
+        -- (d) top-up invoice (today's request only; a room-end adjust has none): security deposit line only, no tax.
+        --     WN_Invoices_Insert re-points / may raise the booking's WN_SecurityDeposits row, so that row is put back exactly as it was.
+        DECLARE @TopId INT, @TopNo NVARCHAR(50), @TopPub UNIQUEIDENTIFIER, @TopVoucher INT;
+        IF @Kind IS NULL
+        BEGIN
+            DECLARE @Snap TABLE (Id INT PRIMARY KEY, Amount DECIMAL(18,4), RefId INT, RefNo VARCHAR(50), CustomerId VARCHAR(50));
+            INSERT INTO @Snap SELECT Id, Amount, RefId, RefNo, CustomerId FROM dbo.WN_SecurityDeposits WHERE BookingId = @BookingId;
+            DECLARE @TopNotes NVARCHAR(MAX) = CONCAT(N'Security deposit top-up for invoice ', @InvNo, N' (adjustment #', @Id, N'). Restores the deposit used to pay that invoice.');
+            DECLARE @Issued DATETIME = @Now;
+            EXEC dbo.WN_Invoices_Insert
+                @UserId = @UserId, @BookingId = @BookingId, @IssuedOn = @Issued, @DueOn = @TopUpDueOn,
+                @SubTotal = 0, @DiscountTotal = 0, @TaxTotal = 0, @GrandTotal = @Amount, @Notes = @TopNotes, @InvoiceTypeId = 1,
+                @SecurityDepositAmount = @Amount, @CreatedById = @DecidedById, @SyncCustomerVendor = 0,
+                @RoomRentExclTax = 0, @ServiceCharges = 0, @TaxOnServiceCharges = 0, @LocationId = @LocationId,
+                @InvoiceId = @TopId OUTPUT, @GeneratedInvoiceNumber = @TopNo OUTPUT, @GeneratedPublicId = @TopPub OUTPUT, @VoucherId = @TopVoucher OUTPUT;
+            IF @TopId IS NULL OR @TopId <= 0 RAISERROR('The top-up invoice could not be created.', 16, 1);
+            UPDATE d SET d.Amount = s.Amount, d.RefId = s.RefId, d.RefNo = s.RefNo, d.CustomerId = s.CustomerId
+              FROM dbo.WN_SecurityDeposits d JOIN @Snap s ON s.Id = d.Id
+             WHERE ISNULL(d.Amount, -1) <> ISNULL(s.Amount, -1) OR ISNULL(d.RefId, -1) <> ISNULL(s.RefId, -1) OR ISNULL(d.RefNo, '') <> ISNULL(s.RefNo, '') OR ISNULL(d.CustomerId, '') <> ISNULL(s.CustomerId, '');
+            DELETE FROM dbo.WN_SecurityDeposits WHERE BookingId = @BookingId AND Id NOT IN (SELECT Id FROM @Snap);
+        END;
+        UPDATE dbo.WN_SecurityDepositAdjustments
+           SET Status = 'Approved', DecidedById = @DecidedById, DecidedOn = @Now, DecisionNote = NULLIF(LTRIM(RTRIM(@Note)), ''),
+               TopUpInvoiceId = @TopId, TopUpInvoiceNumber = @TopNo, FeeReceiptId = @ReceiptId, VoucherId = @VoucherId, TopUpDueOn = @TopUpDueOn
+         WHERE Id = @Id;
+        -- (e) audit
+        IF @Kind IS NULL
+            INSERT INTO dbo.WN_AuditLog (EntityName, RecordId, Operation, OldValues, NewValues, ChangedByUserId, ChangedByUserEmail, ChangedAt, SourceApp)
+            VALUES (N'WN_SecurityDepositAdjustments', CAST(@Id AS NVARCHAR(64)), 'U', N'{"Status":"Pending"}',
+                    CONCAT(N'{"Status":"Approved","BookingId":', @BookingId, N',"Invoice":"', @InvNo, N'","Amount":', @Amount, N',"FeeReceipt":"', @Code,
+                           N'","VoucherId":', @VoucherId, N',"TopUpInvoice":"', @TopNo, N'","TopUpDueOn":"', CONVERT(NVARCHAR(10), @TopUpDueOn, 23), N'"}'),
+                    @DecidedById, @DecidedByEmail, @Now, N'WebAPI'),
+                   (N'WN_Invoices', CAST(@TopId AS NVARCHAR(64)), 'I', NULL,
+                    CONCAT(N'{"InvoiceNumber":"', @TopNo, N'","Kind":"Security deposit top-up","SecurityDepositAmount":', @Amount, N',"DueOn":"', CONVERT(NVARCHAR(10), @TopUpDueOn, 23),
+                           N'","Reason":"Deposit used to pay invoice ', @InvNo, N' (adjustment #', @Id, N')"}'),
+                    @DecidedById, @DecidedByEmail, @Now, N'WebAPI');
+        ELSE
+            INSERT INTO dbo.WN_AuditLog (EntityName, RecordId, Operation, OldValues, NewValues, ChangedByUserId, ChangedByUserEmail, ChangedAt, SourceApp)
+            VALUES (N'WN_SecurityDepositAdjustments', CAST(@Id AS NVARCHAR(64)), 'U', N'{"Status":"Pending"}',
+                    CONCAT(N'{"Status":"Approved","Kind":"', @Kind, N'","BookingId":', @BookingId, N',"BookingRoomEndId":', ISNULL(CAST(@RoomEndId AS NVARCHAR(20)), N'null'),
+                           N',"Invoice":"', @InvNo, N'","Amount":', @Amount, N',"FeeReceipt":"', @Code, N'","VoucherId":', @VoucherId,
+                           N',"InvoiceStatus":"', CASE WHEN @Full = 1 THEN N'Paid' ELSE N'Partial' END, N'"}'),
+                    @DecidedById, @DecidedByEmail, @Now, N'WebAPI');
+        COMMIT TRANSACTION;
+        SELECT @Id AS Id, N'Approved' AS Status, @TopId AS TopUpInvoiceId, @TopNo AS TopUpInvoiceNumber, @ReceiptId AS FeeReceiptId, @Code AS FeeReceiptCode, @VoucherId AS VoucherId;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        THROW;
+    END CATCH;
+END
+GO
+-- After
+SELECT o.name AS [object], o.type_desc, o.modify_date,
+       CASE WHEN OBJECT_DEFINITION(o.object_id) LIKE N'%CMB_65%' THEN 'caps at the booking''s share' ELSE 'as before' END AS [combined invoice]
+  FROM sys.objects o WHERE o.name IN (N'WN_SDA_CombinedShare', N'WN_SDA_Context', N'WN_SDA_Request_Create', N'WN_SDA_Request_Decide') ORDER BY o.name;
+SELECT i.name AS [index], i.filter_definition,
+       STUFF((SELECT N', ' + c.name FROM sys.index_columns ic JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+               WHERE ic.object_id = i.object_id AND ic.index_id = i.index_id ORDER BY ic.key_ordinal FOR XML PATH('')), 1, 2, N'') AS [key]
+  FROM sys.indexes i WHERE i.object_id = OBJECT_ID(N'dbo.WN_SecurityDepositAdjustments') AND i.name = N'UX_WN_SDA_OpenPerInvoice';
+GO

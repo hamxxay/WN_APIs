@@ -1,0 +1,101 @@
+-- =====================================================================================================================
+-- CMB_44 dbo.WN_Customers_Update: takes an optional last parameter @KeepInvoicesSeparate BIT = NULL and writes it to
+--   WN_Customers.KeepInvoicesSeparate (the column CMB_01 added), so staff can keep a customer's monthly invoices separate.
+--   NULL (every existing caller) leaves the column as it is, like every other parameter of this procedure.
+--   The result row also returns c.KeepInvoicesSeparate. Nothing else is changed.
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_Customers_Update.txt.
+--   Before running on live, compare that file with the live text (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Customers_Update'))).
+--   If they differ, rebuild this script from the live text.
+-- Needs CMB_01 (the column). The API sends the parameter only when the option is changed, and says this script is needed
+--   when it has not run, so the customer form keeps working before it.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch, with QUOTED_IDENTIFIER ON (sqlcmd -I).
+-- Undo: run _undo_20261215/WN_Customers_Update.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_Customers_Update]
+    @IdGUID             UNIQUEIDENTIFIER = NULL,
+    @Id                 INT              = NULL,
+    @FirstName          NVARCHAR(100)  = NULL,
+    @LastName           NVARCHAR(100)  = NULL,
+    @Email              NVARCHAR(255)  = NULL,
+    @PhoneNumber        NVARCHAR(50)   = NULL,
+    @CnicOrPassport     NVARCHAR(50)   = NULL,
+    @Address            NVARCHAR(500)  = NULL,
+    @CityId             INT            = NULL,
+    @Notes              NVARCHAR(1000) = NULL,
+    @IsActive           BIT            = NULL,
+    @Company            NVARCHAR(255)  = NULL,
+    @NTN                NVARCHAR(100)  = NULL,
+    @SecpRegistrationNo NVARCHAR(100)  = NULL,
+    @KeepInvoicesSeparate BIT          = NULL   -- CMB_44: the customer's "keep invoices separate" option; NULL = unchanged
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET QUOTED_IDENTIFIER ON;
+
+    DECLARE @UserId INT = NULL;
+    SELECT TOP 1 @UserId = UserId
+    FROM dbo.WN_Customers
+    WHERE (@IdGUID IS NOT NULL AND IdGUID = @IdGUID)
+       OR (@Id IS NOT NULL AND Id = @Id);
+
+    -- If customer didn't have a linked UserId, find existing user by email and link it
+    IF @UserId IS NULL
+    BEGIN
+        SELECT TOP 1 @UserId = u.Id
+        FROM dbo.WN_Users u
+        INNER JOIN dbo.WN_Customers c ON LOWER(LTRIM(RTRIM(c.Email))) = LOWER(LTRIM(RTRIM(u.Email)))
+        WHERE (@IdGUID IS NOT NULL AND c.IdGUID = @IdGUID)
+           OR (@Id IS NOT NULL AND c.Id = @Id);
+
+        IF @UserId IS NOT NULL
+        BEGIN
+            UPDATE dbo.WN_Customers
+            SET UserId = @UserId
+            WHERE (@IdGUID IS NOT NULL AND IdGUID = @IdGUID)
+               OR (@Id IS NOT NULL AND Id = @Id);
+        END
+    END
+
+    UPDATE dbo.WN_Customers SET
+        FirstName          = ISNULL(@FirstName,          FirstName),
+        LastName           = ISNULL(@LastName,           LastName),
+        Company            = ISNULL(@Company,            Company),
+        Email              = ISNULL(@Email,              Email),
+        PhoneNumber        = ISNULL(@PhoneNumber,        PhoneNumber),
+        CnicOrPassport     = ISNULL(@CnicOrPassport,     CnicOrPassport),
+        Address            = ISNULL(@Address,            Address),
+        CityId             = ISNULL(@CityId,             CityId),
+        Notes              = ISNULL(@Notes,              Notes),
+        IsActive           = ISNULL(@IsActive,           IsActive),
+        NTN                = ISNULL(@NTN,                NTN),
+        SecpRegistrationNo = ISNULL(@SecpRegistrationNo, SecpRegistrationNo),
+        KeepInvoicesSeparate = ISNULL(@KeepInvoicesSeparate, KeepInvoicesSeparate),   -- CMB_44
+        UpdatedAt          = GETDATE()
+    WHERE (@IdGUID IS NOT NULL AND IdGUID = @IdGUID)
+       OR (@Id IS NOT NULL AND Id = @Id);
+
+    IF @UserId IS NOT NULL AND @UserId > 0
+    BEGIN
+        DECLARE @FullName NVARCHAR(200) = LTRIM(RTRIM(ISNULL(@FirstName, '') + ' ' + ISNULL(@LastName, '')));
+        UPDATE dbo.WN_Users SET
+            Email          = ISNULL(@Email,          Email),
+            UserName       = ISNULL(@Email,          UserName),
+            PhoneNumber    = ISNULL(@PhoneNumber,    PhoneNumber),
+            Name           = CASE WHEN @FullName <> '' THEN @FullName ELSE Name END,
+            Address        = ISNULL(@Address,        Address),
+            CityId         = ISNULL(@CityId,         CityId),
+            CnicOrPassport = ISNULL(@CnicOrPassport, CnicOrPassport)
+        WHERE Id = @UserId;
+    END;
+
+    SELECT c.Id, c.IdGUID, c.Code, c.FirstName, c.LastName, c.Company,
+           LTRIM(RTRIM(ISNULL(c.FirstName,'') + ' ' + ISNULL(c.LastName,''))) AS FullName,
+           c.Email, c.PhoneNumber, c.CnicOrPassport, c.Address,
+           c.CityId, ci.Description AS CityName, c.IsActive, c.Notes, c.CreatedAt,
+           c.NTN, c.SecpRegistrationNo, c.UserId, c.KeepInvoicesSeparate
+    FROM dbo.WN_Customers c
+    LEFT JOIN dbo.City ci ON ci.Id = c.CityId
+    WHERE (@IdGUID IS NOT NULL AND c.IdGUID = @IdGUID)
+       OR (@Id IS NOT NULL AND c.Id = @Id);
+END;

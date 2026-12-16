@@ -1,0 +1,53 @@
+-- =====================================================================================================================
+-- CMB_56 dbo.WN_vw_BookingInvoiceShares (NEW VIEW, combined invoice step 3.5): every invoice, per booking, with the BOOKING'S amounts.
+--   One row per (invoice, booking):
+--     - a combined invoice: one row per booking on it (dbo.WN_InvoiceBookings), with that booking's share;
+--     - any other invoice with a booking: one row, the invoice as it is;
+--     - an invoice with no booking: one row, BookingId NULL, the invoice as it is.
+--   The columns are named as on dbo.WN_Invoices, so a reader "by booking" only swaps its FROM. On a combined invoice they hold the share:
+--     SubTotal = share Rent, DiscountTotal = share Discount, GrandTotal = share Total, OfferDiscountAmount = share OfferDiscount,
+--     SecurityDepositAmount = 0 (a combined invoice never carries a deposit),
+--     PaidTotal and WHTAmount = the invoice's, times ShareRatio (share Total / invoice GrandTotal), rounded to 2 decimals.
+--     The paid split is the owner's decision of 15 Dec 2026: for display only, never posted; a booking is fully paid when its invoice
+--     is. It is made here and nowhere else.
+--   HasOffer: the booking got an offer on this invoice (a combined invoice: its share's OfferDiscount > 0; any other: OfferId set).
+--   InvoiceGrandTotal / InvoicePaidTotal / InvoiceWHTAmount: the whole invoice, for a reader that needs it.
+--   With no combined invoice, every row equals the invoice row of dbo.WN_Invoices (types kept).
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch, with QUOTED_IDENTIFIER ON (sqlcmd -I).
+-- Undo: DROP VIEW dbo.WN_vw_BookingInvoiceShares; (first undo CMB_57, which reads it).
+-- =====================================================================================================================
+CREATE OR ALTER VIEW dbo.WN_vw_BookingInvoiceShares
+AS
+SELECT v.Id, v.PublicId, v.InvoiceNumber, v.UserId, v.BookingId, v.HeaderBookingId, v.IsCombined,
+       v.StatusId, v.InvoiceTypeId, v.ApprovalStatus, v.IssuedOn, v.DueOn, v.CreatedOn, v.Notes, v.LocationId, v.CustomerCode,
+       v.BillingPeriodStart, v.BillingPeriodEnd, v.BillingPeriodMonths, v.OfferId,
+       CAST(CASE WHEN v.IsCombined = 1 THEN ib.Rent ELSE v.SubTotal END AS DECIMAL(18, 4))                                  AS SubTotal,
+       CAST(CASE WHEN v.IsCombined = 1 THEN ib.Discount ELSE v.DiscountTotal END AS DECIMAL(18, 4))                         AS DiscountTotal,
+       CAST(CASE WHEN v.IsCombined = 1 THEN ib.Tax ELSE v.TaxTotal END AS DECIMAL(18, 4))                                   AS TaxTotal,
+       CAST(CASE WHEN v.IsCombined = 1 THEN ib.Total ELSE v.GrandTotal END AS DECIMAL(18, 4))                               AS GrandTotal,
+       CAST(CASE WHEN v.IsCombined = 1 THEN ROUND(ISNULL(v.PaidTotal, 0) * r.ShareRatio, 2) ELSE v.PaidTotal END AS DECIMAL(18, 4)) AS PaidTotal,
+       CAST(CASE WHEN v.IsCombined = 1 THEN ROUND(ISNULL(v.WHTAmount, 0) * r.ShareRatio, 2) ELSE v.WHTAmount END AS DECIMAL(18, 4)) AS WHTAmount,
+       CAST(CASE WHEN v.IsCombined = 1 THEN 0 ELSE v.SecurityDepositAmount END AS DECIMAL(18, 2))                           AS SecurityDepositAmount,
+       CAST(CASE WHEN v.IsCombined = 1 THEN ib.OfferDiscount ELSE v.OfferDiscountAmount END AS DECIMAL(18, 2))              AS OfferDiscountAmount,
+       CAST(CASE WHEN v.IsCombined = 1 THEN CASE WHEN ISNULL(ib.OfferDiscount, 0) > 0 THEN 1 ELSE 0 END
+                 ELSE CASE WHEN v.OfferId IS NOT NULL THEN 1 ELSE 0 END END AS BIT)                                         AS HasOffer,
+       r.ShareRatio,
+       v.GrandTotal AS InvoiceGrandTotal, v.PaidTotal AS InvoicePaidTotal, v.WHTAmount AS InvoiceWHTAmount
+FROM (
+    SELECT x.Id, x.PublicId, x.InvoiceNumber, x.UserId, x.BookingId, x.HeaderBookingId, x.IsCombined, x.StatusId, x.InvoiceTypeId,
+           x.ApprovalStatus, x.IssuedOn, x.DueOn, x.CreatedOn, x.Notes, x.LocationId, x.CustomerCode, x.BillingPeriodStart, x.BillingPeriodEnd,
+           x.BillingPeriodMonths, x.OfferId, x.SubTotal, x.DiscountTotal, x.TaxTotal, x.GrandTotal, x.PaidTotal, x.WHTAmount,
+           x.SecurityDepositAmount, x.OfferDiscountAmount
+    FROM dbo.WN_vw_InvoiceBookings x
+    UNION ALL
+    SELECT i.Id, i.PublicId, i.InvoiceNumber, i.UserId, NULL, NULL, CAST(0 AS BIT), i.StatusId, i.InvoiceTypeId,
+           i.ApprovalStatus, i.IssuedOn, i.DueOn, i.CreatedOn, i.Notes, i.LocationId, i.CustomerCode, i.BillingPeriodStart, i.BillingPeriodEnd,
+           i.BillingPeriodMonths, i.OfferId, i.SubTotal, i.DiscountTotal, i.TaxTotal, i.GrandTotal, i.PaidTotal, i.WHTAmount,
+           i.SecurityDepositAmount, i.OfferDiscountAmount
+    FROM dbo.WN_Invoices i
+    WHERE i.BookingId IS NULL
+) v
+LEFT JOIN dbo.WN_InvoiceBookings ib ON v.IsCombined = 1 AND ib.InvoiceId = v.Id AND ib.BookingId = v.BookingId
+CROSS APPLY (SELECT CAST(CASE WHEN v.IsCombined = 1 AND ISNULL(v.GrandTotal, 0) <> 0 THEN ib.Total / v.GrandTotal ELSE 1 END AS DECIMAL(19, 10)) AS ShareRatio) r;

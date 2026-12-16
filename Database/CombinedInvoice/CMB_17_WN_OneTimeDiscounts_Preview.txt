@@ -1,0 +1,398 @@
+-- =====================================================================================================================
+-- CMB_17 dbo.WN_OneTimeDiscounts_Preview: previews a one-time discount; counts the booking's invoices and reads the target invoice of the booking.
+--   Change: "which invoices cover this booking" reads dbo.WN_vw_InvoiceBookings (CMB_02) in place of dbo.WN_Invoices,
+--   on the lines marked CMB_17. Nothing else is changed. On a combined invoice the view gives one row per booking on it,
+--   with that booking's own months, so this procedure sees the combined invoice as covering this booking.
+--   With no combined invoice the view returns exactly what the table did: the result is unchanged (CMB_39_compare).
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_OneTimeDiscounts_Preview.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_OneTimeDiscounts_Preview'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
+-- Undo: run _undo_20261215/WN_OneTimeDiscounts_Preview.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+
+-- ==============================================================================
+-- 2. PROCEDURE: dbo.WN_OneTimeDiscounts_Preview
+-- Computes base rent, month-level proration share, existing booking discount,
+-- one-time discount amount, Offering Type discount cap check, and resulting
+-- invoice breakdown (RoomRentExclTax, ServiceCharges, TaxOnServiceCharges,
+-- SecurityDepositAmount, GrandTotal).
+-- ==============================================================================
+CREATE OR ALTER PROCEDURE dbo.WN_OneTimeDiscounts_Preview
+    @BookingId          INT,
+    @AppliesTo          NVARCHAR(20),            -- 'Invoice' | 'Month'
+    @TargetInvoiceId    INT             = NULL,
+    @TargetMonth        DATE            = NULL,
+    @DiscountType       NVARCHAR(20),            -- 'Percentage' | 'Fixed'
+    @DiscountValue      DECIMAL(18,2),
+    @BillingPeriodStart DATE            = NULL,
+    @BillingPeriodEnd   DATE            = NULL,
+    @AllowedLocationIds NVARCHAR(200)   = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    -- Normalize inputs
+    SET @AppliesTo = CASE
+        WHEN LOWER(LTRIM(RTRIM(@AppliesTo))) IN ('month', 'single month', 'single_month') THEN 'Month'
+        ELSE 'Invoice'
+    END;
+
+    SET @DiscountType = CASE
+        WHEN LOWER(LTRIM(RTRIM(@DiscountType))) IN ('fixed', 'amount', 'flat') THEN 'Fixed'
+        ELSE 'Percentage'
+    END;
+
+    IF @AppliesTo = 'Month' AND @TargetMonth IS NOT NULL
+    BEGIN
+        SET @TargetMonth = DATEFROMPARTS(YEAR(@TargetMonth), MONTH(@TargetMonth), 1);
+    END;
+
+    -- 1. Load booking, quotation, space, and location details
+    DECLARE @MonthlyRent         DECIMAL(18,2) = 0,
+            @StartOn             DATE          = NULL,
+            @EndOn               DATE          = NULL,
+            @BillingPeriodMonths INT           = 1,
+            @BookingDiscountType NVARCHAR(20)  = 'Percentage',
+            @BookingDiscountPct  DECIMAL(18,4) = 0,
+            @BookingDiscountAmt  DECIMAL(18,2) = 0,
+            @Capacity            INT           = 1,
+            @IsMeetingRoom       BIT           = 0,
+            @LocationId          INT           = NULL,
+            @OfferingType        NVARCHAR(50)  = NULL,
+            @SecDepositReq       DECIMAL(18,2) = 0,
+            @AppliedTaxPct       DECIMAL(5,2)  = 16.00;
+
+    SELECT TOP 1
+        @MonthlyRent = COALESCE(
+            NULLIF(b.MonthlyRent, 0),
+            NULLIF(q.MonthlyBasePrice, 0),
+            NULLIF(b.MonthlyBasePrice, 0),
+            CASE WHEN ISNULL(b.BillingPeriodMonths, 0) > 0 THEN ROUND(b.SubtotalAmount / b.BillingPeriodMonths, 2) ELSE b.SubtotalAmount END,
+            0
+        ),
+        @StartOn = CAST(b.StartOn AS DATE),
+        @EndOn = CAST(b.EndOn AS DATE),
+        @BillingPeriodMonths = ISNULL(NULLIF(b.BillingPeriodMonths, 0), 1),
+        @BookingDiscountType = COALESCE(NULLIF(LTRIM(RTRIM(b.DiscountType)), ''), NULLIF(LTRIM(RTRIM(q.DiscountType)), ''), 'Percentage'),
+        @BookingDiscountPct = COALESCE(NULLIF(b.DiscountPercentage, 0), NULLIF(q.DiscountPercentage, 0), 0),
+        @BookingDiscountAmt = COALESCE(NULLIF(b.DiscountAmount, 0), NULLIF(q.DiscountAmount, 0), 0),
+        @Capacity = COALESCE(NULLIF(q.Capacity, 0), NULLIF(s.Capacity, 0), 1),
+        @IsMeetingRoom = CASE WHEN ISNULL(s.SpaceTypeId, 0) = 3 THEN 1 ELSE 0 END,
+        @LocationId = s.LocationId,
+        @OfferingType = COALESCE(
+            NULLIF(LTRIM(RTRIM(b.OfferingType)), ''),
+            NULLIF(LTRIM(RTRIM(q.OfferingType)), ''),
+            NULLIF(LTRIM(RTRIM(b.ShiftType)), ''),
+            '24_7'
+        ),
+        @SecDepositReq = COALESCE(NULLIF(b.SecurityDepositRequired, 0), NULLIF(q.SecurityDeposit, 0), 0),
+        @AppliedTaxPct = ISNULL(NULLIF(bd.AppliedTaxPercentage, 0), 16.00)
+    FROM dbo.WN_Bookings b WITH (NOLOCK)
+    LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.BookingId = b.Id
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    LEFT JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.BookingGuid = b.IdGUID
+    WHERE b.Id = @BookingId AND ISNULL(b.IsDeleted, 0) = 0;
+
+    IF @StartOn IS NULL
+    BEGIN
+        THROW 50000, N'Booking not found.', 1;
+    END;
+
+    -- Location scope guard
+    IF @AllowedLocationIds IS NOT NULL AND LTRIM(RTRIM(@AllowedLocationIds)) <> ''
+    BEGIN
+        IF NOT EXISTS (
+            SELECT 1 FROM STRING_SPLIT(@AllowedLocationIds, ',')
+            WHERE TRY_CAST(LTRIM(RTRIM(value)) AS INT) = @LocationId
+        )
+        BEGIN
+            THROW 50003, N'Access denied: you can only manage one-time discounts for bookings in your assigned location.', 1;
+        END;
+    END;
+
+    -- 2. Resolve Offering Type Discount Cap from dbo.WN_OfferingType
+    DECLARE @OfferingCapPct DECIMAL(18,4) = 10.0000;
+    SELECT TOP 1 @OfferingCapPct = ISNULL(ot.DiscountCap, 10.00)
+    FROM dbo.WN_OfferingType ot WITH (NOLOCK)
+    WHERE ISNULL(ot.Status, 1) = 1
+      AND (
+          ot.Id = TRY_CAST(@OfferingType AS INT)
+          OR LOWER(LTRIM(RTRIM(ot.Description))) = LOWER(LTRIM(RTRIM(@OfferingType)))
+          OR (LOWER(LTRIM(RTRIM(@OfferingType))) IN ('24_7', '24/7', '1') AND (ot.Id = 1 OR LOWER(ot.Description) LIKE '%24/7%'))
+          OR (LOWER(LTRIM(RTRIM(@OfferingType))) IN ('morning', '2') AND (ot.Id = 2 OR LOWER(ot.Description) LIKE '%morning%'))
+          OR (LOWER(LTRIM(RTRIM(@OfferingType))) IN ('evening', '3') AND (ot.Id = 3 OR LOWER(ot.Description) LIKE '%evening%'))
+      )
+      AND (ot.LocationId IS NULL OR ot.LocationId = @LocationId)
+    ORDER BY CASE WHEN ot.LocationId = @LocationId THEN 0 ELSE 1 END, ot.Id ASC;
+
+    -- 3. Compute initial advance period and proration rules (30-day month rule)
+    DECLARE @FirstOfStartMonth   DATE          = DATEFROMPARTS(YEAR(@StartOn), MONTH(@StartOn), 1),
+            @StartDay            INT           = DAY(@StartOn),
+            @InitPeriodStart     DATE,
+            @InitPeriodEnd       DATE,
+            @InitEffectiveMonths DECIMAL(18,6),
+            @InitBillingMonths   INT           = @BillingPeriodMonths,
+            @StubFraction        DECIMAL(18,6) = 1.000000,
+            @ProratedDays        INT           = 0;
+
+    IF @StartDay = 1
+    BEGIN
+        SET @InitPeriodStart     = @StartOn;
+        SET @InitPeriodEnd       = DATEADD(DAY, -1, DATEADD(MONTH, @BillingPeriodMonths, @FirstOfStartMonth));
+        SET @InitEffectiveMonths = CAST(@BillingPeriodMonths AS DECIMAL(18,6));
+    END
+    ELSE
+    BEGIN
+        SET @ProratedDays = 30 - CASE WHEN @StartDay > 30 THEN 30 ELSE @StartDay END;
+        SET @StubFraction = CAST(@ProratedDays AS DECIMAL(18,6)) / 30.0;
+        SET @InitPeriodStart = DATEADD(DAY, 1, @StartOn);
+        IF @StartDay < 15
+        BEGIN
+            SET @InitEffectiveMonths = CASE WHEN @BillingPeriodMonths <= 1 THEN @StubFraction ELSE @StubFraction + (@BillingPeriodMonths - 1) END;
+            SET @InitPeriodEnd       = DATEADD(DAY, -1, DATEADD(MONTH, @BillingPeriodMonths, @FirstOfStartMonth));
+        END
+        ELSE
+        BEGIN
+            SET @InitEffectiveMonths = @StubFraction + @BillingPeriodMonths;
+            SET @InitPeriodEnd       = DATEADD(DAY, -1, DATEADD(MONTH, @BillingPeriodMonths + 1, @FirstOfStartMonth));
+        END;
+    END;
+
+    -- 4. Count existing non-custom, non-cancelled invoices for this booking
+    DECLARE @ExistingInvoiceCount INT = 0,
+            @LatestPeriodEnd      DATE = NULL;
+
+    SELECT
+        @ExistingInvoiceCount = COUNT(*),
+        @LatestPeriodEnd      = MAX(CAST(ISNULL(i.BillingPeriodEnd, i.DueOn) AS DATE))
+    FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)   -- CMB_17: the booking covered (view)
+    WHERE i.BookingId = @BookingId
+      AND i.InvoiceTypeId <> 7
+      AND ISNULL(i.IsCustom, 0) = 0
+      AND ISNULL(i.StatusId, 0) NOT IN (5, 40);
+
+    -- Determine whether the target invoice is the initial advance invoice or a 1-month recurring cycle
+    DECLARE @IsTargetInitialInvoice BIT           = 0,
+            @TargetPeriodStart      DATE,
+            @TargetPeriodEnd        DATE,
+            @TargetEffectiveMonths  DECIMAL(18,6) = 1.000000,
+            @TargetBillingMonths    INT           = 1;
+
+    IF @BillingPeriodStart IS NOT NULL AND @BillingPeriodEnd IS NOT NULL
+    BEGIN
+        SET @TargetPeriodStart = @BillingPeriodStart;
+        SET @TargetPeriodEnd   = @BillingPeriodEnd;
+        IF @ExistingInvoiceCount = 0 AND @TargetPeriodStart = @InitPeriodStart AND @TargetPeriodEnd = @InitPeriodEnd
+        BEGIN
+            SET @IsTargetInitialInvoice = 1;
+            SET @TargetEffectiveMonths  = @InitEffectiveMonths;
+            SET @TargetBillingMonths    = @InitBillingMonths;
+        END
+        ELSE
+        BEGIN
+            SET @IsTargetInitialInvoice = 0;
+            SET @TargetEffectiveMonths  = 1.000000;
+            SET @TargetBillingMonths    = 1;
+        END;
+    END
+    ELSE IF @AppliesTo = 'Invoice'
+    BEGIN
+        IF @ExistingInvoiceCount = 0 AND (@TargetInvoiceId IS NULL OR @TargetInvoiceId = 1)
+        BEGIN
+            SET @IsTargetInitialInvoice = 1;
+            SET @TargetPeriodStart      = @InitPeriodStart;
+            SET @TargetPeriodEnd        = @InitPeriodEnd;
+            SET @TargetEffectiveMonths  = @InitEffectiveMonths;
+            SET @TargetBillingMonths    = @InitBillingMonths;
+        END
+        ELSE IF @TargetInvoiceId IS NOT NULL AND EXISTS (
+            SELECT 1 FROM dbo.WN_vw_InvoiceBookings WITH (NOLOCK) WHERE Id = @TargetInvoiceId AND BookingId = @BookingId   -- CMB_17: the booking covered (view)
+        )
+        BEGIN
+            SELECT TOP 1
+                @TargetPeriodStart     = CAST(ISNULL(BillingPeriodStart, @StartOn) AS DATE),
+                @TargetPeriodEnd       = CAST(ISNULL(BillingPeriodEnd, EOMONTH(@StartOn)) AS DATE),
+                @TargetBillingMonths   = ISNULL(NULLIF(BillingPeriodMonths, 0), 1),
+                @TargetEffectiveMonths = CAST(ISNULL(NULLIF(BillingPeriodMonths, 0), 1) AS DECIMAL(18,6))
+            FROM dbo.WN_vw_InvoiceBookings WITH (NOLOCK)   -- CMB_17: the booking covered (view)
+            WHERE Id = @TargetInvoiceId AND BookingId = @BookingId;
+        END
+        ELSE
+        BEGIN
+            -- Upcoming recurring cycle (sequence 2, 3, ... or next recurring after latest invoice)
+            DECLARE @MonthsOffset INT = CASE
+                WHEN @TargetInvoiceId IS NULL OR @TargetInvoiceId <= (@ExistingInvoiceCount + 1) THEN 0
+                ELSE @TargetInvoiceId - (@ExistingInvoiceCount + 1)
+            END;
+            DECLARE @BaseNextStart DATE = CASE
+                WHEN @LatestPeriodEnd IS NOT NULL THEN DATEADD(DAY, 1, @LatestPeriodEnd)
+                ELSE DATEADD(DAY, 1, @InitPeriodEnd)
+            END;
+            SET @TargetPeriodStart      = DATEADD(MONTH, @MonthsOffset, @BaseNextStart);
+            SET @TargetPeriodEnd        = EOMONTH(@TargetPeriodStart);
+            SET @IsTargetInitialInvoice = 0;
+            SET @TargetEffectiveMonths  = 1.000000;
+            SET @TargetBillingMonths    = 1;
+        END;
+    END
+    ELSE -- @AppliesTo = 'Month'
+    BEGIN
+        IF @TargetMonth IS NULL
+            SET @TargetMonth = @FirstOfStartMonth;
+
+        IF @ExistingInvoiceCount = 0
+           AND @TargetMonth <= @InitPeriodEnd
+           AND EOMONTH(@TargetMonth) >= @InitPeriodStart
+        BEGIN
+            SET @IsTargetInitialInvoice = 1;
+            SET @TargetPeriodStart      = @InitPeriodStart;
+            SET @TargetPeriodEnd        = @InitPeriodEnd;
+            SET @TargetEffectiveMonths  = @InitEffectiveMonths;
+            SET @TargetBillingMonths    = @InitBillingMonths;
+        END
+        ELSE
+        BEGIN
+            SET @IsTargetInitialInvoice = 0;
+            SET @TargetPeriodStart      = CASE WHEN @TargetMonth < @InitPeriodStart THEN @InitPeriodStart ELSE @TargetMonth END;
+            SET @TargetPeriodEnd        = EOMONTH(@TargetMonth);
+            IF @TargetMonth = @FirstOfStartMonth AND @StartDay > 1
+                SET @TargetEffectiveMonths = @StubFraction;
+            ELSE
+                SET @TargetEffectiveMonths = 1.000000;
+            SET @TargetBillingMonths    = 1;
+        END;
+    END;
+
+    -- 5. Compute Invoice Amounts BEFORE One-Time Discount
+    DECLARE @InvoiceGrossRent           DECIMAL(18,2) = ROUND(@MonthlyRent * @TargetEffectiveMonths, 2),
+            @ExistingDiscountOnInvoice  DECIMAL(18,2) = 0,
+            @RentAfterExistingDiscount  DECIMAL(18,2) = 0,
+            @ServiceCharges             DECIMAL(18,2) = 0,
+            @TaxOnServiceCharges        DECIMAL(18,2) = 0,
+            @RoomRentExclTaxBefore      DECIMAL(18,2) = 0,
+            @SecurityDepositAmount      DECIMAL(18,2) = CASE WHEN @IsTargetInitialInvoice = 1 THEN @SecDepositReq ELSE 0.00 END;
+
+    IF @BookingDiscountPct > 0
+        SET @ExistingDiscountOnInvoice = ROUND(@InvoiceGrossRent * (@BookingDiscountPct / 100.0), 2);
+    ELSE IF @BookingDiscountAmt > 0
+        SET @ExistingDiscountOnInvoice = ROUND(
+            CASE WHEN (@BookingDiscountAmt * @TargetBillingMonths) > @InvoiceGrossRent
+                 THEN @InvoiceGrossRent
+                 ELSE (@BookingDiscountAmt * @TargetBillingMonths)
+            END, 2);
+
+    SET @RentAfterExistingDiscount = CASE WHEN @InvoiceGrossRent > @ExistingDiscountOnInvoice THEN @InvoiceGrossRent - @ExistingDiscountOnInvoice ELSE 0.00 END;
+
+    IF @IsMeetingRoom = 0
+    BEGIN
+        SET @ServiceCharges = ROUND(2000.00 * @Capacity * @TargetBillingMonths, 2);
+        IF @ServiceCharges > @RentAfterExistingDiscount
+            SET @ServiceCharges = @RentAfterExistingDiscount;
+        SET @TaxOnServiceCharges = ROUND(@ServiceCharges * (@AppliedTaxPct / 100.0), 2);
+    END;
+
+    SET @RoomRentExclTaxBefore = CASE WHEN @RentAfterExistingDiscount > @ServiceCharges THEN @RentAfterExistingDiscount - @ServiceCharges ELSE 0.00 END;
+    DECLARE @GrandTotalBefore DECIMAL(18,2) = @RoomRentExclTaxBefore + @ServiceCharges + @TaxOnServiceCharges + @SecurityDepositAmount;
+
+    -- 6. Compute Target Base Rent & One-Time Discount Amount (respecting month-level proration)
+    DECLARE @TargetBaseRent        DECIMAL(18,2) = 0,
+            @MonthProrationShare   DECIMAL(18,6) = 1.000000,
+            @OneTimeDiscountAmount DECIMAL(18,2) = 0;
+
+    IF @AppliesTo = 'Invoice'
+    BEGIN
+        SET @TargetBaseRent = @InvoiceGrossRent;
+        IF @DiscountType = 'Percentage'
+            SET @OneTimeDiscountAmount = ROUND(@TargetBaseRent * (@DiscountValue / 100.0), 2);
+        ELSE
+            SET @OneTimeDiscountAmount = ROUND(@DiscountValue, 2);
+    END
+    ELSE -- @AppliesTo = 'Month'
+    BEGIN
+        IF @TargetMonth = @FirstOfStartMonth AND @StartDay > 1
+        BEGIN
+            SET @MonthProrationShare = @StubFraction;
+        END
+        ELSE IF @TargetPeriodStart <= @TargetMonth AND @TargetPeriodEnd >= EOMONTH(@TargetMonth)
+        BEGIN
+            SET @MonthProrationShare = 1.000000;
+        END
+        ELSE
+        BEGIN
+            DECLARE @SliceStart DATE = CASE WHEN @TargetPeriodStart > @TargetMonth THEN @TargetPeriodStart ELSE @TargetMonth END;
+            DECLARE @SliceEnd   DATE = CASE WHEN @TargetPeriodEnd < EOMONTH(@TargetMonth) THEN @TargetPeriodEnd ELSE EOMONTH(@TargetMonth) END;
+            IF @SliceEnd >= @SliceStart
+                SET @MonthProrationShare = CAST(DATEDIFF(DAY, @SliceStart, @SliceEnd) + 1 AS DECIMAL(18,6)) / 30.0;
+            ELSE
+                SET @MonthProrationShare = 1.000000;
+        END;
+
+        SET @TargetBaseRent = ROUND(@MonthlyRent * @MonthProrationShare, 2);
+        IF @DiscountType = 'Percentage'
+            SET @OneTimeDiscountAmount = ROUND(@TargetBaseRent * (@DiscountValue / 100.0), 2);
+        ELSE
+            SET @OneTimeDiscountAmount = ROUND(@DiscountValue, 2);
+    END;
+
+    -- 7. Combined Discount Cap Check (Rule 2)
+    DECLARE @ExistingBookingDiscountPct DECIMAL(18,4) = CASE
+        WHEN @BookingDiscountPct > 0 THEN @BookingDiscountPct
+        WHEN @BookingDiscountAmt > 0 AND @MonthlyRent > 0 THEN ROUND((@BookingDiscountAmt / @MonthlyRent) * 100.0, 4)
+        ELSE 0.0000
+    END;
+
+    DECLARE @OneTimeEquivalentPct DECIMAL(18,4) = CASE
+        WHEN @DiscountType = 'Percentage' THEN @DiscountValue
+        WHEN @TargetBaseRent > 0 THEN ROUND((@DiscountValue / @TargetBaseRent) * 100.0, 4)
+        ELSE 100.0000
+    END;
+
+    DECLARE @CombinedDiscountPct DECIMAL(18,4) = ROUND(@ExistingBookingDiscountPct + @OneTimeEquivalentPct, 4);
+    DECLARE @IsCapExceeded BIT = CASE WHEN @CombinedDiscountPct > (@OfferingCapPct + 0.0001) THEN 1 ELSE 0 END;
+
+    -- 8. Resulting Invoice Breakdown AFTER One-Time Discount (Rule 1 & Rule 5)
+    DECLARE @RoomRentExclTaxAfter DECIMAL(18,2) = CASE
+        WHEN @RoomRentExclTaxBefore >= @OneTimeDiscountAmount THEN @RoomRentExclTaxBefore - @OneTimeDiscountAmount
+        ELSE 0.00
+    END;
+    DECLARE @TotalDiscountAfter DECIMAL(18,2) = @ExistingDiscountOnInvoice + @OneTimeDiscountAmount;
+    DECLARE @GrandTotalAfter    DECIMAL(18,2) = @RoomRentExclTaxAfter + @ServiceCharges + @TaxOnServiceCharges + @SecurityDepositAmount;
+
+    SELECT
+        @BookingId                  AS BookingId,
+        @AppliesTo                  AS AppliesTo,
+        @TargetInvoiceId            AS TargetInvoiceId,
+        @TargetMonth                AS TargetMonth,
+        @DiscountType               AS DiscountType,
+        @DiscountValue              AS DiscountValue,
+        @MonthlyRent                AS MonthlyRent,
+        @TargetPeriodStart          AS BillingPeriodStart,
+        @TargetPeriodEnd            AS BillingPeriodEnd,
+        @TargetBillingMonths        AS BillingPeriodMonths,
+        CAST(@TargetEffectiveMonths AS DECIMAL(18,4)) AS EffectiveMonths,
+        CAST(@MonthProrationShare AS DECIMAL(18,4))   AS MonthProrationShare,
+        @ProratedDays               AS ProratedDays,
+        @InvoiceGrossRent           AS InvoiceGrossRent,
+        @TargetBaseRent             AS TargetBaseRent,
+        @ExistingDiscountOnInvoice  AS ExistingBookingDiscountAmount,
+        CAST(@ExistingBookingDiscountPct AS DECIMAL(18,2)) AS ExistingBookingDiscountPct,
+        @OneTimeDiscountAmount      AS OneTimeDiscountAmount,
+        CAST(@OneTimeEquivalentPct AS DECIMAL(18,2))       AS OneTimeEquivalentPct,
+        CAST(@CombinedDiscountPct AS DECIMAL(18,2))        AS CombinedDiscountPct,
+        CAST(@OfferingCapPct AS DECIMAL(18,2))             AS OfferingCapPct,
+        @IsCapExceeded              AS IsCapExceeded,
+        @RoomRentExclTaxBefore      AS RoomRentExclTaxBefore,
+        @RoomRentExclTaxAfter       AS RoomRentExclTaxAfter,
+        @ServiceCharges             AS ServiceCharges,
+        @TaxOnServiceCharges        AS TaxOnServiceCharges,
+        @SecurityDepositAmount      AS SecurityDepositAmount,
+        @TotalDiscountAfter         AS TotalDiscountAfter,
+        @GrandTotalBefore           AS GrandTotalBefore,
+        @GrandTotalAfter            AS GrandTotalAfter;
+END;
+

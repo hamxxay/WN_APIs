@@ -128,6 +128,7 @@ namespace WorkNest.Infrastructure.Repositories
             TargetDiscountCap = Dec(r["TargetDiscountCap"]),
             TargetTaken = r["TargetTaken"] is bool t && t,
             BlockingInvoiceCount = Int(r["BlockingInvoiceCount"]) ?? 0,
+            CombinedInvoiceNote = (HasColumn(r, "CombinedInvoiceNote") ? r["CombinedInvoiceNote"] as string : null) ?? "",   // CMB_61
             ActiveRoomSpaceIds = ParseIds(r["ActiveRoomSpaceIds"] as string),
             RoomSpaceIdsEver = ParseIds((HasColumn(r, "RoomSpaceIdsEver") ? r["RoomSpaceIdsEver"] : r["ActiveRoomSpaceIds"]) as string)
         };

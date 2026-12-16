@@ -1,0 +1,244 @@
+-- =====================================================================================================================
+-- CMB_67 One-time discounts on a combined invoice (combined invoice step 4.6). Adds three objects; changes none.
+--   On the single path WN_Invoices_Insert step 13.0 claims at most one pending one-time discount of the invoice's booking, works out
+--   its amount from that invoice's room rent, takes it off the room rent (DiscountTotal up, GrandTotal down), and step A2 marks it
+--   Applied, writes a negative "One-Time Discount (...)" rent line and an audit row. On a combined invoice that would only ever see the
+--   header booking, with the WHOLE invoice's rent as the base, so until now a booking with a discount waiting was billed on its own.
+--   With these objects the combined invoice builder (CombinedInvoicing.cs) applies each booking's discount to that booking's share:
+--
+--   dbo.WN_CombinedInvoice_PendingOneTimeDiscounts(@BookingId, @PeriodStart, @PeriodEnd)   (inline function)
+--     The booking's pending discounts that step 13.0 would match for a bill of these months, Pick 1 = the one it would claim
+--     ('Invoice' before 'Month', then the oldest). The invoice number "#N" of an 'Invoice' discount counts the booking's invoices
+--     through dbo.WN_vw_InvoiceBookings, as WN_OneTimeDiscounts_Create numbers them (CMB_16), so a combined invoice counts for every
+--     booking on it.
+--   dbo.WN_CombinedInvoice_ClaimOneTimeDiscount
+--     Called for each booking in the builder's transaction BEFORE the invoice is made, with the booking's share figures. Locks the
+--     booking's pending discounts, takes Pick 1 and works out its amount exactly as step 13.0 does (percentage of the share's room
+--     rent + discount for an 'Invoice' discount; of the booking's monthly rent times the part of the target month for a 'Month' one;
+--     at most the share's room rent). Marks it Applied (AppliedAt, AppliedDiscountAmount) with AppliedInvoiceId still NULL, so
+--     WN_Invoices_Insert, which then makes the invoice for the header booking, finds nothing left to claim. Returns the discount and
+--     its amount (NULL / 0 when there is none, or its amount is 0: then it stays Pending, as in step 13.0).
+--   dbo.WN_CombinedInvoice_FinishOneTimeDiscount
+--     Called after the share rows are written: sets AppliedInvoiceId, writes the line as step A2 does (same description, rent charge
+--     type, the share's rent account, grossed up for a WHT invoice as step 13.0b) tagged with the booking (CMB_43), and the same audit
+--     row. Refuses a discount that is not claimed, belongs to another booking, or an invoice without that booking's share.
+--   The builder takes each amount off that booking's share only (room rent and total down, discount up), so the header, the shares, the
+--   lines and the per-share voucher (CMB_42) all agree; WN_UpdateInvoiceBreakdown keeps the figures (its "preserve one-time discount"
+--   step sees the discount already in DiscountTotal). A booking with TWO or more matching discounts is still billed on its own:
+--   WN_Invoices_Insert would claim its second one against the whole combined invoice.
+-- Needs CMB_01, CMB_02 and CMB_43. Nothing uses these objects until the API with step 4.6 is deployed; the API checks they exist and
+--   otherwise keeps billing a booking with a discount waiting on its own.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file with QUOTED_IDENTIFIER ON and ANSI_NULLS ON (sqlcmd -I,
+--   or SSMS / DBeaver by default). GO separates the objects. It is safe to run again.
+-- Undo (after the API without step 4.6 is back):
+--   DROP PROCEDURE dbo.WN_CombinedInvoice_FinishOneTimeDiscount; DROP PROCEDURE dbo.WN_CombinedInvoice_ClaimOneTimeDiscount;
+--   DROP FUNCTION dbo.WN_CombinedInvoice_PendingOneTimeDiscounts;
+-- =====================================================================================================================
+-- Before
+SELECT n.name AS [object], CASE WHEN OBJECT_ID(N'dbo.' + n.name) IS NULL THEN 'missing' ELSE 'exists' END AS [state]
+  FROM (VALUES (N'WN_CombinedInvoice_PendingOneTimeDiscounts'), (N'WN_CombinedInvoice_ClaimOneTimeDiscount'), (N'WN_CombinedInvoice_FinishOneTimeDiscount')) n(name);
+GO
+-- CMB_67: the booking's pending one-time discounts that WN_Invoices_Insert step 13.0 would match for a bill of these months.
+CREATE OR ALTER FUNCTION dbo.WN_CombinedInvoice_PendingOneTimeDiscounts (@BookingId INT, @PeriodStart DATE, @PeriodEnd DATE)
+RETURNS TABLE
+AS
+RETURN
+SELECT otd.Id, otd.AppliesTo, otd.TargetInvoiceId, otd.TargetMonth, otd.DiscountType, otd.DiscountValue, otd.Reason, n.Seq AS CurrentInvoiceSeq,
+       ROW_NUMBER() OVER (ORDER BY CASE WHEN otd.AppliesTo = 'Invoice' THEN 0 ELSE 1 END, otd.Id) AS Pick
+  FROM dbo.WN_OneTimeDiscounts otd
+ CROSS APPLY (SELECT COUNT(*) + 1 AS Seq
+                FROM dbo.WN_vw_InvoiceBookings v
+               WHERE v.BookingId = @BookingId
+                 AND ISNULL(v.InvoiceTypeId, 1) <> 7
+                 AND ISNULL(v.IsCustom, 0) = 0
+                 AND ISNULL(v.StatusId, 0) NOT IN (5, 40, 86)) n
+ WHERE otd.BookingId = @BookingId
+   AND otd.Status = 'Pending'
+   AND ((otd.AppliesTo = 'Invoice' AND (otd.TargetInvoiceId IS NULL OR otd.TargetInvoiceId = n.Seq))
+        OR (otd.AppliesTo = 'Month' AND @PeriodStart IS NOT NULL
+            AND otd.TargetMonth <= @PeriodEnd
+            AND EOMONTH(otd.TargetMonth) >= @PeriodStart));
+GO
+-- CMB_67: claim one booking's one-time discount for its share of a combined invoice (amount as WN_Invoices_Insert step 13.0).
+CREATE OR ALTER PROCEDURE dbo.WN_CombinedInvoice_ClaimOneTimeDiscount
+    @BookingId           INT,
+    @PeriodStart         DATE,
+    @PeriodEnd           DATE,
+    @BillingPeriodMonths INT           = NULL,
+    @RoomRentExclTax     DECIMAL(18,4),           -- the share's room rent before the discount (net of WHT)
+    @DiscountTotal       DECIMAL(18,4) = 0,       -- the share's discount before it (offer, transfer credit)
+    @SubTotal            DECIMAL(18,4) = 0,       -- the share's rent before any discount
+    @CreatedById         INT           = NULL,
+    @OtdId               INT           OUTPUT,
+    @OtdAmount           DECIMAL(18,2) OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT @OtdId = NULL, @OtdAmount = 0;
+    IF @BookingId IS NULL OR ISNULL(@RoomRentExclTax, 0) <= 0 OR OBJECT_ID(N'dbo.WN_OneTimeDiscounts', N'U') IS NULL RETURN;
+
+    -- lock the booking's pending discounts until the builder's transaction ends
+    DECLARE @Locked INT = (SELECT COUNT(*) FROM dbo.WN_OneTimeDiscounts WITH (UPDLOCK, HOLDLOCK) WHERE BookingId = @BookingId AND Status = 'Pending');
+    IF @Locked = 0 RETURN;
+
+    DECLARE @AppliesTo NVARCHAR(20), @TargetMonth DATE, @DiscountType NVARCHAR(20), @DiscountValue DECIMAL(18,2);
+    SELECT TOP 1 @OtdId = p.Id, @AppliesTo = p.AppliesTo, @TargetMonth = p.TargetMonth, @DiscountType = p.DiscountType, @DiscountValue = p.DiscountValue
+      FROM dbo.WN_CombinedInvoice_PendingOneTimeDiscounts(@BookingId, @PeriodStart, @PeriodEnd) p
+     ORDER BY p.Pick;
+    IF @OtdId IS NULL RETURN;
+
+    -- the booking, as step 13.0 reads it
+    DECLARE @BkStartOn DATE = NULL, @BkMonthlyRent DECIMAL(18,2) = 0, @BkMonths INT = 1;
+    SELECT TOP 1
+        @BkStartOn     = CAST(b.StartOn AS DATE),
+        @BkMonthlyRent = COALESCE(
+            NULLIF(b.MonthlyRent, 0),
+            NULLIF(q.MonthlyBasePrice, 0),
+            NULLIF(b.MonthlyBasePrice, 0),
+            CASE WHEN ISNULL(b.BillingPeriodMonths, 0) > 0 AND ISNULL(b.SubtotalAmount, 0) > 0 THEN ROUND(b.SubtotalAmount / b.BillingPeriodMonths, 2) ELSE NULLIF(b.SubtotalAmount, 0) END,
+            NULLIF(b.TotalAmount, 0),
+            0
+        ),
+        @BkMonths      = ISNULL(NULLIF(b.BillingPeriodMonths, 0), 1)
+    FROM dbo.WN_Bookings b WITH (NOLOCK)
+    LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.BookingId = b.Id
+    WHERE b.Id = @BookingId;
+
+    -- step 13.0's base: the room rent here is always above 0, so its first case applies
+    DECLARE @InvGrossBase DECIMAL(18,2) = CAST(ROUND(@RoomRentExclTax + ISNULL(@DiscountTotal, 0), 2) AS DECIMAL(18,2));
+
+    IF @AppliesTo = 'Invoice'
+    BEGIN
+        IF @DiscountType = 'Percentage'
+            SET @OtdAmount = ROUND(@InvGrossBase * (@DiscountValue / 100.0), 2);
+        ELSE
+            SET @OtdAmount = ROUND(@DiscountValue, 2);
+    END
+    ELSE -- 'Month'
+    BEGIN
+        DECLARE @MonthShare DECIMAL(18,6) = 1.000000;
+        IF @BkStartOn IS NOT NULL
+           AND YEAR(@TargetMonth) = YEAR(@BkStartOn)
+           AND MONTH(@TargetMonth) = MONTH(@BkStartOn)
+           AND DAY(@BkStartOn) > 1
+        BEGIN
+            SET @MonthShare = CAST(30 - CASE WHEN DAY(@BkStartOn) > 30 THEN 30 ELSE DAY(@BkStartOn) END AS DECIMAL(18,6)) / 30.0;
+        END
+        ELSE IF @PeriodStart <= @TargetMonth AND @PeriodEnd >= EOMONTH(@TargetMonth)
+        BEGIN
+            SET @MonthShare = 1.000000;
+        END
+        ELSE
+        BEGIN
+            DECLARE @SlStart DATE = CASE WHEN @PeriodStart > @TargetMonth THEN @PeriodStart ELSE @TargetMonth END;
+            DECLARE @SlEnd   DATE = CASE WHEN @PeriodEnd < EOMONTH(@TargetMonth) THEN @PeriodEnd ELSE EOMONTH(@TargetMonth) END;
+            IF @SlEnd >= @SlStart
+                SET @MonthShare = CAST(DATEDIFF(DAY, @SlStart, @SlEnd) + 1 AS DECIMAL(18,6)) / 30.0;
+        END;
+
+        DECLARE @MonthGrossRent DECIMAL(18,2) = ROUND(@BkMonthlyRent * @MonthShare, 2);
+        IF @DiscountType = 'Percentage'
+            SET @OtdAmount = ROUND(@MonthGrossRent * (@DiscountValue / 100.0), 2);
+        ELSE
+            SET @OtdAmount = ROUND(@DiscountValue, 2);
+    END;
+
+    -- at most the share's room rent: service charge and tax stay untouched
+    IF @OtdAmount > @RoomRentExclTax
+        SET @OtdAmount = CAST(ROUND(@RoomRentExclTax, 2) AS DECIMAL(18,2));
+
+    IF @OtdAmount <= 0
+    BEGIN
+        SELECT @OtdId = NULL, @OtdAmount = 0;   -- stays Pending, as in step 13.0
+        RETURN;
+    END;
+
+    DECLARE @Now DATETIME2(0) = SYSUTCDATETIME();
+    DECLARE @Actor INT = COALESCE(CAST(SESSION_CONTEXT(N'AppUserId') AS INT), @CreatedById, -1);
+    UPDATE dbo.WN_OneTimeDiscounts
+       SET Status = 'Applied', AppliedInvoiceId = NULL, AppliedAt = @Now, AppliedDiscountAmount = @OtdAmount, UpdatedBy = @Actor, UpdatedAt = @Now
+     WHERE Id = @OtdId AND Status = 'Pending';
+    IF @@ROWCOUNT <> 1
+        RAISERROR('One-time discount %d of booking %d was taken meanwhile; nothing was billed.', 16, 1, @OtdId, @BookingId);
+END;
+GO
+-- CMB_67: link a claimed one-time discount to its combined invoice, with its line (as WN_Invoices_Insert step A2) and audit row.
+CREATE OR ALTER PROCEDURE dbo.WN_CombinedInvoice_FinishOneTimeDiscount
+    @OtdId     INT,
+    @InvoiceId INT,
+    @BookingId INT,
+    @SortOrder SMALLINT = 2
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @OtdBooking INT, @Status NVARCHAR(20), @AppliedTo INT, @AppliesTo NVARCHAR(20), @TargetInvoiceId INT, @TargetMonth DATE,
+            @DiscountType NVARCHAR(20), @DiscountValue DECIMAL(18,2), @Reason NVARCHAR(500), @Amount DECIMAL(18,2), @AppliedAt DATETIME2(0), @Actor INT;
+    SELECT @OtdBooking = BookingId, @Status = Status, @AppliedTo = AppliedInvoiceId, @AppliesTo = AppliesTo, @TargetInvoiceId = TargetInvoiceId,
+           @TargetMonth = TargetMonth, @DiscountType = DiscountType, @DiscountValue = DiscountValue, @Reason = Reason,
+           @Amount = AppliedDiscountAmount, @AppliedAt = AppliedAt, @Actor = UpdatedBy
+      FROM dbo.WN_OneTimeDiscounts WITH (UPDLOCK, HOLDLOCK) WHERE Id = @OtdId;
+    IF @OtdBooking IS NULL OR @OtdBooking <> @BookingId
+        RAISERROR('One-time discount %d is not a discount of booking %d.', 16, 1, @OtdId, @BookingId);
+    IF @Status <> 'Applied' OR @AppliedTo IS NOT NULL OR ISNULL(@Amount, 0) <= 0
+        RAISERROR('One-time discount %d was not claimed for this invoice.', 16, 1, @OtdId);
+
+    DECLARE @InvoiceNumber NVARCHAR(50), @InvType INT, @WhtRate DECIMAL(9,4), @RentAccountId INT;
+    SELECT @InvoiceNumber = i.InvoiceNumber, @InvType = i.InvoiceTypeId, @WhtRate = i.WHTRate, @RentAccountId = COALESCE(ib.RentAccountId, i.RentAccountId)
+      FROM dbo.WN_Invoices i
+      JOIN dbo.WN_InvoiceBookings ib ON ib.InvoiceId = i.Id AND ib.BookingId = @BookingId
+     WHERE i.Id = @InvoiceId;
+    IF @InvoiceNumber IS NULL
+        RAISERROR('Invoice %d has no share for booking %d.', 16, 1, @InvoiceId, @BookingId);
+
+    UPDATE dbo.WN_OneTimeDiscounts SET AppliedInvoiceId = @InvoiceId WHERE Id = @OtdId;
+
+    -- the line, as step A2 writes it (grossed up for a WHT invoice, as step 13.0b), tagged with the booking
+    DECLARE @LineUnitPrice DECIMAL(18,2) = -@Amount;
+    IF @InvType = 6 AND @WhtRate > 0 AND @WhtRate < 100
+        SET @LineUnitPrice = -ROUND(@Amount / (1.0 - (@WhtRate / 100.0)), 2);
+    DECLARE @LineDescription NVARCHAR(500) = LEFT(
+        CONCAT(
+            N'One-Time Discount (',
+            CASE WHEN @DiscountType = 'Percentage'
+                 THEN CONCAT(CAST(CAST(@DiscountValue AS DECIMAL(10,2)) AS NVARCHAR(20)), N'%')
+                 ELSE CONCAT(N'PKR ', FORMAT(@DiscountValue, 'N0'))
+            END,
+            CASE WHEN @AppliesTo = 'Month' AND @TargetMonth IS NOT NULL
+                 THEN CONCAT(N' - ', FORMAT(@TargetMonth, 'MMM yyyy'))
+                 ELSE N' - Single Invoice'
+            END,
+            N'): ',
+            @Reason
+        ),
+        500
+    );
+    INSERT INTO dbo.WN_InvoiceLines (InvoiceId, ChargeTypeId, Description, Quantity, UnitPrice, DiscountAmount, TaxRate, AccountId, SortOrder, BookingId)
+    VALUES (@InvoiceId, 1, @LineDescription, 1, @LineUnitPrice, 0.00, 0.0000, @RentAccountId, @SortOrder, @BookingId);
+
+    -- the audit row, as step A2 writes it
+    DECLARE @AuditEmailStr NVARCHAR(256) = CAST(SESSION_CONTEXT(N'AppUserEmail') AS NVARCHAR(256));
+    DECLARE @AuditSrc NVARCHAR(50) = COALESCE(CAST(SESSION_CONTEXT(N'SourceApp') AS NVARCHAR(50)), N'WN_Invoices_Insert');
+    DECLARE @OtdOldJson NVARCHAR(MAX) = (
+        SELECT @OtdId AS Id, @BookingId AS BookingId, @AppliesTo AS AppliesTo,
+               @TargetInvoiceId AS TargetInvoiceId, @TargetMonth AS TargetMonth,
+               @DiscountType AS DiscountType, @DiscountValue AS DiscountValue,
+               'Pending' AS Status
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
+    );
+    DECLARE @OtdNewJson NVARCHAR(MAX) = (
+        SELECT @OtdId AS Id, 'Apply' AS Action, @BookingId AS BookingId, @AppliesTo AS AppliesTo,
+               @TargetInvoiceId AS TargetInvoiceId, @TargetMonth AS TargetMonth,
+               @DiscountType AS DiscountType, @DiscountValue AS DiscountValue,
+               'Applied' AS Status, @InvoiceId AS AppliedInvoiceId, @InvoiceNumber AS AppliedInvoiceNumber,
+               @Amount AS AppliedDiscountAmount, @AppliedAt AS AppliedAt
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
+    );
+    INSERT INTO dbo.WN_AuditLog (EntityName, RecordId, Operation, OldValues, NewValues, ChangedByUserId, ChangedByUserEmail, ChangedAt, SourceApp)
+    VALUES (N'WN_OneTimeDiscounts', CAST(@OtdId AS NVARCHAR(64)), 'U', @OtdOldJson, @OtdNewJson, ISNULL(@Actor, -1), @AuditEmailStr, @AppliedAt, @AuditSrc);
+END;
+GO
+-- After
+SELECT n.name AS [object], CASE WHEN OBJECT_ID(N'dbo.' + n.name) IS NULL THEN 'missing' ELSE 'exists' END AS [state]
+  FROM (VALUES (N'WN_CombinedInvoice_PendingOneTimeDiscounts'), (N'WN_CombinedInvoice_ClaimOneTimeDiscount'), (N'WN_CombinedInvoice_FinishOneTimeDiscount')) n(name);
+GO

@@ -1950,11 +1950,12 @@ WHERE q.Id = @Id";
             // IDs are ints from code (OrderStatus / booking status lookups), never user input.
             static string List(IEnumerable<int> ids) { var l = ids.Distinct().ToList(); return l.Count == 0 ? "-1" : string.Join(",", l); }
             await using var c = await Open();
+            string source = await InvoiceCoverageSql.SourceAsync(c);   // combined invoice (CMB_02): by booking through the view
             var sql = $@"
                 SELECT b.Id
                 FROM dbo.WN_Bookings b WITH (NOLOCK)
                 CROSS APPLY (SELECT TOP 1 i.StatusId
-                               FROM dbo.WN_Invoices i WITH (NOLOCK)
+                               FROM {source} i WITH (NOLOCK)
                               WHERE i.BookingId = b.Id AND i.StatusId NOT IN ({List(voidStatusIds)})
                               ORDER BY i.IssuedOn, i.Id) fi
                 WHERE ISNULL(b.IsDeleted, 0) = 0
@@ -2073,11 +2074,10 @@ WHERE q.Id = @Id";
                   LEFT JOIN dbo.WN_BookingStatuses bs WITH (NOLOCK) ON bs.Id = b.BookingStatusId
                   LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
                   LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = COALESCE(i.LocationId, s.LocationId)
-                  OUTER APPLY (
-                      SELECT TOP 1 x.AppliedDiscountAmount
+                  OUTER APPLY (   -- combined invoice step 4.6: one discount per booking on it, so their sum (one row as before)
+                      SELECT SUM(x.AppliedDiscountAmount) AS AppliedDiscountAmount
                       FROM dbo.WN_OneTimeDiscounts x WITH (NOLOCK)
                       WHERE x.AppliedInvoiceId = i.Id AND x.Status = 'Applied'
-                      ORDER BY x.Id DESC
                   ) otd
                   OUTER APPLY (
                       SELECT TOP 1 il.Description
@@ -2094,6 +2094,28 @@ WHERE q.Id = @Id";
             cmd.Parameters.Add("@Email", SqlDbType.NVarChar, 256).Value = email;
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAll(r);
+        }
+
+        public async Task<IDictionary<int, IReadOnlyList<CombinedInvoiceBooking>>> GetCombinedInvoiceBookingsDbAsync(IEnumerable<int> invoiceIds)
+        {
+            var result = new Dictionary<int, IReadOnlyList<CombinedInvoiceBooking>>();
+            var ids = invoiceIds.Where(id => id > 0).Distinct().ToList();
+            if (ids.Count == 0) return result;
+            await using var c = await Open();
+            // Invoice ids are ints, never user text. Nothing to read before CMB_01 (no share table).
+            var combined = new List<int>();
+            await using (var cmd = new SqlCommand($@"IF OBJECT_ID(N'dbo.WN_InvoiceBookings', N'U') IS NOT NULL
+                EXEC (N'SELECT InvoiceId FROM dbo.WN_InvoiceBookings WITH (NOLOCK) WHERE InvoiceId IN ({string.Join(",", ids)}) GROUP BY InvoiceId HAVING COUNT(*) >= 2');", c))
+            await using (var r = await cmd.ExecuteReaderAsync())
+                while (await r.ReadAsync()) combined.Add(r.GetInt32(0));
+            foreach (var id in combined)
+            {
+                // The same reader as the PDF and e-mail (CMB_45): spaces as printed, several-room bookings with their rooms.
+                var read = await InvoiceBookingsReader.ReadAsync(c, id);
+                if (read.IsCombined)
+                    result[id] = read.Bookings.Select(b => new CombinedInvoiceBooking(b.BookingId, string.IsNullOrWhiteSpace(b.SpaceName) ? "Space" : b.SpaceName.Trim())).ToList();
+            }
+            return result;
         }
 
         public async Task<IDictionary<int, BookingAccessSuspensionInfo>> GetOpenAccessSuspensionsDbAsync(IEnumerable<int> bookingIds, DateTime today)
@@ -2150,6 +2172,38 @@ WHERE q.Id = @Id";
                                 WHERE pp.StatusId = 2
                                   AND (pp.BookingIdInt = b.Id
                                        OR pp.InvoiceId IN (SELECT pi2.Id FROM dbo.WN_Invoices pi2 WITH (NOLOCK) WHERE pi2.BookingId = b.Id AND ISNULL(pi2.StatusId, 0) <> 40))) paid_pay";
+
+        // The same with combined invoices (CMB_56, step 3.5): the booking's share of each invoice it is on. A combined invoice's PaidTotal,
+        // and a payment made on it, count for each booking times its share (share total / invoice total; the owner's decision of
+        // 15 Dec 2026, display only). Every other invoice and payment counts exactly as above.
+        private const string BookingPaidApplySharesSql = @"
+                  OUTER APPLY (SELECT ISNULL(SUM(ISNULL(pi.PaidTotal, 0)), 0) AS InvoicePaid
+                                 FROM dbo.WN_vw_BookingInvoiceShares pi WITH (NOLOCK) WHERE pi.BookingId = b.Id AND ISNULL(pi.StatusId, 0) <> 40) paid_inv
+                  OUTER APPLY (SELECT ISNULL(SUM(ISNULL(pp.Amount, 0) * ISNULL(ps.ShareRatio, 1)), 0) AS PaymentsPaid
+                                 FROM dbo.WN_Payments pp WITH (NOLOCK)
+                                 OUTER APPLY (SELECT TOP 1 s.ShareRatio FROM dbo.WN_vw_BookingInvoiceShares s WITH (NOLOCK)
+                                               WHERE s.Id = pp.InvoiceId AND s.BookingId = b.Id AND s.IsCombined = 1 AND ISNULL(s.StatusId, 0) <> 40) ps
+                                WHERE pp.StatusId = 2
+                                  AND (ps.ShareRatio IS NOT NULL
+                                       OR (NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings cb WITH (NOLOCK) WHERE cb.InvoiceId = pp.InvoiceId)
+                                           AND (pp.BookingIdInt = b.Id
+                                                OR pp.InvoiceId IN (SELECT pi2.Id FROM dbo.WN_Invoices pi2 WITH (NOLOCK) WHERE pi2.BookingId = b.Id AND ISNULL(pi2.StatusId, 0) <> 40))))) paid_pay";
+
+        private static volatile bool _bookingSharesView;
+        private static long _bookingSharesViewChecked;
+
+        /// <summary>The paid-on-a-booking APPLY for this database: share-aware once CMB_56 is there (re-checked each minute until then).</summary>
+        private static async Task<string> BookingPaidApplyAsync(SqlConnection c)
+        {
+            if (!_bookingSharesView && DateTime.UtcNow.Ticks - Interlocked.Read(ref _bookingSharesViewChecked) >= TimeSpan.FromMinutes(1).Ticks)
+            {
+                await using var chk = new SqlCommand("SELECT CASE WHEN OBJECT_ID(N'dbo.WN_vw_BookingInvoiceShares', N'V') IS NOT NULL THEN 1 ELSE 0 END", c);
+                _bookingSharesView = Convert.ToInt32(await chk.ExecuteScalarAsync()) == 1;
+                Interlocked.Exchange(ref _bookingSharesViewChecked, DateTime.UtcNow.Ticks);
+            }
+            return _bookingSharesView ? BookingPaidApplySharesSql : BookingPaidApplySql;
+        }
+
         private const string BookingPaidAmountSql =
             "CAST(CASE WHEN paid_inv.InvoicePaid > paid_pay.PaymentsPaid THEN paid_inv.InvoicePaid ELSE paid_pay.PaymentsPaid END AS DECIMAL(18,2))";
 
@@ -2157,10 +2211,10 @@ WHERE q.Id = @Id";
         {
             await using var c = await Open();
             // Same owner rule as WN_Bookings_Cancel (the booking's user has this email).
-            const string sql = @"
+            var sql = @"
                 SELECT b.BookingStatusId, " + BookingPaidAmountSql + @" AS TotalPaid
                   FROM dbo.WN_Bookings b WITH (NOLOCK)
-                  JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId" + BookingPaidApplySql + @"
+                  JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId" + await BookingPaidApplyAsync(c) + @"
                  WHERE b.Id = @Id AND b.IsDeleted = 0 AND u.Email = @Email;";
             await using var cmd = new SqlCommand(sql, c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = bookingId;
@@ -2179,7 +2233,7 @@ WHERE q.Id = @Id";
             // Booking ids are ints read from the database, never user text.
             var sql = @"
                 SELECT b.Id, " + BookingPaidAmountSql + @" AS TotalPaid
-                  FROM dbo.WN_Bookings b WITH (NOLOCK)" + BookingPaidApplySql + $@"
+                  FROM dbo.WN_Bookings b WITH (NOLOCK)" + await BookingPaidApplyAsync(c) + $@"
                  WHERE b.Id IN ({string.Join(",", ids)});";
             await using var cmd = new SqlCommand(sql, c);
             await using var r = await cmd.ExecuteReaderAsync();
@@ -4203,7 +4257,39 @@ WHERE q.Id = @Id";
                     row["SecpRegistrationNo"] = N(tr["SecpRegistrationNo"]);
                 }
             }
+
+            // Combined invoices (CMB 2.8): the "keep invoices separate" option (CMB_01's column; false before it).
+            if (!row.ContainsKey("KeepInvoicesSeparate") && row.TryGetValue("Id", out var kid) && kid is not null)
+                row["KeepInvoicesSeparate"] = await ReadKeepInvoicesSeparateAsync(c, Convert.ToInt32(kid));
             return row;
+        }
+
+        private static volatile bool _keepSeparateColumn;   // once there, kept
+        private static volatile bool _customerOptionReady;  // CMB_44: once there, kept
+
+        private static async Task<bool> ReadKeepInvoicesSeparateAsync(SqlConnection c, int customerId)
+        {
+            if (!_keepSeparateColumn)
+            {
+                // A batch naming a missing column fails to compile, so look first.
+                await using var chk = new SqlCommand("SELECT CASE WHEN COL_LENGTH(N'dbo.WN_Customers', N'KeepInvoicesSeparate') IS NULL THEN 0 ELSE 1 END;", c);
+                if (Convert.ToInt32(await chk.ExecuteScalarAsync()) == 0) return false;
+                _keepSeparateColumn = true;
+            }
+            await using var cmd = new SqlCommand("SELECT CAST(KeepInvoicesSeparate AS BIT) FROM dbo.WN_Customers WITH (NOLOCK) WHERE Id = @Id;", c);
+            cmd.Parameters.Add("@Id", SqlDbType.Int).Value = customerId;
+            var v = await cmd.ExecuteScalarAsync();
+            return v is bool b && b;
+        }
+
+        private static async Task<bool> CustomerOptionReadyAsync(SqlConnection c)
+        {
+            if (_customerOptionReady) return true;
+            await using var chk = new SqlCommand(@"SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.parameters
+                WHERE object_id = OBJECT_ID(N'dbo.WN_Customers_Update') AND name = N'@KeepInvoicesSeparate') THEN 1 ELSE 0 END;", c);
+            bool ok = Convert.ToInt32(await chk.ExecuteScalarAsync()) == 1;
+            if (ok) _customerOptionReady = true;
+            return ok;
         }
 
         public async Task<List<List<IDictionary<string, object?>>>?> GetCustomerOverviewAsync(int customerId, DateTime bizNow,
@@ -4254,10 +4340,15 @@ WHERE q.Id = @Id";
             return new Dictionary<string, object?>();
         }
 
-        public async Task<IDictionary<string, object?>?> UpdateCustomerAsync(string guid, string? firstName, string? lastName, string? email, string? phone, string? cnic, string? address, int? cityId, string? notes, bool? isActive, string? company = null, string? ntn = null, string? secp = null)
+        public async Task<IDictionary<string, object?>?> UpdateCustomerAsync(string guid, string? firstName, string? lastName, string? email, string? phone, string? cnic, string? address, int? cityId, string? notes, bool? isActive, string? company = null, string? ntn = null, string? secp = null, bool? keepInvoicesSeparate = null)
         {
             await using var c = await Open();
+            // Combined invoices (CMB_44): the parameter is sent only for a change, and only once the procedure takes it; checked before
+            // anything is saved, so a database without CMB_44 refuses the change instead of saving the other fields without it.
+            if (keepInvoicesSeparate.HasValue && !await CustomerOptionReadyAsync(c))
+                throw new WorkNest.Application.Services.CombinedInvoices.CustomerOptionMissingException();
             await using var cmd = SP("dbo.WN_Customers_Update", c);
+            if (keepInvoicesSeparate.HasValue) cmd.Parameters.Add("@KeepInvoicesSeparate", SqlDbType.Bit).Value = keepInvoicesSeparate.Value;
             AddIdOrGuidParameters(cmd, guid);
             cmd.Parameters.AddWithValue("@FirstName", (object?)firstName ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@LastName", (object?)lastName ?? DBNull.Value);
@@ -5229,7 +5320,13 @@ END";
             if (limit < 1) limit = 10;
             int offset = (page - 1) * limit;
 
-            string whereClause = @"
+            // Combined invoice (CMB_02): the one-booking filter also finds a combined invoice that includes the booking. The list itself
+            // stays on dbo.WN_Invoices (by customer), so a combined invoice is listed once.
+            string bookingFilter = await InvoiceCoverageSql.HasViewAsync(c)
+                ? "(@BookingId IS NULL OR i.BookingId = @BookingId OR EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id AND ib.BookingId = @BookingId))"
+                : "(@BookingId IS NULL OR i.BookingId = @BookingId)";
+
+            string whereClause = $@"
                 WHERE (
                     (@CustomerId > 0 AND (
                         -- Never compare i.UserId with @CustomerId: user and customer ids are different sequences,
@@ -5251,7 +5348,7 @@ END";
                     OR (@UserId > 0 AND i.UserId = @UserId)
                 )
                 AND (@StatusId IS NULL OR @StatusId <= 0 OR i.StatusId = @StatusId)
-                AND (@BookingId IS NULL OR i.BookingId = @BookingId)   -- one booking of the customer (customer page filter)
+                AND {bookingFilter}   -- one booking of the customer (customer page filter)
                 AND ISNULL(i.StatusId, 0) <> 40
                 AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus <> 'PendingApproval')";
 
@@ -7123,7 +7220,8 @@ END";
         public async Task<List<List<IDictionary<string, object?>>>> GetBookingChallansByBookingDetailDbAsync(int bookingDetailId)
         {
             await using var c = await Open();
-            const string sql = @"
+            string source = await InvoiceCoverageSql.SourceAsync(c);   // combined invoice (CMB_02): by booking through the view
+            string sql = $@"
                 DECLARE @BookingId INT = (
                     SELECT TOP 1 b.Id
                     FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
@@ -7137,7 +7235,7 @@ END";
                 SELECT i.Id, i.InvoiceNumber, i.InvoiceTypeId, i.IssuedOn, i.DueOn,
                        i.BillingPeriodStart, i.BillingPeriodEnd,
                        ISNULL(i.GrandTotal, 0) AS GrandTotal, ISNULL(i.PaidTotal, 0) AS PaidTotal, i.StatusId
-                FROM dbo.WN_Invoices i WITH (NOLOCK)
+                FROM {source} i WITH (NOLOCK)
                 WHERE i.BookingId = @BookingId AND ISNULL(i.StatusId, 0) <> 5
                   AND ISNULL(i.StatusId, 0) <> 40
                   AND ISNULL(i.StatusId, 0) NOT IN (SELECT Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) IN ('Cancelled', 'Delete', 'Deleted'))

@@ -87,6 +87,38 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
 
         /// <summary>1-Link consumer number to pay this invoice with 1Bill (One Bill locations only; dbo.WN_Invoices.OneBillNumber).</summary>
         public string? OneBillNumber { get; set; }
+
+        /// <summary>
+        /// The bookings of a combined invoice (dbo.WN_InvoiceBookings_GetByInvoice, CMB_45), in the invoice's order. Empty for every
+        /// other invoice. With two or more, the invoice table prints a section per booking (heading, its lines, its subtotal)
+        /// and the one total below as before; each line names its section through <see cref="StatementInvoiceLineItemDto.BookingId"/>.
+        /// </summary>
+        public List<StatementInvoiceSectionDto> Sections { get; set; } = new();
+    }
+
+    /// <summary>One booking of a combined invoice: the heading of its section on the PDF.</summary>
+    public class StatementInvoiceSectionDto
+    {
+        public int BookingId { get; set; }
+        public string SpaceName { get; set; } = string.Empty;
+        public DateTime? PeriodStart { get; set; }
+        public DateTime? PeriodEnd { get; set; }
+
+        /// <summary>Step 3.5: this booking's offer part on the invoice (already in its lines' amounts) and the offer's name; 0 and null if none.</summary>
+        public decimal OfferDiscountAmount { get; set; }
+        public string? OfferName { get; set; }
+
+        /// <summary>"Booking #592 - Office 345 (01 Apr 2027 to 30 Apr 2027)"; the period is left out when it is not known.</summary>
+        public string Heading
+        {
+            get
+            {
+                var text = $"Booking #{BookingId}" + (string.IsNullOrWhiteSpace(SpaceName) ? "" : $" - {SpaceName.Trim()}");
+                if (PeriodStart.HasValue && PeriodEnd.HasValue)
+                    text += string.Format(System.Globalization.CultureInfo.InvariantCulture, " ({0:dd MMM yyyy} to {1:dd MMM yyyy})", PeriodStart.Value, PeriodEnd.Value);
+                return text;
+            }
+        }
     }
 
     public class StatementInvoiceLineItemDto
@@ -101,7 +133,15 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
         public decimal TotalInclVat => PriceExclVat + VatAmount;
         public string Category { get; set; } = "Recurring"; // "Recurring", "One-off", "IT Services"
         public bool IsDeposit { get; set; }
+
+        /// <summary>The booking this line bills, on a combined invoice (WN_InvoiceLines.BookingId); null on every other invoice.</summary>
+        public int? BookingId { get; set; }
     }
+
+    public enum InvoiceTableRowKind { Line, SectionHeading, SectionSubtotal, SectionOffer }
+
+    /// <summary>One row of the invoice table (<see cref="StatementInvoicePdfGenerator.TableRows"/>).</summary>
+    public sealed record InvoiceTableRow(InvoiceTableRowKind Kind, string Text, StatementInvoiceLineItemDto? Line, decimal Amount);
 
     public class StatementInvoicePdfGenerator
     {
@@ -266,6 +306,44 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
         // #endregion
 
         #region Page 2 — Invoice
+        /// <summary>
+        /// The rows of the invoice table, in print order. Any invoice with fewer than two bookings that have lines (every invoice that
+        /// is not combined) gets its lines exactly as before, one row each. A combined invoice gets, for each booking in the invoice's
+        /// order: a heading, the booking's lines in their order, and its subtotal (the sum of the amounts printed above it). Lines of
+        /// no listed booking (for example a deposit line the PDF adds itself) follow the last section, as plain rows.
+        /// </summary>
+        public static IReadOnlyList<InvoiceTableRow> TableRows(StatementInvoicePdfDto data)
+        {
+            var lines = data.LineItems ?? new List<StatementInvoiceLineItemDto>();
+            var sections = (data.Sections ?? new List<StatementInvoiceSectionDto>())
+                .Where(s => lines.Any(l => l.BookingId == s.BookingId))
+                .GroupBy(s => s.BookingId).Select(g => g.First())
+                .ToList();
+            if (sections.Count < 2)
+                return lines.Select(l => new InvoiceTableRow(InvoiceTableRowKind.Line, l.Description, l, l.PriceExclVat)).ToList();
+
+            var rows = new List<InvoiceTableRow>();
+            foreach (var s in sections)
+            {
+                var own = lines.Where(l => l.BookingId == s.BookingId).ToList();
+                rows.Add(new InvoiceTableRow(InvoiceTableRowKind.SectionHeading, s.Heading, null, 0m));
+                rows.AddRange(own.Select(l => new InvoiceTableRow(InvoiceTableRowKind.Line, l.Description, l, l.PriceExclVat)));
+                if (s.OfferDiscountAmount > 0)   // step 3.5: shown, not subtracted again (the lines are after the offer)
+                    rows.Add(new InvoiceTableRow(InvoiceTableRowKind.SectionOffer, OfferText(s.OfferName), null, s.OfferDiscountAmount));
+                rows.Add(new InvoiceTableRow(InvoiceTableRowKind.SectionSubtotal, $"Subtotal for booking #{s.BookingId}", null, own.Sum(l => l.PriceExclVat)));
+            }
+            var listed = sections.Select(s => s.BookingId).ToHashSet();
+            rows.AddRange(lines.Where(l => l.BookingId is not int b || !listed.Contains(b))
+                .Select(l => new InvoiceTableRow(InvoiceTableRowKind.Line, l.Description, l, l.PriceExclVat)));
+            return rows;
+        }
+
+        private static string OfferText(string? name) =>
+            $"Offer applied: {(string.IsNullOrWhiteSpace(name) ? "offer" : name.Trim())} (already deducted from the rent above)";
+
+        /// <summary>True when the table prints a section per booking (a combined invoice): the offers are then in the sections.</summary>
+        public static bool HasSections(StatementInvoicePdfDto data) => TableRows(data).Any(r => r.Kind == InvoiceTableRowKind.SectionHeading);
+
         private static void ComposePage2(ColumnDescriptor col, StatementInvoicePdfDto data)
         {
             var content = data.Content ?? InvoiceContentDefaults.ForLocation(data.LocationId);
@@ -338,8 +416,30 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                 });
 
                 bool alt = false;
-                foreach (var item in data.LineItems)
+                foreach (var row in TableRows(data))
                 {
+                    // Combined invoice (CMB_45): a heading per booking and its subtotal around that booking's lines.
+                    if (row.Kind == InvoiceTableRowKind.SectionHeading)
+                    {
+                        table.Cell().ColumnSpan(3).Background("#eeeeee").BorderTop(1).BorderColor("#000000").Padding(6)
+                            .Text(row.Text).Bold().FontColor("#000000");
+                        alt = false;
+                        continue;
+                    }
+                    if (row.Kind == InvoiceTableRowKind.SectionOffer)
+                    {
+                        table.Cell().ColumnSpan(2).Padding(6).AlignRight().Text(row.Text).Italic().FontColor("#000000");
+                        table.Cell().Padding(6).AlignRight().Text("- " + FormatAmount(row.Amount)).Italic().FontColor("#000000");
+                        continue;
+                    }
+                    if (row.Kind == InvoiceTableRowKind.SectionSubtotal)
+                    {
+                        table.Cell().ColumnSpan(2).Padding(6).AlignRight().Text(row.Text).Bold().FontColor("#000000");
+                        table.Cell().BorderTop(1).BorderColor("#000000").Padding(6).AlignRight().Text(FormatAmount(row.Amount)).Bold().FontColor("#000000");
+                        continue;
+                    }
+
+                    var item = row.Line!;
                     var bg = alt ? "#f9f9f9" : "#ffffff";
                     decimal displayQty = item.Quantity > 0 ? item.Quantity : 1;
                     decimal displayUnitPrice = displayQty > 0 ? Math.Round(item.PriceExclVat / displayQty, 2) : item.PriceExclVat;
@@ -444,7 +544,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                         c.Item().Row(r => { r.RelativeItem().AlignRight().Text("Total Rent (exc. tax and support charges):").FontColor("#000000"); r.ConstantItem(140).PaddingRight(6).AlignRight().Text(FormatCurrency(data.CurrencyCode, rentOnly)).FontColor("#000000"); });
                     }
 
-                    if (data.OfferDiscountAmount > 0)
+                    if (data.OfferDiscountAmount > 0 && !HasSections(data))   // a combined invoice prints each offer in its section (3.5)
                         c.Item().Row(r => { r.RelativeItem().AlignRight().Text($"Offer applied: {data.OfferName} (already deducted from the rent above):").Italic().FontColor("#000000"); r.ConstantItem(140).PaddingRight(6).AlignRight().Text("- " + FormatCurrency(data.CurrencyCode, data.OfferDiscountAmount)).Italic().FontColor("#000000"); });
 
                     c.Item().Row(r => { r.RelativeItem().AlignRight().Text("Support Services:").FontColor("#000000"); r.ConstantItem(140).PaddingRight(6).AlignRight().Text(FormatCurrency(data.CurrencyCode, supportCharges)).FontColor("#000000"); });

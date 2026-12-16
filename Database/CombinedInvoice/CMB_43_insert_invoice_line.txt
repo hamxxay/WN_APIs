@@ -1,0 +1,48 @@
+-- =====================================================================================================================
+-- CMB_43 dbo.WN_InsertInvoiceLine: takes an optional last parameter @BookingId INT = NULL and writes it to
+--   WN_InvoiceLines.BookingId (the column CMB_01 added), so each line of a combined invoice names its booking and the PDF can
+--   put it in that booking's section. The same pattern MRQ_42 used for @BookingDetailId.
+--   Only the new parameter and column are added; the WHT gross-up of rent lines and everything else is unchanged.
+--   Existing callers don't pass it, so their lines get NULL, exactly as before.
+-- Base: the SAC400 text of 15 December 2026 (MRQ_42 text), saved in Database/CombinedInvoice/_undo_20261215/WN_InsertInvoiceLine.txt.
+--   Before running on live, compare that file with the live text (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_InsertInvoiceLine'))).
+--   If they differ, rebuild this script from the live text.
+-- Needs CMB_01 (the column) and MRQ_41 (BookingDetailId).
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch, with QUOTED_IDENTIFIER ON (sqlcmd -I).
+-- Undo: run _undo_20261215/WN_InsertInvoiceLine.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_InsertInvoiceLine]
+    @InvoiceId INT,
+    @ChargeTypeId TINYINT,
+    @Description NVARCHAR(500),
+    @Quantity DECIMAL(18,2) = 1,
+    @UnitPrice DECIMAL(18,2),
+    @DiscountAmount DECIMAL(18,2) = 0,
+    @TaxRate DECIMAL(5,2) = 0,
+    @SortOrder SMALLINT = 1,
+    @BookingDetailId INT = NULL,
+    @BookingId INT = NULL   -- CMB_43: the booking this line belongs to (combined invoices); NULL for every other caller
+AS
+BEGIN
+    SET NOCOUNT ON;
+    -- WHT invoices (InvoiceTypeId 6): gross up room rent lines (ChargeTypeId 1) like the invoice header; deposit,
+    -- tax and support lines stay as given. Normal invoices unchanged.
+    DECLARE @InvWhtRate DECIMAL(9,4) = NULL;
+    SELECT @InvWhtRate = WHTRate FROM dbo.WN_Invoices WITH (NOLOCK) WHERE Id = @InvoiceId AND InvoiceTypeId = 6;
+    IF @InvWhtRate > 0 AND @InvWhtRate < 100 AND @ChargeTypeId = 1
+    BEGIN
+        SET @UnitPrice      = ROUND(@UnitPrice / (1.0 - (@InvWhtRate / 100.0)), 2);
+        SET @DiscountAmount = ROUND(ISNULL(@DiscountAmount, 0) / (1.0 - (@InvWhtRate / 100.0)), 2);
+    END
+    INSERT INTO dbo.WN_InvoiceLines (
+        InvoiceId, ChargeTypeId, Description, Quantity,
+        UnitPrice, DiscountAmount, TaxRate, SortOrder, BookingDetailId,
+        BookingId   -- CMB_43
+    )
+    VALUES (
+        @InvoiceId, @ChargeTypeId, @Description, @Quantity,
+        @UnitPrice, @DiscountAmount, @TaxRate, @SortOrder, @BookingDetailId,
+        @BookingId   -- CMB_43
+    );
+END;

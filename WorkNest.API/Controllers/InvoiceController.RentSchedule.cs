@@ -16,6 +16,53 @@ namespace WorkNest.API.Controllers
     {
         private IBookingScheduleService? ScheduleService => HttpContext?.RequestServices.GetService<IBookingScheduleService>();
 
+        /// <summary>
+        /// The answer of either manual button when it made a combined invoice (Tasks/combined_invoice_build_plan.md 2.7): the fields both buttons answer
+        /// with, plus isCombined and combinedBookingIds. The invoice waits in the approval queue: never approved or e-mailed by the button.
+        /// </summary>
+        private static object CombinedInvoiceAnswer(int? invoiceId, string? invoiceNumber, decimal total, DateTime? start, DateTime? end,
+            IReadOnlyList<int> bookingIds, string message) => new
+        {
+            isSuccessful = true,
+            alreadyExisted = false,
+            invoiceId,
+            invoiceNumber,
+            grandTotal = total,
+            totalAmount = total,
+            billingPeriodStart = start,
+            billingPeriodEnd = end,
+            approvalStatus = "PendingApproval",
+            emailSent = false,
+            isCombined = true,
+            combinedBookingIds = bookingIds,
+            message
+        };
+
+        /// <summary>
+        /// "Generate next invoice" (2.7): the combined invoice first, under the button's per-booking lock. Null when the booking does not combine
+        /// (or the combined invoice failed, rolled back and logged): the booking is then billed on its own, as before. A held lock answers 409.
+        /// Like the rent-schedule path it bills the next month, so pressing again bills the following month, as for any booking.
+        /// </summary>
+        private async Task<IActionResult?> TryGenerateNextCombinedAsync(int bookingId)
+        {
+            var builder = HttpContext?.RequestServices.GetService<ICombinedInvoiceBuilder>();
+            if (builder == null) return null;
+            var r = await builder.TryBillAsync(bookingId, _clock.Today, CombinedBillMode.NextMonth, null, HttpContext?.RequestAborted ?? default);
+            switch (r.Outcome)
+            {
+                case CombinedBillOutcome.Billed:
+                    return Ok(CombinedInvoiceAnswer(r.InvoiceId, r.InvoiceNumber, r.Total, r.PeriodStart, r.PeriodEnd, r.BookingIds, CombinedInvoiceBuilder.CreatedMessage(r)));
+                case CombinedBillOutcome.Skipped:
+                    return Conflict(new { isSuccessful = false, message = r.Message });
+                case CombinedBillOutcome.Failed:
+                    HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()?
+                        .LogWarning("Booking {BookingId}: the combined invoice failed ({Message}); billing the booking on its own.", bookingId, r.Message);
+                    return null;
+                default:
+                    return null;
+            }
+        }
+
         /// <summary>The rows of the first invoice, or null (no table / meeting room / nothing to take): the old calculation stands.</summary>
         private async Task<ScheduleInvoiceSource?> TryScheduleFirstInvoiceAsync(int bookingId, bool isMeetingRoom)
         {

@@ -1,0 +1,139 @@
+=====================================================================================================================
+CMB_INVENTORY  Everything that reads an invoice's booking (build plan step 0.3)
+=====================================================================================================================
+Made 15 December 2026 from:
+  - SAC400: every procedure, function and view whose text has both "WN_Invoices" and "BookingId" (84 objects):
+        SELECT o.name FROM sys.sql_modules m JOIN sys.objects o ON o.object_id = m.object_id
+        WHERE m.definition LIKE '%WN_Invoices%' AND m.definition LIKE '%BookingId%'
+  - the C# code: every .cs file with SQL that reads WN_Invoices by booking.
+Live may differ from SAC400: run the same query on live before phase 1 goes live and compare the list.
+
+Groups (build plan step 0.3):
+  A  Coverage: "which invoices cover this booking or month". Moves to dbo.WN_vw_InvoiceBookings (phase 1).
+  B  Per-booking amount: shows money for one booking. Uses the booking's share (phase 3).
+  C  Location or customer total, or a list that already finds the invoice by customer: no change.
+  D  One invoice: reads the header booking of one invoice. Reviewed one by one (phases 2 to 4).
+  -  Not about invoice coverage (the words only appear together): no change.
+
+A combined invoice's header carries the first booking, its customer (UserId, CustomerCode) and its location, so anything
+that finds invoices by customer, user or location already finds it once. The risk is only in code that asks by booking.
+
+---------------------------------------------------------------------------------------------------------------------
+A. COVERAGE  (read dbo.WN_vw_InvoiceBookings; phase 1, steps 1.3 and 1.4)
+---------------------------------------------------------------------------------------------------------------------
+Billing
+  WN_Billing_GetDueBookings                    latest billed period per booking; "a later invoice exists"
+  WN_GetBookingLastInvoicePeriodEnd            last billed period end
+  WN_Invoice_CheckExistingBillingPeriod        invoice already made for this period
+  WN_Invoices_FindExistingPeriodInvoice        the same, returns the invoice
+  WN_Invoice_CreateRecurring                   line 34: existing invoice for the period
+  WN_GetInvoiceByBookingId                     invoices of a booking
+  WN_OneTimeDiscounts_Create                   counts the booking's invoices to number the next one (target invoice #N)
+  WN_OneTimeDiscounts_Preview                  the same count; target invoice belongs to the booking
+  WN_Invoices_Insert step 13.0                 claims a one-time discount of the header booking only, against the whole invoice: the
+                                               combined builder claims each booking's discount from its share first (step 4.6, done: CMB_67)
+  WN_Bookings_UpdateSecurityDeposit            refuses when the booking has any invoice
+Door access
+  WN_HIK_AccessSuspension_Run                  overdue unpaid invoices, grouped by booking: must give EVERY booking on the invoice
+  WN_ReRestrictLapsedPartialPayments           joins access cards to invoices by booking
+Transfers, customer change, notice
+  WN_Booking_TransferPreview / WN_Booking_TransferSpace       unpaid invoices, last billed period (also group B, line 217)
+  WN_BookingRoom_TransferPreview / WN_BookingRoom_Transfer    unpaid invoices refuse a room transfer
+  WN_TransferRequest_Create / _AcceptWithSpace / _FinalizeInternal   unpaid invoices of the old booking
+  WN_BookingCustomerChange_Run                 reads the booking's invoices and MOVES them (line 368 UPDATE ... SET BookingId):
+                                               must refuse a booking on an unpaid combined invoice (step 4.3)
+  WN_NoticeSettlement_GetPreCheck              unpaid invoices of the booking at notice settlement
+  WN_CustomInvoice_GetReplaceable              invoices a custom invoice may replace: leave combined ones out (step 4.4)
+C# (step 1.4)
+  WorkNest.Infrastructure/Repositories/RentScheduleBookingRepository.cs   lines 175, 252: invoices for a period
+  WorkNest.API/Services/RentScheduleInvoicing.cs                          line 531: FindInvoiceForPeriodAsync
+  WorkNest.Infrastructure/Repositories/BookingEndRepository.cs            line 87: GetInvoicesAsync
+  WorkNest.Infrastructure/Repositories/BookingRoomEndRepository.cs        line 107: invoices of the booking
+  WorkNest.Infrastructure/Repositories/OneTimeDiscountRepository.cs       lines 285, 287: invoice count and latest period
+  WorkNest.Infrastructure/Repositories/DbRepository.cs
+      line 1958  GetPendingBookingsWithPaidFirstInvoiceDbAsync (first invoice: never combined, but read through the view anyway)
+      line 5254  GetCustomerInvoicesDbAsync, filter by one booking (customer page)
+      line 7141  GetBookingChallansByBookingDetailDbAsync, invoices of the booking
+
+---------------------------------------------------------------------------------------------------------------------
+B. PER-BOOKING AMOUNT  (use the booking's share; phase 3, step 3.5)
+---------------------------------------------------------------------------------------------------------------------
+  WN_vw_BookingSummary                         paid total, paid cycles, outstanding, first unpaid due date per booking.
+                                               Read by WN_CreateAdvanceInvoice and DbRepository line 2194 / 7151.
+  WN_GetBookingBillingSummary                  rent invoiced / paid per booking
+  WN_Bookings_GetList / WN_Bookings_GetListFiltered   per-booking invoice sums (lines 21 / 25)
+  WN_Booking_TransferPreview / _TransferSpace  line 217: approved paid periods give the transfer credit
+  WN_Ceo_Discounts                             offer discount per invoice and booking: per share (step 2.5, offers).
+                                               It lists invoices with DiscountTotal > 0 by i.BookingId (the header booking) and
+                                               its space: a combined invoice shows once, under the header booking's room.
+  Readers of the invoice OFFER record (OFFER_01 columns on WN_Invoices), found in step 2.5. A combined invoice carries one
+  offer record (written only when every booking with an offer part this month has the same offer, with the parts added up;
+  otherwise none); each booking's own offer part is on its share (WN_InvoiceBookings.OfferDiscount). Phase 3 reads the shares:
+    WN_Booking_TransferPreview line 231 / WN_Booking_TransferSpace line 233: "has the booking an invoice with the offer"
+                                               by i.BookingId: misses a combined invoice for a booking that is not the header.
+    C#: InvoiceController line 680 (invoice PDF "Offer applied"), line 755 (invoice detail), line 1464 (approval queue),
+        StatementInvoicePdfGenerator line 447: one offer line per invoice; for a combined invoice, per booking section.
+    WN_Invoice_CreateRecurring line 316 writes the record (single bookings only; never on a combined invoice).
+  WN_SDA_Context                               deposit adjustment context: cap at the share (step 4.5, done: CMB_65)
+  WN_Customers_GetOverview                     invoices of the customer's bookings (finds it by user too; amounts per booking)
+  C#: DbRepository.cs line 2140 BookingPaidApplySql: "amount paid on a booking", used by the customer cancel check and
+      GET booking/my.
+  DECIDED (owner, 15 Dec 2026): a combined invoice has one PaidTotal. The per-booking "paid" figure is
+      paid x (share total / invoice total), for display only, never posted. Each booking is fully paid when the invoice is.
+      It is worked out in one place: the view dbo.WN_vw_BookingInvoiceShares (CMB_56, step 3.5).
+
+---------------------------------------------------------------------------------------------------------------------
+C. TOTALS OR LISTS BY CUSTOMER / LOCATION  (no change; checked by build plan test 5.7)
+---------------------------------------------------------------------------------------------------------------------
+  WN_Ceo_Breakdown, WN_Ceo_Dashboard (line 119 is the FIRST invoice per booking: never combined), WN_Ceo_Received,
+  WN_Ceo_Records_Bookings (first invoice), WN_Ceo_Records_Invoices, WN_Ceo_Records_Receipts,
+  WN_Dash_OverviewInvoices, WN_Dashboard_GetCustomerBalances, WN_RoleDashboard_GetLocationComparison,
+  WN_RoleDashboard_GetSales, WN_Invoices_GetPendingApprovalLocationSummary, WN_Invoices_GetSummary,
+  WN_Payments_GetListFiltered, WN_RecordScope_GetEntityLocations, WN_RecordScope_GetPaymentIdsInLocations,
+  WN_FeeReceipts_CreateDueMonthly, WN_Account_Delete (by user or booking: the header user finds it)
+  C#: DbRepository.cs lines 3519-3898 (dashboards); ReceptionRepository.cs 172; OnlinePaymentAlertService.cs 127;
+      CustomInvoiceRepository.cs 178 (joins the header booking for display).
+  Note: these show the FIRST booking's space for a combined invoice. Lists that staff work from get the booking
+  numbers in step 3.4 (group D below); dashboards stay on the header.
+
+---------------------------------------------------------------------------------------------------------------------
+D. ONE INVOICE  (header booking of one invoice)
+---------------------------------------------------------------------------------------------------------------------
+Lists and screens: show every booking number and space (step 3.4)
+  WN_Invoices_GetList, WN_GetInvoicesList, WN_GetInvoicesListFiltered, WN_Invoices_GetApprovalQueue,
+  WN_FeeReceipts_GetUnpaidInvoices, WN_FeeReceipts_GetList, WN_FeeReceipts_GetById, WN_CustomInvoice_GetList,
+  C#: DbRepository.cs line 2053-2070 (invoice by id with booking), InvoiceController.cs line 2798.
+PDF, email, sales tax invoice: every booking's section (steps 3.2, 3.3)
+  WN_GetStatementInvoicePdfData, WN_GetInvoiceDetailsById, WN_GetInvoiceEmailData, WN_GetCustomerSTInvoiceByPublicId,
+  WN_InvoiceDeliveryQueue_ClaimPending (queue row carries one BookingId: the email names all spaces)
+Payments: door access for EVERY booking on the invoice (step 1.3)
+  WN_RecordInvoicePayment, WN_FeeReceipts_Insert, WN_FeeReceipts_Void, WN_OneBill_RecordPayment
+Ledger and receipts: no change, because bookings on one invoice always share one receivable account (rule in 2.1)
+  WN_FeeReceipts_PostVoucher     credits the receivable found from the HEADER booking's space type, then space, then the
+                                 invoice. Correct only because combined bookings must have the same receivable.
+  WN_FeeReceipts_GetInvoiceHeads / WN_FeeReceipt_InvoiceHeads   heads from the invoice lines by charge type: unchanged
+  WN_FeeReceipt_MonthPlan        advance months of a first invoice: never combined
+1Bill: no change (combined invoice is a normal invoice; OB_08's location switch applies)
+  WN_OneBill_ClaimInvoice, WN_OneBill_GetPending
+Refuse or limit for a combined invoice
+  WN_CustomInvoice_Insert        refuse replacing a combined invoice (step 4.4)
+  WN_SDA_Request_Create          checks the invoice belongs to the request's booking: accept any booking on the invoice (step 4.5, done:
+                                 CMB_65; WN_SDA_Request_Decide re-checks the cap, index UX_WN_SDA_OpenPerInvoice now per booking)
+Makes its own invoice for one booking (never combined): no change
+  WN_Invoices_Insert, WN_CreateAdvanceInvoice, WN_CreateCustomInvoice, WN_CreateSurchargeInvoice, WN_NoticeSettlement_Save
+  C#: DbRepository.cs InsertBookingAsync lines 1641-1672 and 1751 (the new booking's own first invoice, at booking time)
+
+---------------------------------------------------------------------------------------------------------------------
+-. NOT ABOUT INVOICE COVERAGE  (the words only appear together)
+---------------------------------------------------------------------------------------------------------------------
+  WN_AccessCards_PopulateAllBookings, WN_HIK_AccessSuspension_GetByBookingDetail, WN_CustomerOpeningEntries_Post,
+  WN_CustomerOpeningEntries_Reverse, WN_OneTimeDiscounts_GetByBooking, WN_SDA_NoticeDeposit, WN_SDA_Request_Decide,
+  WN_SDA_SyncRestores, WN_SDA_Received (deposit invoices only: combined invoices carry no deposit),
+  WN_Invoice_CreateRecurring_Test (test procedure, not used by the API)
+  C#: TransferRepository.cs 1008, RoomTransferRepository.cs 163, DayPassRepository.cs 689, BillingAutomationService.cs 228,
+      InvoiceController.cs 2073 (one-time discounts by booking: see group A, discount numbering)
+
+Count: 84 SAC400 objects = A 21 + B 7 + C 17 + D 29 + not-coverage 10. Each object is counted once, in its main group:
+WN_Booking_TransferPreview and WN_Booking_TransferSpace are counted in A (also listed in B for line 217);
+WN_CreateAdvanceInvoice is counted in D (it is named in B only as a reader of WN_vw_BookingSummary).
+Checked by script: every one of the 84 names appears in this file.

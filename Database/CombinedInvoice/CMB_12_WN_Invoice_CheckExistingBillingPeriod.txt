@@ -1,0 +1,54 @@
+-- =====================================================================================================================
+-- CMB_12 dbo.WN_Invoice_CheckExistingBillingPeriod: whether the booking's period is already billed.
+--   Change: "which invoices cover this booking" reads dbo.WN_vw_InvoiceBookings (CMB_02) in place of dbo.WN_Invoices,
+--   on the lines marked CMB_12. Nothing else is changed. On a combined invoice the view gives one row per booking on it,
+--   with that booking's own months, so this procedure sees the combined invoice as covering this booking.
+--   With no combined invoice the view returns exactly what the table did: the result is unchanged (CMB_39_compare).
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_Invoice_CheckExistingBillingPeriod.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Invoice_CheckExistingBillingPeriod'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
+-- Undo: run _undo_20261215/WN_Invoice_CheckExistingBillingPeriod.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+
+-- =========================================================================================
+-- 4. CREATE OR ALTER PROCEDURE: dbo.WN_Invoice_CheckExistingBillingPeriod
+-- =========================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_Invoice_CheckExistingBillingPeriod]
+    @BookingId INT,
+    @BillingPeriodStart DATETIME,
+    @BillingPeriodEnd DATETIME
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DECLARE @CancelledStatusId TINYINT = ISNULL(
+        (SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id),
+        5
+    );
+
+    -- CI_01: a custom invoice (InvoiceTypeId 7 / IsCustom = 1) for the same period does not count as the period billed;
+    -- an invoice that a custom invoice replaced (cancelled) still does. Soft-deleted (StatusId = 40) never counts.
+    IF EXISTS (
+        SELECT 1
+        FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)   -- CMB_12: the booking covered (view)
+        WHERE i.BookingId = @BookingId
+          AND CAST(i.BillingPeriodStart AS DATE) = CAST(@BillingPeriodStart AS DATE)
+          AND CAST(i.BillingPeriodEnd AS DATE)   = CAST(@BillingPeriodEnd AS DATE)
+          AND ISNULL(i.InvoiceTypeId, 1) <> 7
+          AND ISNULL(i.IsCustom, 0) = 0
+          AND ISNULL(i.StatusId, 0) <> 40
+          AND (
+              ISNULL(i.StatusId, 0) NOT IN (5, 86, @CancelledStatusId)
+              OR EXISTS (SELECT 1 FROM dbo.WN_CustomInvoices ci WITH (NOLOCK) WHERE ci.ReplacedInvoiceId = i.Id)
+          )
+    )
+        SELECT 1 AS AlreadyExists;
+    ELSE
+        SELECT 0 AS AlreadyExists;
+END;
+

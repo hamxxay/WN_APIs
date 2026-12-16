@@ -1,0 +1,145 @@
+-- =====================================================================================================================
+-- CMB_41 Combined invoice: check dbo.WN_Invoice_ResolveAccounts (CMB_40) against real invoices   (build plan step 2.3)
+--   READ ONLY: every statement is a SELECT.
+--   For every invoice of the last 12 months with a booking and a voucher, the function's answer for (BookingId, invoice date)
+--   is compared head by head with
+--     A. what the invoice's VOUCHER posted (the ledger lines, found by their head label: "- Accounts Receivable -", "- Rent -",
+--        "- Services Income -", "- Sales Tax -", "- Security Received -"; vouchers written before mid-October 2026 put the label
+--        first: "Accounts Receivable - Invoice <no> ..."). This is the comparison that matters: the combined
+--        voucher (2.4) must post where WN_Invoices_Insert posts.
+--     B. the account columns stored on the invoice. The rent-schedule path overwrites these after WN_Invoices_Insert with the
+--        booking's own accounts (WN_UpdateInvoiceBreakdown), so they can differ from the voucher; shown for information.
+--   Each invoice is labelled with the path that made it:
+--     rent schedule  = a WN_BookingSchedule row holds the invoice (RentScheduleJobInvoicer; combined invoices use this path)
+--     recurring      = INV-REC- number without a schedule row (WN_Invoice_CreateRecurring)
+--     custom         = IsCustom = 1 or InvoiceTypeId 4
+--     other          = everything else (first invoices, transfers, notice settlements, ...)
+--
+-- RUN: SAC400 first, then live with the owner's permission. Run with QUOTED_IDENTIFIER ON. Safe to run any number of times.
+-- =====================================================================================================================
+SET NOCOUNT ON;
+SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+DECLARE @From  DATE = DATEADD(MONTH, -12, @Today);
+
+IF OBJECT_ID('tempdb..#Inv') IS NOT NULL DROP TABLE #Inv;
+
+SELECT
+    i.Id AS InvoiceId, i.InvoiceNumber, CAST(i.IssuedOn AS DATE) AS IssuedOn, i.BookingId, i.InvoiceTypeId, i.StatusId,
+    CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule bs WHERE bs.InvoiceId = i.Id) THEN 'rent schedule'
+         WHEN ISNULL(i.IsCustom, 0) = 1 OR i.InvoiceTypeId = 4 THEN 'custom'
+         WHEN i.InvoiceNumber LIKE 'INV-REC-%' THEN 'recurring'
+         ELSE 'other' END AS MadeBy,
+    vch.VoucherId, fmt.VoucherFormat, fmt.DebitAccount,
+    f.AccountReceivableId AS F_AR, f.RentAccountId AS F_Rent, f.ServicesIncomeId AS F_Serv, f.SalesTaxId AS F_Tax, f.SecurityReceivedId AS F_Sec,
+    led.V_AR, led.V_Rent, led.V_Serv, led.V_Tax, led.V_Sec,
+    i.AccountReceivableId AS H_AR, i.RentAccountId AS H_Rent, i.ServicesIncomeId AS H_Serv, i.SalesTaxId AS H_Tax, i.SecurityReceivedId AS H_Sec
+INTO #Inv
+FROM dbo.WN_Invoices i
+OUTER APPLY (
+    SELECT COALESCE(
+        (SELECT v.Id FROM dbo.Vouchers v WHERE v.Id = i.VoucherId),
+        (SELECT MIN(v.Id) FROM dbo.Vouchers v WHERE v.RefId = i.Id AND v.RefNo = i.InvoiceNumber)) AS VoucherId
+) vch
+OUTER APPLY (
+    SELECT MAX(CASE WHEN q.Head = 'AR'   THEN q.AccountId END) AS V_AR,
+           MAX(CASE WHEN q.Head = 'Rent' THEN q.AccountId END) AS V_Rent,
+           MAX(CASE WHEN q.Head = 'Serv' THEN q.AccountId END) AS V_Serv,
+           MAX(CASE WHEN q.Head = 'Tax'  THEN q.AccountId END) AS V_Tax,
+           MAX(CASE WHEN q.Head = 'Sec'  THEN q.AccountId END) AS V_Sec
+    FROM (
+        SELECT l.AccountId,
+               CASE WHEN l.Debit  > 0 AND (l.Description LIKE '% - Accounts Receivable - ' + i.InvoiceNumber + '%' OR l.Description LIKE 'Accounts Receivable - Invoice ' + i.InvoiceNumber + '%') THEN 'AR'
+                    WHEN l.Credit > 0 AND (l.Description LIKE '% - Rent - '                + i.InvoiceNumber + '%' OR l.Description LIKE 'Rent - Invoice '                + i.InvoiceNumber + '%') THEN 'Rent'
+                    WHEN l.Credit > 0 AND (l.Description LIKE '% - Services Income - '     + i.InvoiceNumber + '%' OR l.Description LIKE 'Services Income - Invoice '     + i.InvoiceNumber + '%') THEN 'Serv'
+                    WHEN l.Credit > 0 AND (l.Description LIKE '% - Sales Tax - '           + i.InvoiceNumber + '%' OR l.Description LIKE 'Sales Tax - Invoice '           + i.InvoiceNumber + '%') THEN 'Tax'
+                    WHEN l.Credit > 0 AND (l.Description LIKE '% - Security Received - '   + i.InvoiceNumber + '%' OR l.Description LIKE 'Security Received - Invoice '   + i.InvoiceNumber + '%') THEN 'Sec'
+               END AS Head
+        FROM dbo.Ledgers l
+        WHERE l.VoucherId = vch.VoucherId
+    ) q
+) led
+OUTER APPLY (
+    -- Which code wrote the voucher, from its line descriptions: WN_Invoices_Insert ("<title> - Accounts Receivable - <no> ...")
+    -- or the custom invoice path ("Custom invoice: ...", its own account choices; that path leaves IsCustom = 0).
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.Ledgers l WHERE l.VoucherId = vch.VoucherId AND l.Description LIKE '% - Accounts Receivable - %') THEN 'WN_Invoices_Insert'
+                WHEN led.V_AR IS NOT NULL THEN 'WN_Invoices_Insert (older text)'
+                WHEN EXISTS (SELECT 1 FROM dbo.Ledgers l WHERE l.VoucherId = vch.VoucherId AND l.Description LIKE 'Custom invoice:%') THEN 'custom invoice'
+                WHEN NOT EXISTS (SELECT 1 FROM dbo.Ledgers l WHERE l.VoucherId = vch.VoucherId) THEN 'no lines'
+                ELSE 'other' END AS VoucherFormat,
+           (SELECT MAX(l.AccountId) FROM dbo.Ledgers l WHERE l.VoucherId = vch.VoucherId AND l.Debit > 0) AS DebitAccount
+) fmt
+OUTER APPLY dbo.WN_Invoice_ResolveAccounts(i.BookingId, CAST(i.IssuedOn AS DATE)) f
+WHERE i.BookingId > 0   -- 0 or NULL: not a booking invoice
+  AND CAST(i.IssuedOn AS DATE) >= @From
+  AND vch.VoucherId IS NOT NULL;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 1. Summary: A = function vs voucher (must be 0 differences, or explained), B = function vs stored columns (information).
+--    Only vouchers in the WN_Invoices_Insert format can be compared head by head. C = for the other vouchers, the debit
+--    (receivable) account vs the function's receivable, for information: those vouchers are not written by step h.
+-- ---------------------------------------------------------------------------------------------------------------------
+SELECT MadeBy, VoucherFormat, COUNT(*) AS Invoices,
+    SUM(CASE WHEN V_AR   IS NOT NULL AND V_AR   <> ISNULL(F_AR,   -1) THEN 1 ELSE 0 END) AS A_Receivable,
+    SUM(CASE WHEN V_Rent IS NOT NULL AND V_Rent <> ISNULL(F_Rent, -1) THEN 1 ELSE 0 END) AS A_Rent,
+    SUM(CASE WHEN V_Serv IS NOT NULL AND V_Serv <> ISNULL(F_Serv, -1) THEN 1 ELSE 0 END) AS A_Services,
+    SUM(CASE WHEN V_Tax  IS NOT NULL AND V_Tax  <> ISNULL(F_Tax,  -1) THEN 1 ELSE 0 END) AS A_SalesTax,
+    SUM(CASE WHEN V_Sec  IS NOT NULL AND V_Sec  <> ISNULL(F_Sec,  -1) THEN 1 ELSE 0 END) AS A_Security,
+    SUM(CASE WHEN ISNULL(H_AR, -1) <> ISNULL(F_AR, -1) THEN 1 ELSE 0 END) AS B_StoredReceivable,
+    SUM(CASE WHEN ISNULL(H_Rent, -1) <> ISNULL(F_Rent, -1) THEN 1 ELSE 0 END) AS B_StoredRent,
+    SUM(CASE WHEN VoucherFormat NOT LIKE 'WN_Invoices_Insert%' AND ISNULL(DebitAccount, -1) <> ISNULL(F_AR, -1) THEN 1 ELSE 0 END) AS C_OtherDebitAccount
+FROM #Inv
+GROUP BY MadeBy, VoucherFormat
+ORDER BY MadeBy, VoucherFormat;
+
+-- 1b. The other vouchers' debit accounts against the function's receivable (information).
+SELECT MadeBy, VoucherFormat, DebitAccount, F_AR AS ResolvedReceivable, COUNT(*) AS Invoices, MIN(IssuedOn) AS FirstIssued, MAX(IssuedOn) AS LastIssued
+FROM #Inv
+WHERE VoucherFormat NOT LIKE 'WN_Invoices_Insert%'
+GROUP BY MadeBy, VoucherFormat, DebitAccount, F_AR
+ORDER BY MadeBy, VoucherFormat, DebitAccount;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 2. Every voucher difference (A), with the booking's space type, space and booking accounts to explain it.
+-- ---------------------------------------------------------------------------------------------------------------------
+SELECT x.MadeBy, x.InvoiceId, x.InvoiceNumber, x.IssuedOn, x.BookingId,
+       CONCAT_WS(', ',
+           CASE WHEN x.V_AR   IS NOT NULL AND x.V_AR   <> ISNULL(x.F_AR,   -1) THEN CONCAT('receivable ', x.V_AR, ' posted, ', x.F_AR, ' resolved') END,
+           CASE WHEN x.V_Rent IS NOT NULL AND x.V_Rent <> ISNULL(x.F_Rent, -1) THEN CONCAT('rent ', x.V_Rent, ' posted, ', x.F_Rent, ' resolved') END,
+           CASE WHEN x.V_Serv IS NOT NULL AND x.V_Serv <> ISNULL(x.F_Serv, -1) THEN CONCAT('services ', x.V_Serv, ' posted, ', x.F_Serv, ' resolved') END,
+           CASE WHEN x.V_Tax  IS NOT NULL AND x.V_Tax  <> ISNULL(x.F_Tax,  -1) THEN CONCAT('sales tax ', x.V_Tax, ' posted, ', x.F_Tax, ' resolved') END,
+           CASE WHEN x.V_Sec  IS NOT NULL AND x.V_Sec  <> ISNULL(x.F_Sec,  -1) THEN CONCAT('security ', x.V_Sec, ' posted, ', x.F_Sec, ' resolved') END) AS Differences,
+       b.SpaceId, s.SpaceTypeId, st.AccountReceivableId AS TypeAR, st.RentAccountId AS TypeRent, s.AccountReceivableId AS SpaceAR, s.RentAccountId AS SpaceRent,
+       b.AccountReceivableId AS BookingAR, b.RentAccountId AS BookingRent
+FROM #Inv x
+LEFT JOIN dbo.WN_Bookings b ON b.Id = x.BookingId   -- LEFT: an invoice whose booking was removed still shows (the function then resolves nothing)
+LEFT JOIN dbo.WN_Spaces s ON s.Id = b.SpaceId
+LEFT JOIN dbo.WN_SpaceTypes st ON st.Id = s.SpaceTypeId
+WHERE (x.V_AR   IS NOT NULL AND x.V_AR   <> ISNULL(x.F_AR,   -1))
+   OR (x.V_Rent IS NOT NULL AND x.V_Rent <> ISNULL(x.F_Rent, -1))
+   OR (x.V_Serv IS NOT NULL AND x.V_Serv <> ISNULL(x.F_Serv, -1))
+   OR (x.V_Tax  IS NOT NULL AND x.V_Tax  <> ISNULL(x.F_Tax,  -1))
+   OR (x.V_Sec  IS NOT NULL AND x.V_Sec  <> ISNULL(x.F_Sec,  -1))
+ORDER BY x.MadeBy, x.IssuedOn, x.InvoiceId;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 3. Stored receivable vs voucher receivable (B vs A): invoices whose stored account column is not what was posted.
+-- ---------------------------------------------------------------------------------------------------------------------
+SELECT MadeBy, H_AR AS StoredReceivable, V_AR AS PostedReceivable, COUNT(*) AS Invoices, MIN(IssuedOn) AS FirstIssued, MAX(IssuedOn) AS LastIssued
+FROM #Inv
+WHERE V_AR IS NOT NULL AND ISNULL(H_AR, -1) <> V_AR
+GROUP BY MadeBy, H_AR, V_AR
+ORDER BY MadeBy, H_AR, V_AR;
+
+-- ---------------------------------------------------------------------------------------------------------------------
+-- 4. Totals.
+-- ---------------------------------------------------------------------------------------------------------------------
+SELECT @Today AS CheckedOn, DB_NAME() AS DatabaseName, COUNT(*) AS InvoicesCompared,
+       SUM(CASE WHEN (V_AR IS NOT NULL AND V_AR <> ISNULL(F_AR, -1)) OR (V_Rent IS NOT NULL AND V_Rent <> ISNULL(F_Rent, -1))
+                  OR (V_Serv IS NOT NULL AND V_Serv <> ISNULL(F_Serv, -1)) OR (V_Tax IS NOT NULL AND V_Tax <> ISNULL(F_Tax, -1))
+                  OR (V_Sec IS NOT NULL AND V_Sec <> ISNULL(F_Sec, -1)) THEN 1 ELSE 0 END) AS InvoicesWithVoucherDifferences,
+       SUM(CASE WHEN MadeBy = 'rent schedule' THEN 1 ELSE 0 END) AS RentScheduleInvoices
+FROM #Inv;
+
+DROP TABLE #Inv;

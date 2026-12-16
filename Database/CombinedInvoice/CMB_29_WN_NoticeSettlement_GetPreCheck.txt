@@ -1,0 +1,165 @@
+-- =====================================================================================================================
+-- CMB_29 dbo.WN_NoticeSettlement_GetPreCheck: the figures for settling a notice: unpaid invoices of the booking or customer, and paid rent after the exit date.
+--   Change: "which invoices cover this booking" reads dbo.WN_vw_InvoiceBookings (CMB_02) in place of dbo.WN_Invoices,
+--   on the lines marked CMB_29, only in part 3 (paid rent after the exit date), which also prorates the booking's
+--   ShareTotal in place of the invoice's GrandTotal, so a combined invoice refunds only this booking's rent.
+--   Part 2 (unpaid invoices of the booking OR the customer) stays on dbo.WN_Invoices: it already finds a combined
+--   invoice through its customer, and the view would list it once per booking. Nothing else is changed.
+--   On a combined invoice the view gives one row per booking on it,
+--   with that booking's own months, so this procedure sees the combined invoice as covering this booking.
+--   With no combined invoice the view returns exactly what the table did: the result is unchanged (CMB_39_compare).
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_NoticeSettlement_GetPreCheck.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_NoticeSettlement_GetPreCheck'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
+-- Undo: run _undo_20261215/WN_NoticeSettlement_GetPreCheck.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+-- 9. dbo.WN_NoticeSettlement_GetPreCheck (Settlement Pre-Check & Data Load)
+CREATE OR ALTER PROCEDURE dbo.WN_NoticeSettlement_GetPreCheck
+    @NoticeId INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DECLARE @Msg NVARCHAR(500);
+
+    DECLARE @BookingId INT, @CustomerId INT, @UserId INT, @CustomerCode NVARCHAR(50), @Status NVARCHAR(50), @ExitDate DATE;
+    SELECT TOP 1
+        @BookingId = np.BookingId,
+        @CustomerId = np.CustomerId,
+        @UserId = np.UserId,
+        @CustomerCode = np.CustomerCode,
+        @Status = np.Status,
+        @ExitDate = np.ExitDate
+    FROM dbo.WN_NoticePeriods np WITH (NOLOCK)
+    WHERE np.Id = @NoticeId;
+
+    IF @BookingId IS NULL
+    BEGIN
+        SET @Msg = N'Notice record not found.';
+        THROW 50000, @Msg, 1;
+    END;
+
+    DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+    DECLARE @IsAfterExitDate BIT = CASE WHEN @ExitDate IS NOT NULL AND @Today >= @ExitDate THEN 1 ELSE 0 END;
+
+    -- 1. Notice & Booking details
+    SELECT 
+        np.Id AS NoticeId,
+        np.BookingId,
+        np.CustomerId,
+        np.UserId,
+        np.CustomerCode,
+        np.NoticeDate,
+        np.NoticeDays,
+        np.ExitDate,
+        np.Status AS NoticeStatus,
+        @Today AS CurrentDate,
+        @IsAfterExitDate AS AllowedToSettle,
+        s.Id AS SpaceId,
+        s.Name AS SpaceName,
+        st.Id AS SpaceTypeId,
+        st.Description AS SpaceTypeName,
+        l.Id AS LocationId,
+        l.Name AS LocationName,
+        l.CompanyId,
+        l.BranchId,
+        b.StartOn AS BookingStartOn,
+        b.EndOn AS BookingEndOn,
+        b.MonthlyRent,
+        -- Deposit Held
+        ISNULL((
+            SELECT TOP 1 sd.Amount
+            FROM dbo.WN_SecurityDeposits sd WITH (NOLOCK)
+            WHERE sd.BookingId = np.BookingId AND sd.StatusId = 1
+            ORDER BY sd.Id DESC
+        ), ISNULL(b.SecurityDepositPaid, 0.00)) AS DepositHeld
+    FROM dbo.WN_NoticePeriods np WITH (NOLOCK)
+    JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = np.BookingId
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
+    LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
+    WHERE np.Id = @NoticeId;
+
+    -- 2. Unpaid Invoices for this Customer / Booking
+    DECLARE @UnPaidStatus INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Un Paid' ORDER BY Id), 1);
+    DECLARE @PartialStatus INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Partial' ORDER BY Id), 2);
+    DECLARE @OverdueStatus INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Challan Expire' ORDER BY Id), 4);
+
+    SELECT 
+        i.Id AS InvoiceId,
+        i.InvoiceNumber,
+        i.IssuedOn,
+        i.DueOn,
+        i.BillingPeriodStart,
+        i.BillingPeriodEnd,
+        i.GrandTotal,
+        i.PaidTotal,
+        (i.GrandTotal - i.PaidTotal) AS BalanceDue,
+        i.StatusId,
+        os.Description AS StatusDescription
+    FROM dbo.WN_Invoices i WITH (NOLOCK)
+    LEFT JOIN dbo.OrderStatus os WITH (NOLOCK) ON os.Id = i.StatusId
+    WHERE (i.BookingId = @BookingId OR i.UserId = @UserId)
+      AND i.StatusId IN (1, 4, @UnPaidStatus, @PartialStatus, @OverdueStatus)
+      AND ISNULL(i.StatusId, 0) <> 40 -- not deleted
+      AND (i.GrandTotal - i.PaidTotal) > 0
+    ORDER BY i.DueOn ASC;
+
+    -- 3. Advance Paid Rent after ExitDate
+    SELECT 
+        i.Id AS InvoiceId,
+        i.InvoiceNumber,
+        i.BillingPeriodStart,
+        i.BillingPeriodEnd,
+        i.ShareTotal AS GrandTotal,   -- CMB_29: this booking's part (= GrandTotal on an ordinary invoice)
+        i.PaidTotal,
+        DATEDIFF(DAY, @ExitDate, i.BillingPeriodEnd) AS DaysAfterExitDate,
+        -- Prorated unearned portion
+        CASE
+            WHEN DATEDIFF(DAY, i.BillingPeriodStart, i.BillingPeriodEnd) > 0
+            THEN ROUND(i.ShareTotal * CAST(DATEDIFF(DAY, @ExitDate, i.BillingPeriodEnd) AS DECIMAL(18,4)) / CAST(DATEDIFF(DAY, i.BillingPeriodStart, i.BillingPeriodEnd) AS DECIMAL(18,4)), 2)   -- CMB_29: of this booking's part (ShareTotal), not the whole combined invoice
+            ELSE 0.00 
+        END AS UnearnedAdvanceAmount
+    FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)   -- CMB_29: the booking covered (view)
+    WHERE i.BookingId = @BookingId
+      AND i.BillingPeriodEnd > @ExitDate
+      AND i.PaidTotal > 0
+      AND i.StatusId NOT IN (5, 40) -- not cancelled, not deleted
+    ORDER BY i.BillingPeriodEnd DESC;
+
+    -- 4. Payout Accounts (Cash in Hand / Bank accounts for dropdown, with CashInHand flagged)
+    DECLARE @LocationId INT = (SELECT TOP 1 s.LocationId FROM dbo.WN_Bookings b WITH (NOLOCK) JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId WHERE b.Id = @BookingId);
+    DECLARE @CompanyId INT = NULL;
+    SELECT TOP 1 @CompanyId = CompanyId FROM dbo.WN_Locations WITH (NOLOCK) WHERE Id = @LocationId;
+
+    SELECT 
+        a.Id,
+        a.ShortDesc AS AccountCode,
+        LTRIM(RTRIM(a.Description)) AS AccountName,
+        a.AccountNature,
+        CAST(CASE 
+            WHEN a.AccountNature IN ('Cash in Hand', 'Petty Cash', 'POS Cash') OR a.AccountsCategoryId = 21 OR a.Description LIKE '%Cash in Hand%' 
+            THEN 1 ELSE 0 
+        END AS BIT) AS IsCashInHand
+    FROM dbo.AccountsCOA a WITH (NOLOCK)
+    WHERE (
+            (@CompanyId IS NOT NULL AND a.CompanyId = @CompanyId)
+            OR a.CompanyId = 1
+            OR a.IsForAllCompanies = 1
+            OR a.CompanyId IS NULL
+          )
+      AND ISNULL(a.ActiveStatus, 1) = 1
+      AND a.Description NOT LIKE '%DONATION%'
+      AND (
+          a.AccountNature IN ('Cash in Hand', 'Petty Cash', 'POS Cash', 'Bank Account', 'Bank Credit Card Account')
+          OR a.AccountsCategoryId IN (20, 21)
+          OR a.Description LIKE '%Cash%'
+          OR a.Description LIKE '%Bank%'
+      )
+    ORDER BY IsCashInHand DESC, a.Description ASC;
+END;

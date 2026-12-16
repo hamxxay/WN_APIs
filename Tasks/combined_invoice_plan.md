@@ -1,22 +1,25 @@
 # Combined invoice for a customer with two or more bookings: plan
 
-**Status:** draft for approval, 14 December 2026. Nothing has been built.
+**Status:** draft for approval, 15 December 2026. Nothing has been built. This replaces the earlier draft (combined bill over separate invoices).
 
 Sections 1 to 4 describe the behaviour and need the owner's approval. Sections 5 to 9 are for the developer.
 
 ## 1. What we are building
 
-When a customer with a running booking books another space, the second booking stands alone: its own quotation, agreement, deposit, rent schedule and end date. Each month, the customer gets **one invoice with one number** covering all their running bookings. When a booking ends, the invoice carries on with only the bookings still running.
+When a customer with a running booking books another space, the second space becomes **its own booking with its own booking number**. It has its own quotation, agreement, deposit, rent schedule, start date and end date. Nothing about the bookings is merged.
+
+Only the monthly invoice is shared: the customer gets **one invoice with one invoice number** covering all their running bookings. When a booking ends, the invoice carries on with only the bookings still running.
 
 ### How it works
 
-- The customer sees one combined invoice: one number, one PDF, one email and one receipt, with a section for each space. It also has one 1Bill number if its location has 1Bill switched on.
-- Behind it, each booking keeps its own invoice, called a **part**. Parts are never sent on their own.
-- Monthly billing, door access, deposits and ledger posting already work per booking, so they keep using the parts.
+- The combined invoice is a **normal invoice**. Approval, email, 1Bill, payments, fee receipts and the sales tax invoice work on it exactly as they do today.
+- A new table records **which booking each part of the invoice belongs to**: booking number, period, rent, discount, service charge, tax and total.
+- Wherever the system asks which invoices cover a booking (billing, door access, ending a booking), it reads that table as well as the invoice's own booking field.
 
-We considered putting both bookings on one real invoice. We rejected it because an invoice belongs to exactly one booking. The second booking could be billed twice, its doors would never be blocked for non-payment, and ending one booking would cancel the other's rent.
+### Rejected designs
 
-This replaces the rule "One invoice per booking, always" in `recurring_invoice_generation_prompt.md`.
+- **A combined bill over separate invoices per booking.** Approval, 1Bill, payments and receipts would all have had to work on groups and split money between invoices.
+- **Adding the new space as a room of the running booking.** Rejected by the owner: each booking keeps its own number.
 
 ## 2. Rules
 
@@ -24,167 +27,231 @@ This replaces the rule "One invoice per booking, always" in `recurring_invoice_g
 
 | Rule | Detail |
 |---|---|
-| Automatic | Applies when a customer has two or more running bookings. No action is needed from staff. |
-| Same customer, same location | 1Bill codes and company accounts are set per location. Bookings at different locations are invoiced separately. |
-| Same calendar month | Each part must fall inside the same month. A booking that ends on the 20th still combines. |
-| Monthly rent only | Day passes, surcharges, custom invoices and transfer invoices stay separate. |
-| Same withholding tax setting | A booking with withholding tax is not combined with one without it, because withholding tax invoices can only be paid in full. |
-| First invoice is separate | It carries the deposit, any part month and any advance rent. Combining starts with the first month after it. |
-| Only one part this month | The customer gets an ordinary invoice, exactly as today. |
-| 1Bill only where it is switched on | A combined invoice gets a 1Bill number only if its location has 1Bill on. At other locations invoices are still combined, but carry no 1Bill number or 1Bill line, and are paid by that location's other payment methods. |
+| Automatic | Starts on its own when a second booking is booked for the same customer (see "How it starts" below). No action is needed from staff. A third or later booking joins the same way. |
+| Same customer, same location | Bookings at different locations are invoiced separately. |
+| Same month | Every booking's rent schedule month on the invoice is the same calendar month. A booking that ends on the 20th still combines. |
+| Rent schedule required | Each booking needs a rent schedule. Older bookings without one are invoiced separately until they are given one. |
+| Same withholding tax setting and billing cycle | Otherwise they stay separate. |
+| Same receivable account | The bookings' receivable accounts (found as `WN_Invoices_Insert` finds them) must be the same, so one receivable debit is always right. Otherwise they stay separate. This happens: on SAC400, two bookings of one customer at location 2 use 2779 and 2829. |
+| Monthly rent only | First invoices (deposit, part month, advance rent), day passes, surcharges, custom invoices and transfer invoices stay separate. |
+| Only one booking due | The customer gets an ordinary invoice, exactly as today. |
 
-Two controls: a system-wide on/off switch, and a "keep invoices separate" option per customer.
+Two controls: a system-wide on/off switch, used only during rollout, and a "keep invoices separate" option per customer, off by default. Once rolled out, every customer is combined automatically unless staff tick that option.
+
+### How it starts
+
+1. Staff book the second space for the customer as usual: quotation, agreement, conversion to a booking. Nothing new is asked.
+2. When the booking is made, the system checks it against the customer's other running bookings with the rules above.
+3. **If they can be combined:** the booking page and the confirmation shown to staff say "Monthly invoices for this booking will be combined with booking #412 from May 2027." The booking's first invoice goes out on its own, as today.
+4. **If they cannot:** the booking page says why, for example "Not combined with #412: booking #412 has no rent schedule" or "different location". Staff can fix the cause (for example by adding the rent schedule) and combining then starts by itself at the next billing.
+5. From the first month both bookings are due together, billing makes one invoice for both without anyone starting it.
+
+Nothing is stored when the booking is made. Billing checks the rules again every month, so a booking that ends, is transferred or changes customer is handled at the next invoice.
 
 ### Example
 
-Space A is 50,000 a month. Space B is 30,000 a month, starts 15 March and ends 20 June. Tax and deposit are left out.
+Booking #412 is Space A at 50,000 a month. Booking #430 is Space B at 30,000 a month, starts 15 March and ends 20 June. Tax and deposit are left out.
 
-| Month | Space A | Space B | What the customer receives |
+| Month | #412 Space A | #430 Space B | What the customer receives |
 |---|---|---|---|
-| March | 50,000 | 15,000 (part month) | Two invoices. B's is its first invoice. |
-| April, May | 50,000 | 30,000 | One combined invoice: **80,000** |
-| June | 50,000 | 20,000 (20 days) | One combined invoice: **70,000** |
-| July onwards | 50,000 | none | One ordinary invoice: **50,000** |
+| March | 50,000 | 15,000 (part month) | Two invoices. #430's is its first invoice, with the deposit. |
+| April, May | 50,000 | 30,000 | One invoice: **80,000**, showing both booking numbers |
+| June | 50,000 | 20,000 (20 days) | One invoice: **70,000** |
+| July onwards | 50,000 | none | One ordinary invoice for #412: **50,000** |
 
-**Late bookings:** invoices are made from the 15th of the month before. If A's April invoice has already been sent when B is booked, B's April rent goes out separately and combining starts in May. We do not recall an invoice the customer already has.
+**Late bookings:** invoices are made from the 15th of the month before. If #412's April invoice was already made when #430 is booked, #430's April rent goes out on its own invoice and combining starts in May. An invoice is never recalled to add a booking. If #430's first invoice covers advance months, combining starts after them.
 
 ### When one booking ends
 
 | Situation | What happens |
 |---|---|
 | Ends before the next invoice is made | The next invoice has only the running booking, plus any days used by the ending one. |
-| Invoice made but not yet sent | B's part is cut to the end date, or removed. **The number stays the same.** |
-| Invoice sent, nothing paid | The old invoice is cancelled and a new one is made with a **new number**: A's amount unchanged, B's cut to the end date. It goes through approval again. |
+| Invoice made but not yet approved | It is deleted and rebuilt the same day: #412 unchanged, #430 cut to its end date. The customer never saw the old one. |
+| Invoice sent, nothing paid | It is cancelled and replaced with a **new invoice number**: #412 unchanged, #430 cut to its end date. It goes through approval again and gets a **new due date**, worked out the same way as for any new invoice, so the 7 days before doors are blocked start again. This is today's rule for a single booking. |
 | Invoice paid or part paid | It stays as it is and is flagged for staff to settle, as today. |
-| End is cancelled | B's month is billed again and rejoins the combined invoice if that has not been sent. |
-| B still owes money after ending | The amount stays due on the old invoice. It is not moved to new ones. |
+| End is cancelled | The month is billed again for both bookings, as one invoice. |
+| #430 still owes money after ending | The amount stays due on the old invoice. It is not moved to new ones. |
 
-### Payments
+### Payments and door access
 
-- A full payment marks every part paid.
-- A part payment is split in proportion to what each space still owes. If 40,000 is paid on 80,000, A gets 25,000 and B gets 15,000.
-- A payment always goes to the invoice it was made against, because a 1Bill payment arrives for one bill number. The staff screen lists the customer's oldest unpaid invoice first.
-- Withholding tax invoices can only be receipted in full, as today.
-- Voiding a receipt reverses the whole payment across all parts.
-
-### Door access
-
-- If nothing is paid, **both** spaces are blocked after the usual 7 days of grace.
-- After a part payment, both stay open, because a part-paid invoice does not block doors today.
+- A payment is recorded on the one invoice, exactly as today. Nothing is split.
+- If the invoice is unpaid 7 days past its due date, **both** bookings' doors are blocked. Paying it unblocks both.
+- A part payment keeps both open, because a part-paid invoice does not block doors today.
 
 ## 3. What changes on screen
 
 **Customer**
-- The bills list shows one entry per combined invoice, listing the spaces.
-- The PDF has a section per space (rent, service charge, tax, period) and one total to pay.
+- The bills list shows one invoice, naming both spaces and both booking numbers.
+- The PDF has a section per booking (booking number, space, period, rent, service charge, tax) and one total to pay.
 
 **Staff**
-- The invoice list shows one row that opens to show the parts.
-- Approval is done once for the whole invoice, after viewing it. Rejecting also applies to the whole invoice.
-- One fee receipt is entered and one receipt is printed.
+- The invoice list shows one row naming both booking numbers.
+- Searching or filtering by either booking number finds the invoice.
+- Each booking's page lists the invoice, showing that booking's own share of the amount.
+- Approval, receipts and 1Bill are unchanged.
+- **1Bill only where it is switched on** (owner, 15 December 2026). A combined invoice gets a 1Bill number only if its location has 1Bill on (`WN_Locations.OneBillEnabled`, script OB_08). At other locations invoices are still combined, but have no 1Bill number or 1Bill line, and are paid by that location's other payment methods. Nothing new is built for this: the combined invoice is a normal invoice carrying its location, so OB_08's existing check in `WN_OneBill_GetPending` and `WN_OneBill_ClaimInvoice` already applies. If the switch is turned off later, an invoice that already has a number keeps it and can still be paid with it, as today; `WN_OneBill_RecordPayment` does not check the switch.
 - The customer page has the "keep invoices separate" option.
 
 **Accounts**
-- Ledger entries are posted per part, so each space keeps its own income accounts.
-- Each part keeps an internal number in today's format (for example `INV-REC-412-20270601`), and the combined number is shown beside it. An earlier idea was to name parts with -A and -B. Keeping today's numbers is safer because the ledger copies the number when it posts.
+- One invoice and one voucher.
+- **One receivable**: the customer is debited once with the invoice total, and the customer ledger has one entry.
+- **Different heads**: each booking's rent, services income and sales tax are credited to that booking's own accounts. Two spaces of different types post to their own heads.
+
+Example voucher for the April invoice (support charges and tax are made-up figures):
+
+| Account | Debit | Credit |
+|---|---|---|
+| Accounts receivable (customer) | 81,920 | |
+| Rent: Space A's head (#412) | | 42,000 |
+| Services income: Space A's head (#412) | | 8,000 |
+| Rent: Space B's head (#430) | | 26,000 |
+| Services income: Space B's head (#430) | | 4,000 |
+| Sales tax: #412 (16% of 8,000) | | 1,280 |
+| Sales tax: #430 (16% of 4,000) | | 640 |
+| **Total** | **81,920** | **81,920** |
+
+Each booking gets its own line for each head, even when two bookings use the same account, and the line's description names the booking and its space ("Rent - Booking #412 Space A - ..."), so the ledger shows which booking every amount is for. (Changed on 16 December 2026: the first version added bookings that share an account into one line.)
+
+- One sales tax invoice, as today.
+- Fee receipts credit the one receivable, as today.
 
 ## 4. Decisions and checks needed before building
 
+**Decided by the owner (15 December 2026):**
+- Each booking keeps its own booking number and works as a separate booking. Only the invoice is shared.
+- One receivable, different heads. Each booking's income is credited to its own accounts; the customer is debited once. The voucher layout in section 3 is approved. On 16 December 2026 it was changed to one line per booking per head (the user asked for it after seeing a merged line on SAC400).
+- Combining starts automatically when a second booking is booked for the same customer.
+- A replacement invoice gets a new due date. This also restarts the 7 days before doors are blocked.
+
+**Still open:**
+
 | # | Question | Who | Why it matters |
 |---|---|---|---|
-| 1 | Is it acceptable that the ledger has one entry per space while the customer's invoice has one number? | Accountant | The design depends on it. If not, this plan must be redone. |
-| 2 | Should the sales tax invoice also be one document with one number? Today there is one per invoice. | Accountant | Decides the sales tax PDF and its numbering. |
-| 3 | Can a bill be cancelled or its amount changed on EzPay after it is sent? | EzPay | Our system can only create bills. If a customer pays the old number after a replacement, our system refuses it and keeps it for review, so staff must follow it up. |
-| 4 | When a sent invoice is cancelled, who reverses its ledger entry? | Accountant | The cancel procedure in this repository only changes the invoice status; no reversal was found. This already affects single invoices, and replacements would make it more common. |
-| 5 | Should a replacement invoice get a new due date? The plan assumes yes. | Owner | It also restarts the 7 days before doors are blocked. |
-| 6 | How many customers have two or more running bookings at one location, and how many of those are billed mid-month to mid-month? | Developer, from live data | Older bookings without a rent schedule may not follow calendar months. They stay separate until they are given a schedule. |
+| 1 | When an invoice is deleted or cancelled, who reverses its ledger entry? | Accountant | The procedures in this repository only change the invoice status; no reversal was found. This already affects single invoices, and replacements happen in this feature too. |
+| 2 | How many customers have two or more running bookings at one location, and how many of those bookings have no rent schedule? Do any two bookings at one location use different receivable accounts? | Developer, from live data (`Database/CombinedInvoice/CMB_00_check.txt`) | Shows how many customers the feature reaches at launch, and checks that "one receivable" never hides a second one. **SAC400 done (below); live still to run, with the owner's permission.** |
+| 3 | A combined invoice has one paid amount. Screens that show what was paid **per booking** (booking summary, the customer's cancel check, the customer's bookings list) need that booking's part. Proposal: paid × (booking's share ÷ invoice total), for display only, never posted; each booking counts as fully paid when the invoice is. | Owner | Without a rule these screens would show the whole payment on the first booking and nothing on the others. |
+
+**`CMB_00_check.txt` on SAC400, 15 December 2026** (test data, so the numbers show what can happen, not how many live customers there are):
+
+| Result | Count |
+|---|---|
+| Running monthly bookings | 33 |
+| Customer + location groups with 2 or more | 4 (31 bookings) |
+| Groups that would combine today | 0 |
+| Groups with a booking that has no rent schedule | 4 (most SAC400 bookings have none) |
+| Groups with different billing cycles | 1 |
+| Groups with different withholding tax settings | 2 |
+| Groups with different receivable accounts | 1 (customer WN00003, location 2: 2779 and 2829) |
+
+Found while checking:
+- `WN_Invoices_Insert` on SAC400 finds accounts in this order: **space type, then space, then the account the caller passes, then the location mapping**. The booking's own accounts are only used through the caller (the rent-schedule path passes them). Section 6 is corrected to match.
+- At location 1 the space types now say receivable 2958, while invoices made before mid-October stored 2860. The account function check (build step 2.3) will show these as differences. They come from an account change, not from the function.
+- Live may hold many bookings without a rent schedule. If so, few customers combine at launch until those bookings get a schedule.
+
+A cancelled invoice's 1Bill number stays on EzPay, because our system can only create bills. A payment on it is refused and kept for review. This is today's behaviour; the plan does not change it.
 
 ## 5. Data design
 
 All changes are additions. Existing invoices are not modified.
 
-**`WN_InvoiceGroups`** (the combined invoice)
+**`WN_InvoiceBookings`** (the booking shares of a combined invoice)
 
 | Column | Purpose |
 |---|---|
-| `Id`, `PublicId`, `GroupNumber` | Number format `INV-COM-{Id}`, unique |
-| `CustomerCode`, `UserId`, `LocationId`, `BillingMonth` | What it covers |
-| `IssuedOn`, `DueOn` | Dates shown to the customer |
-| `State` | Pending, Approved, Replaced, Cancelled, Dissolved |
-| `ReplacedByGroupId` | Link to the new invoice after a replacement |
-| `SentTotal`, `SentOn` | What the customer was actually sent |
-| `OneBill*` | The same fields as on `WN_Invoices` |
+| `Id`, `InvoiceId`, `BookingId`, `SortOrder` | The link. Unique on (`InvoiceId`, `BookingId`). |
+| `PeriodStart`, `PeriodEnd` | The months of this booking on the invoice |
+| `Rent`, `Discount`, `ServiceCharge`, `Tax`, `Total` | This booking's share. The shares add up to the invoice header. |
+| `TransferCredit` | Any space-transfer credit used by this booking |
+| `RoomRentExclTax` | This booking's rent without the service charge, as credited to its rent head |
+| `RentAccountId`, `ServicesIncomeId`, `SalesTaxId` | The heads this booking's share was posted to, kept for audit and for the integrity check |
+| `CreatedOn` | |
 
-**`WN_InvoiceGroupParts`** (which invoices are in it)
+Rows exist only for combined invoices. Ordinary invoices are not touched.
 
-| Column | Purpose |
-|---|---|
-| `GroupId`, `InvoiceId`, `BookingId`, `SortOrder` | The link |
-| `AddedOn`, `RemovedOn` | History. A part can move to a replacement invoice. |
+**`WN_vw_InvoiceBookings`** (view): the share rows, plus one row per ordinary invoice built from `WN_Invoices.BookingId` and its billing period. Every "which invoices cover this booking" query reads this view. Before the feature is switched on there are no share rows, so the view returns exactly what those queries read today.
 
-A unique index on `InvoiceId` where `RemovedOn` is null keeps a part in one live group at a time.
-
-**Also needed**
-- `WN_FeeReceiptGroups`, plus a nullable `FeeReceiptGroupId` on `WN_FeeReceipts`.
-- A nullable `InvoiceGroupId` on `WN_OneBill_Payments`.
+**Other additions**
+- `WN_InvoiceLines.BookingId` (nullable), so the PDF can put each line in the right booking's section.
 - `KeepInvoicesSeparate` on `WN_Customers`.
 - `CombineInvoices` in `WN_BillingSettings` (the system switch, off by default).
 
-**Two rules for all code**
-1. Totals, paid amount and balance are always calculated from the live parts. `SentTotal` is only a record.
-2. Reports and dashboards keep reading parts and never add groups. This avoids double counting.
+**Combined invoice header**
+- `BookingId` = the customer's booking that started first. Location, customer and the receivable account come from it. Income accounts come from each booking (section 6, ledger posting).
+- `BillingPeriodStart` / `BillingPeriodEnd` = the earliest start and latest end of the shares.
+- Number format `INV-REC-C{first booking Id}-{yyyyMMdd}`, with the existing `-R2` suffix rule for a replacement.
+
+**Rules for all code**
+1. A per-booking amount (billing summary, booking page, booking reports) comes from the booking's share, never from the invoice header total. Otherwise #430's page would show 80,000.
+2. Location totals and dashboards keep reading invoice headers, so nothing is counted twice.
 
 ## 6. Changes by area
 
-### Billing
-- `BillingAutomationService` and `RentScheduleJobInvoicer` keep making one `PendingApproval` invoice per booking.
-- A new grouping step runs after the billing loop, under a lock per customer. It finds pending, ungrouped parts with the same customer, location, month and withholding tax setting. Two or more make a group; a single one joins an existing pending group if there is one.
-- The step must be safe to run repeatedly, since billing runs hourly.
-- The manual paths (`generate-recurring-invoice` and `generate-next-invoice` in `InvoiceController`) need the same step. `generate-next-invoice` emails at once today, so it must create a pending part when the booking is eligible for combining.
+### The combining rules, in one place
+- One shared rule check, `CombinedInvoiceRules`, answers for a booking: which of the customer's other running bookings it combines with, from which month, and if not, why not. It is pure code with its inputs read once, so it can be unit tested.
+- **At booking time** it is called after `WN_Quotations_ConvertToBooking` (and the other booking-creation paths) succeeds. It only shows the message from section 2; it stores nothing, and it can never stop a booking from being made.
+- **At billing time** the same check decides which bookings go on one invoice, so the message staff saw and what billing does cannot disagree.
 
-### Approval and sending
-- `WN_Invoices_GetApprovalQueue` returns a group as one row.
-- View, approve, reject, revert approval and change issue date act on all parts in one transaction.
-- These actions are refused on a single grouped part, with a message pointing to the combined invoice.
-- `SendInvoiceEmailCoreAsync` and `InvoiceDeliveryRetryService` send the group. They must never send a grouped part.
-- `WN_Invoice_CreateRecurring` queues an email for its invoice, so that queue row is cancelled when the part is grouped.
+### Making the combined invoice
+- The billing job (`BillingAutomationService` with `RentScheduleJobInvoicer`) asks, before billing a due booking, whether the customer has other eligible bookings with an unbilled rent schedule month in the same calendar month.
+  - If yes, one combined invoice is built from all of them.
+  - If no, the booking is billed exactly as today.
+- Locking: one lock per customer, then each booking's existing rent schedule lock taken in booking-number order, so two runs cannot bill the same month twice or deadlock.
+- One transaction:
+  1. The invoice header with the summed figures (`WN_Invoices_Insert`, status `PendingApproval`).
+  2. The lines for each booking (the existing `RentScheduleInvoiceShape.JobLines`), with `BookingId` set.
+  3. The share rows.
+  4. Each booking's schedule months marked with the invoice. The rent schedule already tracks billing this way, so each booking's next month to bill keeps working.
+  5. Transfer credit taken per booking.
+  6. `WN_UpdateInvoiceBreakdown`, `WN_EnsureCustomerSTInvoice` and the withholding tax step, as today.
+- The manual paths (`generate-recurring-invoice` and `generate-next-invoice` in `InvoiceController`) use the same builder. A booking that is eligible for combining is never billed alone by hand.
 
-### PDF
-- `StatementInvoicePdfGenerator` gets a sectioned layout. `BuildStatementInvoicePdfDtoAsync` already builds one invoice's data and can be reused per part.
-- The multi-room invoice, which already lists several rooms, is the closest existing layout.
+### Ledger posting: one receivable, different heads
+Today `WN_Invoices_Insert` posts the voucher itself (its step D): one receivable debit, then one credit each for rent, services income, sales tax and deposit, all using the accounts of the invoice's one booking.
 
-### 1Bill
-- 1Bill applies per location, using the existing switch `WN_Locations.OneBillEnabled`. A group gets a number only when the switch is on and the location's `OneBillBillerCode` and `OneBillPrefix` are filled. No new setting is needed.
-- When the switch is off, the group is never claimed or sent to EzPay, and its PDF and email have no 1Bill line.
-- If the switch is turned off later, a group that already has a number keeps it and can still be paid with it, as single invoices do today. `WN_OneBill_RecordPayment` must therefore not check the switch.
-- Bill numbers contain the invoice Id in 8 digits. Groups use `90,000,000 + group Id`, which keeps the length and cannot clash while invoice Ids stay below 90 million. Confirm this on live.
-- `WN_OneBill_ClaimInvoice` and `WN_OneBill_GetPending` skip grouped parts. Equivalent procedures handle groups, with the same location check.
-- `WN_OneBill_RecordPayment` also looks for the number among groups, then splits the payment. One notification is recorded fully or not at all.
-- The existing answer codes stay the same, so EzPay sees no change.
+For a combined invoice:
+- `WN_Invoices_Insert` is called with `@PostToLedger = 0`, so it makes the invoice without a voucher. **Its posting for ordinary invoices is not changed.**
+- A new procedure, `WN_Invoice_PostCombinedVoucher`, posts the voucher in the same transaction, using the same `Vouchers_Insert`, `Ledgers_Insert` and `CustomerLedger_Insert` calls and the same descriptions:
+  - **Debit:** the receivable, once, for the invoice total. For a withholding tax invoice this is the total less the withholding tax, plus the withholding tax debit line, as today.
+  - **Credit:** per booking, its rent excluding service charge to its rent head, its service charge to its services income head, and its tax to its sales tax head. Lines for the same account are added together.
+  - **Customer ledger:** one debit for the invoice total, as today.
+  - The voucher must balance, or the whole invoice is rolled back (today's withholding tax invoices already have this check).
+  - `VoucherId` is written on the invoice, as today, so receipts, the integrity checks and the customer change script find it.
+- Each booking's heads are found with **the same rules `WN_Invoices_Insert` uses** (SAC400 text, its step h): the space type first, then the space, then the account the caller passes (the booking's, in the rent-schedule path), then the location's charge type mapping. Withholding tax invoices use the same order. These rules move into one shared function used by the new procedure. A check run on live data compares the function's answer with the accounts stored on existing invoices before anything is posted with it.
+- Per-booking shares come from each booking's own rent schedule figures, and the invoice header totals are their sums. Rounding is per booking, so the credits always add up to the debit.
 
-### Payments and receipts
-- One shared split rule: proportional to each part's balance, rounded to 2 decimals, with the last part taking the rounding difference. A part never receives more than its balance, except that an overpayment is recorded as today and flagged.
-- `WN_FeeReceipts_GetUnpaidInvoices` lists a group once.
-- A new group receipt procedure calls the existing `WN_FeeReceipts_Insert` and `WN_FeeReceipts_PostVoucher` logic per part, in one transaction.
-- The existing insert and payment procedures refuse a grouped part used directly.
+### Queries that ask "which invoices cover this booking"
+These read `WN_vw_InvoiceBookings` in place of `WN_Invoices.BookingId`. **This is the main work and the main risk: missing one place could bill a month twice or leave doors open.** Each gets a test.
+
+| Area | Where |
+|---|---|
+| Next month to bill, duplicate checks | `WN_Billing_GetDueBookings`, `WN_GetBookingLastInvoicePeriodEnd`, `WN_Invoice_CheckExistingBillingPeriod`, `WN_Invoices_FindExistingPeriodInvoice`, `RentScheduleInvoicing.FindInvoiceForPeriodAsync`, `RentScheduleBookingRepository` |
+| Door access | `WN_HIK_AccessSuspension_Run`, `WN_ReRestrictLapsedPartialPayments`, and the access card updates in `WN_RecordInvoicePayment`, `WN_FeeReceipts_Insert`, `WN_FeeReceipts_Void` and `WN_OneBill_RecordPayment` (update every booking on the invoice) |
+| Ending a booking or a room | `BookingEndRepository.GetInvoicesAsync`, `BookingRoomEndRepository` |
+| Transfers and customer change | `WN_Booking_TransferPreview`, `WN_Booking_TransferSpace`, the room transfer script (MRQ_73), the customer change script (MRQ_14) |
+| Booking pages and summaries | `WN_GetBookingBillingSummary`, `WN_Booking_GetBillingSummary`, `WN_Bookings_GetList`, `WN_Bookings_GetListFiltered`, `WN_Customers_GetOverview`, the booking filter in `DbRepository` invoice lists, the customer bills behind `api/invoice/my` |
+| Other | `OneTimeDiscountRepository`, `WN_CustomInvoice_GetReplaceable`, `WN_Ceo_Records_Bookings` |
+
+Before building, search every procedure and repository that reads `WN_Invoices.BookingId` and confirm this list is complete. About 80 references were found in `Sp.sql`; most are location totals that need no change.
 
 ### Ending a booking
-- `BookingEndService` and `BookingRoomEndService` already delete or cancel the booking's unpaid invoice and bill it again up to the end date. That stays.
-- A group step follows:
-  - **Pending group:** the new part joins the same group. If only one part is left, the group is dissolved and that part becomes an ordinary invoice.
-  - **Approved and unpaid group:** mark it Replaced and make a new group from A's existing part and B's new part, with a new due date on both.
-  - **If B has no days left in that month:** A continues as an ordinary invoice and is sent under its own number.
-- If the group step fails, the error is reported and retried. A's part must never be left unsent without anyone knowing.
+- `BookingEndService` and `BookingRoomEndService` keep their current plan: delete a pending invoice, cancel an approved unpaid one, flag a paid one.
+- **New:** when the invoice removed is a combined one, the re-bill step rebuilds the **combined** invoice for that month, with the ending booking cut to its end date. It must not re-bill only the ending booking, or the other booking's month would be invoiced again on its own.
+- If the rebuild fails, the error is shown and the month stays unbilled for the next run. It must never leave the other booking's month silently unbilled.
+- Cancelling an end: the rebuilt invoice is removed as today, and the month is billed again as one invoice.
 
-### Other features that touch invoices
+### PDF and email
+- `StatementInvoicePdfGenerator` gets a section per booking, from the share rows and the lines' `BookingId`. The multi-room layout, which already lists several rooms, is the closest existing design.
+- The email names every space and booking number. The email and retry code is otherwise unchanged.
+
+### Other features
 
 | Feature | Rule |
 |---|---|
-| Customer change on a booking | Pending: the part leaves the group. Sent and unpaid: refused until the invoice is paid or cancelled. |
-| Space or room transfer | Already refused while the booking has unpaid approved invoices. The message should name the combined invoice. |
-| Custom invoice replacing an invoice | Refused for a grouped part in the first version. |
-| Security deposit adjustment | Still applies to one part. The combined balance drops by the same amount. |
-| Customer bills (`api/invoice/my`) | Returns the group in place of its parts. |
+| Customer change on a booking | Refused while the booking is on an unpaid combined invoice. Paid ones stay as history. |
+| Space or room transfer | Already refused while a booking has unpaid approved invoices; this now includes combined ones. The message names the invoice. |
+| Custom invoice replacing an invoice | Refused for a combined invoice in the first version. |
+| Security deposit adjustment | A booking's deposit can be used on a combined invoice up to that booking's own share. |
+| One-time discount | Applies to its own booking's share only. Check how the billing job applies it today before building. |
 
 ## 7. Build stages
 
@@ -192,51 +259,55 @@ Each stage can be deployed on its own with the switch off.
 
 | Stage | Work | Size | Done when |
 |---|---|---|---|
-| 0 | Answers to section 4, and the live data count | Small | Questions 1 to 4 are answered in writing |
-| 1 | Tables, switch, customer option, grouping rules | Medium | Groups are made correctly on test, and nothing is sent |
-| 2 | Approval, PDF, email, invoice lists, customer bills | Large | One approval sends one email with one PDF |
-| 3 | Payment split, fee receipts, voids | Large | Parts, receipts and ledger agree to the paisa |
-| 4 | 1Bill | Medium | Test payments in full, in part, repeated and late are all handled, and a location with 1Bill off gets no number |
-| 5 | Ending a booking and the other features in section 6 | Medium | Every row of the "one booking ends" table passes |
-| 6 | Pilot, then all customers | Small | One full billing month with no corrections |
+| 0 | Answer to section 4 question 1, the live data count, the full list of queries | Small | Answer in writing and the query list reviewed |
+| 1 | Share table, the view, and every query in section 6 moved onto the view | Large | With no share rows, every changed query gives exactly today's results on a copy of live data |
+| 2 | The rule check, the builder in the billing job and manual paths, the combined voucher, the switch, the customer option | Large | Combined invoices made correctly on test with balanced vouchers, the account function matches existing invoices, and running billing again changes nothing |
+| 3 | PDF, email, invoice lists, booking pages (including the "will be combined" / "not combined because" message), customer bills | Medium | The customer sees one invoice with both bookings, each booking page shows its own share, and staff see the combining message when a booking is made |
+| 4 | Ending a booking or a room, and the other features in section 6 | Medium | Every row of the "one booking ends" table passes |
+| 5 | Pilot, then all customers | Small | One full billing month with no corrections |
 
-**The switch must stay off on live until stages 1 to 5 are complete.** Turning it on earlier could send a combined invoice that cannot be paid or corrected.
+Stage 1 can go to live before the rest. It changes no results and lowers the risk of the later stages.
 
-The staff site and customer app also need changes in stages 2 and 3. Those projects were not reviewed for this plan.
+**The switch must stay off on live until stages 1 to 4 are complete.**
+
+The staff site and customer app need changes in stage 3. Those projects were not reviewed for this plan.
 
 ## 8. Tests
 
-Automated tests for the pure rules (grouping, payment split, end-of-booking outcomes), plus these checks on the test database:
+Automated tests for the pure rules (eligibility, share figures, end-of-booking outcomes), plus these checks on the test database:
 
-1. Two bookings in the same month give one group whose total equals the sum of its parts.
-2. Running billing twice creates no second group or part.
-3. Different locations, different withholding tax settings, or "keep separate" give separate invoices.
-4. Two bookings where one ends mid-month, for each situation in section 2.
-5. Three bookings, with one ending.
-6. A part payment that does not divide evenly. The parts add up to the exact amount received.
-7. The same 1Bill notification twice records one payment.
-8. A 1Bill payment on a replaced invoice is refused and kept for review.
-9. Voiding a receipt restores every part.
-10. Unpaid past the grace period blocks both spaces. A payment unblocks both.
-11. Dashboard and CEO report totals are the same with the switch on and off.
-12. A customer with one booking sees no difference at all.
-13. At a location with 1Bill on, the group gets one 1Bill number. At a location with it off, the group is still made and sent, with no number and no 1Bill line.
-14. Turning 1Bill off after a group has its number leaves that number payable.
+0. Booking a second space for a customer needs no extra step. The booking page names the booking it will combine with and the first combined month, and billing then combines from exactly that month. When it cannot combine, the page gives the reason. A third booking joins the same invoice.
+1. Two bookings due in the same month give one invoice whose shares add up to the header.
+2. Running billing twice, or the job and the manual button together, creates no second invoice.
+3. After a combined invoice, each booking's next month to bill is the following month.
+4. Different locations, withholding tax settings or billing cycles, no rent schedule, or "keep separate" give separate invoices.
+4a. The voucher has one receivable debit equal to the invoice total, and each booking's income on its own heads. Two spaces of different types credit different heads; two of the same type share lines. Debits equal credits. The checks in `Diagnostics_Invoice_Integrity.txt` pass.
+4b. A fee receipt on a combined invoice credits the one receivable and clears it.
+5. One booking ends mid-month, for each situation in section 2.
+6. Three bookings, with one ending.
+7. Unpaid past the grace period blocks both bookings. A payment by receipt or by 1Bill unblocks both.
+8. Each booking page, billing summary and booking report shows only its own share.
+9. Searching by either booking number finds the invoice.
+10. Dashboard and location totals are the same with the switch on and off.
+11. A customer with one booking sees no difference at all.
+12. At a location with 1Bill on, the combined invoice gets one 1Bill number. At a location with it off, the invoice is still combined and sent, with no number and no 1Bill line.
+13. Turning 1Bill off after a combined invoice has its number leaves that number payable.
 
 ## 9. Rollout and undo
 
 1. Compare each procedure with the live version first. The multi-room run order notes that the test database is newer than the repository.
 2. Save the current text of every procedure before changing it, as was done for the multi-room scripts.
-3. Deploy the API first and then the SQL. The API must work normally when the new tables are missing.
-4. Start with a few agreed customers by marking all others "keep invoices separate", then remove the mark.
-5. **To undo:** turn the switch off. No new groups are made and billing returns to separate invoices. Combined invoices already sent must still be payable, so the payment code stays in place.
+3. Stage 1 first: the view and the changed queries, checked against today's results.
+4. Deploy the API before turning anything on. The API must work normally when the new table is missing.
+5. Start with a few agreed customers by marking all others "keep invoices separate", then remove the mark.
+6. **To undo:** turn the switch off. No new combined invoices are made and billing returns to one invoice per booking. Combined invoices already sent stay payable as normal invoices.
 
 ## Main risks
 
 | Risk | Protection |
 |---|---|
-| A part is emailed or sent to 1Bill on its own | Checks in both the email and 1Bill code, plus a daily check for grouped parts with their own bill number |
-| Payment split across only some parts | One transaction for the whole payment |
-| Customer pays a replaced 1Bill number | Payment refused and kept for review, with an alert to staff |
-| Ledger shows a cancelled and a new entry for the same month | Question 4 is settled before stage 5 |
-| Reports double count | Reports never read groups. Test 11 checks it. |
+| A query still reads only the invoice's own booking, so a month is billed twice or doors stay open | Full search in stage 0, the stage 1 comparison, tests 2, 3 and 7, and a daily check for a booking month on two live invoices |
+| Ending a booking re-bills only that booking | The combined rebuild rule in section 6 and test 5 |
+| A booking page shows the whole invoice total | Rule 1 in section 5 and test 8 |
+| Income posted to the wrong head | One shared account function, checked against existing invoices before use, and test 4a |
+| The new voucher differs from today's layout | Same insert procedures and descriptions as `WN_Invoices_Insert`, the balance check, and the accountant's sign-off on section 3 |

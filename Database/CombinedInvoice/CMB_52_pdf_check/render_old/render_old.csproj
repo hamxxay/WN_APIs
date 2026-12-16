@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Built against an export of the code before step 3.2: see README.txt for the command. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Render.cs" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="$(OldTree)/WorkNest.API/WorkNest.API.csproj" />
+    <ProjectReference Include="$(OldTree)/WorkNest.Infrastructure/WorkNest.Infrastructure.csproj" />
+    <ProjectReference Include="$(OldTree)/WorkNest.Application/WorkNest.Application.csproj" />
+  </ItemGroup>
+</Project>

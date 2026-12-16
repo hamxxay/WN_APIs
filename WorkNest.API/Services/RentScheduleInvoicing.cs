@@ -23,13 +23,16 @@ namespace WorkNest.API.Services
         public static string ResourceFor(int bookingId) => $"wn-rent-schedule-{bookingId}";
 
         /// <summary>Null when the lock could not be had within the timeout (another path is billing this booking).</summary>
-        public static async Task<RentScheduleLock?> AcquireAsync(string connectionString, int bookingId, int timeoutMs = 20000, CancellationToken ct = default)
+        public static Task<RentScheduleLock?> AcquireAsync(string connectionString, int bookingId, int timeoutMs = 20000, CancellationToken ct = default) =>
+            AcquireResourceAsync(connectionString, ResourceFor(bookingId), timeoutMs, ct);
+
+        /// <summary>The same session lock on any resource name (combined invoices lock a customer's location with it). Null when not granted in time.</summary>
+        public static async Task<RentScheduleLock?> AcquireResourceAsync(string connectionString, string resource, int timeoutMs = 20000, CancellationToken ct = default)
         {
             var conn = new SqlConnection(connectionString);
             await conn.OpenAsync(ct);
             try
             {
-                var resource = ResourceFor(bookingId);
                 using var cmd = new SqlCommand("sp_getapplock", conn) { CommandType = CommandType.StoredProcedure, CommandTimeout = Math.Max(30, timeoutMs / 1000 + 10) };
                 cmd.Parameters.AddWithValue("@Resource", resource);
                 cmd.Parameters.AddWithValue("@LockMode", "Exclusive");
@@ -527,7 +530,9 @@ namespace WorkNest.API.Services
 
         private static async Task<int?> FindInvoiceForPeriodAsync(SqlConnection conn, int bookingId, DateTime start, DateTime end, CancellationToken ct)
         {
-            using var cmd = new SqlCommand(@"SELECT TOP 1 i.Id FROM dbo.WN_Invoices i WITH (NOLOCK)
+            // Combined invoice (CMB_02): by booking through the view, so a combined invoice counts for each booking's own months.
+            string source = await InvoiceCoverageSql.SourceAsync(conn, ct);
+            using var cmd = new SqlCommand($@"SELECT TOP 1 i.Id FROM {source} i WITH (NOLOCK)
                 WHERE i.BookingId = @b AND CAST(i.BillingPeriodStart AS DATE) = @s AND CAST(i.BillingPeriodEnd AS DATE) = @e
                   AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)
                 ORDER BY i.Id DESC", conn);

@@ -37,6 +37,14 @@ namespace WorkNest.Application.Interfaces
         Task<BookingScheduleResponse> GetAsync(int bookingId, CancellationToken ct = default);
         Task<SaveBookingScheduleResult> SaveAsync(BookingScheduleCaller caller, int bookingId, IReadOnlyList<BookingScheduleInputRow>? rows, CancellationToken ct = default);
 
+        /// <summary>
+        /// Stores the booking's rent schedule when it has none stored: the table the Rent Schedule page projects from the booking's own terms,
+        /// unchanged (as an admin saving that page without edits). Used by "Create Booking", whose bookings had no stored schedule, so they never
+        /// billed from one or combined. Returns the rows stored; 0 when there was one already, or for a meeting room, a several-room booking,
+        /// a booking without dates, or before the schedule scripts have run.
+        /// </summary>
+        Task<int> EnsureStoredAsync(int bookingId, CancellationToken ct = default);
+
         Task<IReadOnlyList<BookingScheduleChangeRowDto>> ListChangesAsync(BookingScheduleCaller caller, bool pendingOnly, CancellationToken ct = default);
         /// <summary>The bookings whose table the caller may open: super admin every location, everyone else their own locations.</summary>
         Task<IReadOnlyList<BookingScheduleListItem>> ListBookingsAsync(BookingScheduleCaller caller, string? search, bool activeOnly, CancellationToken ct = default);

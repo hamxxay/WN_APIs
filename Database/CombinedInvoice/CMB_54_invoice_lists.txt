@@ -1,0 +1,526 @@
+-- =====================================================================================================================
+-- CMB_54 invoice lists (combined invoice step 3.4): five list procedures get a BookingNumbers column and a booking-number search.
+--   dbo.WN_Invoices_GetList, dbo.WN_GetInvoicesListFiltered, dbo.WN_GetInvoicesList, dbo.WN_Invoices_GetApprovalQueue,
+--   dbo.WN_FeeReceipts_GetUnpaidInvoices.
+--   BookingNumbers: every booking the invoice bills, from the view dbo.WN_vw_InvoiceBookings (CMB_02), lowest first:
+--     "592, 598" for a combined invoice, "598" for an ordinary booking invoice, NULL for an invoice with no booking.
+--   Search (all but the approval queue, which has none): a search that is only a booking number ("592" or "#592", no leading 0)
+--     ALSO finds every invoice that bills that booking, through the view, so both numbers find a combined invoice. Every other
+--     search, and every other column and row, is exactly as before.
+--   Uses FOR XML PATH, not STRING_AGG: SAC400 runs compatibility level 130.
+-- Base: the SAC400 texts of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/<procedure>.txt.
+--   Before running on live, compare each of those files with the live text (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.<procedure>'))).
+--   If one differs, rebuild that procedure from the live text: the change is the lines marked CMB_54 (a DECLARE, one column, one
+--   OUTER APPLY, one search line). WATCH OUT for dbo.WN_GetInvoicesList: on SAC400 it returns ONE result set, while the C# callers
+--   (GET api/invoice, ListFilterRepository.GetInvoicesUnfilteredAsync) read a count first and then the rows, so live very likely has a
+--   newer text. Never run this file's version of it over a different live text.
+-- Needs CMB_01 and CMB_02 (the share table and the view).
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file with QUOTED_IDENTIFIER ON (sqlcmd -I, or SSMS);
+--   GO separates the five procedures.
+-- Undo: run each _undo_20261215/<procedure>.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_Invoices_GetList]
+    @Page   INT           = 1,
+    @Limit  INT           = 20,
+    @Search NVARCHAR(255) = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Offset INT = (@Page - 1) * @Limit;
+    DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+    -- CMB_54: a search that is a booking number ("592" or "#592") also finds every invoice that bills that booking, combined ones included.
+    DECLARE @SearchBooking INT = CASE WHEN LTRIM(RTRIM(REPLACE(ISNULL(@Search, N''), N'#', N''))) LIKE N'[1-9]%'
+                                        AND LTRIM(RTRIM(REPLACE(@Search, N'#', N''))) NOT LIKE N'%[^0-9]%'
+                                       THEN TRY_CAST(LTRIM(RTRIM(REPLACE(@Search, N'#', N''))) AS INT) END;
+
+    SELECT
+        i.Id, i.PublicId, i.InvoiceNumber,
+        i.UserId, u.Name AS UserName, u.Email AS UserEmail,
+        i.BookingId,
+        COALESCE(i.LocationId, s.LocationId) AS LocationId,
+        i.MembershipId,
+        i.IssuedOn, i.DueOn,
+        i.SubTotal, i.DiscountTotal, i.TaxTotal,
+        i.GrandTotal, i.PaidTotal,
+        CASE
+            WHEN i.StatusId IN (5, 40) THEN 0.0000
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 THEN 0.0000
+            ELSE ISNULL(i.GrandTotal - ISNULL(i.WHTAmount, 0) - i.PaidTotal, 0)
+        END AS BalanceDue,
+        i.CurrencyCode,
+        CASE
+            WHEN i.StatusId IN (5, 40) THEN i.StatusId
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 AND (ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (2, 62)) THEN 62
+            WHEN ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (3, 12) THEN 12
+            WHEN i.StatusId IN (4, 63) OR (i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today) THEN 63
+            ELSE ISNULL(i.StatusId, 61)
+        END AS StatusId,
+        i.Notes, i.CreatedOn,
+        bn.BookingNumbers,
+        COUNT(*) OVER () AS TotalCount
+    FROM dbo.WN_Invoices i WITH (NOLOCK)
+    JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = i.UserId
+    LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    -- CMB_54: every booking the invoice bills, from the view: "592, 598" for a combined invoice, else the booking's own number.
+    OUTER APPLY (
+        SELECT STUFF((SELECT N', ' + CAST(v.BookingId AS NVARCHAR(12))
+                      FROM dbo.WN_vw_InvoiceBookings v WITH (NOLOCK)
+                      WHERE v.Id = i.Id
+                      ORDER BY v.BookingId
+                      FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, N'') AS BookingNumbers
+    ) bn
+    WHERE ISNULL(i.StatusId, 0) <> 40
+      AND (@Search IS NULL OR @Search = ''
+           OR u.Name          LIKE '%' + @Search + '%'
+           OR u.Email         LIKE '%' + @Search + '%'
+           OR i.InvoiceNumber LIKE '%' + @Search + '%'
+           OR (@SearchBooking IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.WN_vw_InvoiceBookings v WITH (NOLOCK) WHERE v.Id = i.Id AND v.BookingId = @SearchBooking)))   -- CMB_54
+    ORDER BY i.CreatedOn DESC
+    OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.WN_GetInvoicesListFiltered
+    @Page        INT           = 1,
+    @Limit       INT           = 10,
+    @Search      NVARCHAR(200) = NULL,
+    @TypeId      INT           = NULL,
+    @LocationId  INT           = NULL,
+    @Status      NVARCHAR(50)  = NULL,
+    @Today       DATE          = NULL,
+    @DateFrom    DATETIME2(0)  = NULL,
+    @DateTo      DATETIME2(0)  = NULL,
+    @DateBasis   VARCHAR(10)   = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF @Page < 1 SET @Page = 1;
+    IF @Limit < 1 SET @Limit = 10;
+    IF @Today IS NULL SET @Today = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+    DECLARE @Offset INT = (@Page - 1) * @Limit;
+    -- CMB_54: a search that is a booking number ("592" or "#592") also finds every invoice that bills that booking, combined ones included.
+    DECLARE @SearchBooking INT = CASE WHEN LTRIM(RTRIM(REPLACE(ISNULL(@Search, N''), N'#', N''))) LIKE N'[1-9]%'
+                                        AND LTRIM(RTRIM(REPLACE(@Search, N'#', N''))) NOT LIKE N'%[^0-9]%'
+                                       THEN TRY_CAST(LTRIM(RTRIM(REPLACE(@Search, N'#', N''))) AS INT) END;
+
+    SELECT
+        i.Id,
+        i.PublicId,
+        i.InvoiceNumber,
+        i.UserId,
+        i.BookingId,
+        i.IssuedOn,
+        i.DueOn,
+        COALESCE(i.BillingPeriodStart, b.StartOn) AS BillingPeriodStart,
+        COALESCE(i.BillingPeriodEnd, b.EndOn) AS BillingPeriodEnd,
+        ISNULL(i.SubTotal, 0) AS SubTotal,
+        ISNULL(i.DiscountTotal, 0) AS DiscountTotal,
+        ISNULL(i.TaxTotal, 0) AS TaxTotal,
+        ISNULL(i.GrandTotal, 0) AS GrandTotal,
+        ISNULL(i.PaidTotal, 0) AS PaidTotal,
+        CASE
+            WHEN i.StatusId IN (5, 40) THEN 0.0000
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 THEN 0.0000
+            ELSE ISNULL(i.GrandTotal - ISNULL(i.WHTAmount, 0) - i.PaidTotal, 0)
+        END AS BalanceDue,
+        i.CurrencyCode,
+        CASE
+            WHEN i.StatusId IN (5, 40) THEN i.StatusId
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 AND (ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (2, 62)) THEN 62
+            WHEN ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (3, 12) THEN 12
+            WHEN i.StatusId IN (4, 63) OR (i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today) THEN 63
+            ELSE ISNULL(i.StatusId, 61)
+        END AS StatusId,
+        i.InvoiceTypeId,
+        i.ApprovalStatus,
+        i.Notes,
+        i.CreatedOn,
+        COALESCE(i.LocationId, s.LocationId, u.LocationId) AS LocationId,
+        loc.Name AS LocationName,
+        ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), ISNULL(u.Name, 'Customer')) AS CustomerName,
+        c.Email AS CustomerEmail,
+        COALESCE(NULLIF(LTRIM(RTRIM(c.Company)), ''), '-') AS CompanyName,
+        s.Name AS SpaceName,
+        s.Code AS SpaceCode,
+        ISNULL(b.MonthlyRent, 0) AS MonthlyRent,
+        ISNULL(b.BillingPeriodMonths, 1) AS BillingPeriodMonths,
+        sl.StatusLabel,
+        ls.ListStatus,
+        bn.BookingNumbers,
+        COUNT(*) OVER () AS TotalCount
+    FROM dbo.WN_Invoices i WITH (NOLOCK)
+    LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
+    OUTER APPLY (
+        SELECT TOP 1 cu.Code, cu.FirstName, cu.LastName, cu.Email, cu.Company
+        FROM dbo.WN_Customers cu WITH (NOLOCK)
+        WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode)
+           OR cu.UserId = i.UserId
+        ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id
+    ) c
+    LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = i.UserId
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    LEFT JOIN dbo.WN_Locations loc WITH (NOLOCK) ON loc.Id = COALESCE(i.LocationId, s.LocationId, u.LocationId)
+    -- CMB_54: every booking the invoice bills, from the view: "592, 598" for a combined invoice, else the booking's own number.
+    OUTER APPLY (
+        SELECT STUFF((SELECT N', ' + CAST(v.BookingId AS NVARCHAR(12))
+                      FROM dbo.WN_vw_InvoiceBookings v WITH (NOLOCK)
+                      WHERE v.Id = i.Id
+                      ORDER BY v.BookingId
+                      FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, N'') AS BookingNumbers
+    ) bn
+    CROSS APPLY (
+        SELECT CASE
+            WHEN i.StatusId IN (5, 40) THEN 'Cancelled'
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 AND (ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (2, 62)) THEN 'Paid'
+            WHEN ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (3, 12) THEN 'Partial'
+            WHEN i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today THEN 'Overdue'
+            ELSE 'Unpaid'
+        END AS StatusLabel,
+        CASE
+            WHEN i.StatusId IN (5, 40) THEN 'Cancelled'
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 AND (ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (2, 62)) THEN 'Paid'
+            WHEN ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (3, 12) THEN 'Partial'
+            ELSE 'Unpaid'
+        END AS BaseStatus
+    ) sl
+    CROSS APPLY (
+        SELECT CASE
+            WHEN sl.BaseStatus IN ('Unpaid', 'Partial') AND i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today THEN 'Overdue'
+            ELSE sl.BaseStatus
+        END AS ListStatus
+    ) ls
+    WHERE (@LocationId IS NULL OR COALESCE(i.LocationId, s.LocationId) = @LocationId)
+      AND (@TypeId IS NULL OR @TypeId <= 0 OR i.InvoiceTypeId = @TypeId)
+      AND i.StatusId <> 40
+      AND (@Status IS NULL OR ls.ListStatus = @Status OR (@Status = N'Outstanding' AND ls.ListStatus IN (N'Unpaid', N'Partial', N'Overdue')))
+      AND (@DateFrom IS NULL OR (CASE WHEN @DateBasis = 'period' THEN COALESCE(i.BillingPeriodStart, b.StartOn) ELSE i.IssuedOn END) >= @DateFrom)
+      AND (@DateTo IS NULL OR (CASE WHEN @DateBasis = 'period' THEN COALESCE(i.BillingPeriodStart, b.StartOn) ELSE i.IssuedOn END) < @DateTo)
+      AND (@Search IS NULL OR @Search = ''
+           OR i.InvoiceNumber LIKE '%' + @Search + '%'
+           OR c.Email LIKE '%' + @Search + '%'
+           OR c.FirstName LIKE '%' + @Search + '%'
+           OR c.LastName LIKE '%' + @Search + '%'
+           OR (@SearchBooking IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.WN_vw_InvoiceBookings v WITH (NOLOCK) WHERE v.Id = i.Id AND v.BookingId = @SearchBooking)))   -- CMB_54
+    ORDER BY i.Id DESC
+    OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
+END;
+GO
+CREATE OR ALTER PROCEDURE [dbo].[WN_GetInvoicesList]
+    @Page        INT           = 1,
+    @Limit       INT           = 10,
+    @Search      NVARCHAR(200) = NULL,
+    @TypeId      INT           = NULL,
+    @LocationId  INT           = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF @Page < 1 SET @Page = 1;
+    IF @Limit < 1 SET @Limit = 10;
+    DECLARE @Offset INT = (@Page - 1) * @Limit;
+    DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+    -- CMB_54: a search that is a booking number ("592" or "#592") also finds every invoice that bills that booking, combined ones included.
+    DECLARE @SearchBooking INT = CASE WHEN LTRIM(RTRIM(REPLACE(ISNULL(@Search, N''), N'#', N''))) LIKE N'[1-9]%'
+                                        AND LTRIM(RTRIM(REPLACE(@Search, N'#', N''))) NOT LIKE N'%[^0-9]%'
+                                       THEN TRY_CAST(LTRIM(RTRIM(REPLACE(@Search, N'#', N''))) AS INT) END;
+
+    SELECT 
+        i.Id,
+        i.PublicId,
+        i.InvoiceNumber,
+        i.UserId,
+        i.BookingId,
+        i.IssuedOn,
+        i.DueOn,
+        COALESCE(i.BillingPeriodStart, b.StartOn) AS BillingPeriodStart,
+        COALESCE(i.BillingPeriodEnd, b.EndOn) AS BillingPeriodEnd,
+        ISNULL(i.SubTotal, 0) AS SubTotal,
+        ISNULL(i.DiscountTotal, 0) AS DiscountTotal,
+        ISNULL(i.TaxTotal, 0) AS TaxTotal,
+        ISNULL(i.GrandTotal, 0) AS GrandTotal,
+        ISNULL(i.PaidTotal, 0) AS PaidTotal,
+        CASE
+            WHEN i.StatusId IN (5, 40) THEN 0.0000
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 THEN 0.0000
+            ELSE ISNULL(i.GrandTotal - ISNULL(i.WHTAmount, 0) - i.PaidTotal, 0)
+        END AS BalanceDue,
+        i.CurrencyCode,
+        CASE
+            WHEN i.StatusId IN (5, 40) THEN i.StatusId
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 AND (ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (2, 62)) THEN 62
+            WHEN ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (3, 12) THEN 12
+            WHEN i.StatusId IN (4, 63) OR (i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today) THEN 63
+            ELSE ISNULL(i.StatusId, 61)
+        END AS StatusId,
+        i.InvoiceTypeId,
+        i.ApprovalStatus,
+        i.Notes,
+        i.CreatedOn,
+        COALESCE(i.LocationId, s.LocationId, u.LocationId) AS LocationId,
+        loc.Name AS LocationName,
+        ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), ISNULL(u.Name, 'Customer')) AS CustomerName,
+        c.Email AS CustomerEmail,
+        COALESCE(NULLIF(LTRIM(RTRIM(c.Company)), ''), '-') AS CompanyName,
+        s.Name AS SpaceName,
+        s.Code AS SpaceCode,
+        ISNULL(b.MonthlyRent, 0) AS MonthlyRent,
+        ISNULL(b.BillingPeriodMonths, 1) AS BillingPeriodMonths,
+        st.StatusLabel,
+        bn.BookingNumbers
+    FROM dbo.WN_Invoices i WITH (NOLOCK)
+    LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
+    OUTER APPLY (
+        SELECT TOP 1 cu.Code, cu.FirstName, cu.LastName, cu.Email, cu.Company
+        FROM dbo.WN_Customers cu WITH (NOLOCK)
+        WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode)
+           OR cu.UserId = i.UserId
+        ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id
+    ) c
+    LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = i.UserId
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    LEFT JOIN dbo.WN_Locations loc WITH (NOLOCK) ON loc.Id = COALESCE(i.LocationId, s.LocationId, u.LocationId)
+    -- CMB_54: every booking the invoice bills, from the view: "592, 598" for a combined invoice, else the booking's own number.
+    OUTER APPLY (
+        SELECT STUFF((SELECT N', ' + CAST(v.BookingId AS NVARCHAR(12))
+                      FROM dbo.WN_vw_InvoiceBookings v WITH (NOLOCK)
+                      WHERE v.Id = i.Id
+                      ORDER BY v.BookingId
+                      FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, N'') AS BookingNumbers
+    ) bn
+    CROSS APPLY (
+        SELECT CASE
+            WHEN i.StatusId IN (5, 40) THEN 'Cancelled'
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 AND (ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (2, 62)) THEN 'Paid'
+            WHEN ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (3, 12) THEN
+                CASE WHEN i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today THEN 'Overdue' ELSE 'Partial' END
+            WHEN i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today THEN 'Overdue'
+            ELSE 'Unpaid'
+        END AS StatusLabel
+    ) st
+    WHERE (@LocationId IS NULL OR i.LocationId = @LocationId OR s.LocationId = @LocationId OR u.LocationId = @LocationId)
+      AND (@TypeId IS NULL OR @TypeId <= 0 OR i.InvoiceTypeId = @TypeId)
+      AND i.StatusId <> 40
+      AND (@Search IS NULL OR @Search = '' 
+           OR i.InvoiceNumber LIKE '%' + @Search + '%' 
+           OR c.Email LIKE '%' + @Search + '%' 
+           OR c.FirstName LIKE '%' + @Search + '%'
+           OR c.LastName LIKE '%' + @Search + '%'
+           OR (@SearchBooking IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.WN_vw_InvoiceBookings v WITH (NOLOCK) WHERE v.Id = i.Id AND v.BookingId = @SearchBooking)))   -- CMB_54
+    ORDER BY i.Id DESC
+    OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
+END;
+GO
+CREATE OR ALTER PROCEDURE [dbo].[WN_Invoices_GetApprovalQueue]
+    @LocationId INT = NULL,
+    @UserId     INT = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT 
+        i.Id,
+        i.PublicId,
+        i.InvoiceNumber,
+        i.UserId,
+        i.BookingId,
+        i.IssuedOn,
+        i.DueOn,
+        COALESCE(i.BillingPeriodStart, b.StartOn) AS BillingPeriodStart,
+        COALESCE(i.BillingPeriodEnd, b.EndOn)     AS BillingPeriodEnd,
+        ISNULL(i.SubTotal, 0)                     AS SubTotal,
+        ISNULL(i.DiscountTotal, 0)                AS DiscountTotal,
+        ISNULL(i.TaxTotal, 0)                     AS TaxTotal,
+        ISNULL(i.GrandTotal, 0)                   AS GrandTotal,
+        ISNULL(i.PaidTotal, 0)                    AS PaidTotal,
+        i.CurrencyCode,
+        i.StatusId,
+        i.InvoiceTypeId,
+        i.ApprovalStatus,
+        i.ViewedAt,
+        i.ViewedBy,
+        vu.Email                                  AS ViewedByEmail,
+        vu.Name                                   AS ViewedByName,
+        i.ApprovedAt,
+        i.ApprovedBy,
+        i.CreatedOn,
+        COALESCE(i.LocationId, ci.LocationId, s.LocationId, u.LocationId) AS LocationId,
+        loc.Name                                  AS LocationName,
+        ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), ISNULL(u.Name, 'Customer')) AS CustomerName,
+        c.Email                                   AS CustomerEmail,
+        COALESCE(NULLIF(LTRIM(RTRIM(c.Company)), ''), '-') AS CompanyName,
+        s.Name                                    AS SpaceName,
+        s.Code                                    AS SpaceCode,
+        ISNULL(b.MonthlyRent, 0)                  AS MonthlyRent,
+        ISNULL(b.BillingPeriodMonths, 1)          AS BillingPeriodMonths,
+        bn.BookingNumbers
+    FROM dbo.WN_Invoices i WITH (NOLOCK)
+    LEFT JOIN dbo.WN_CustomInvoices ci WITH (NOLOCK) ON ci.InvoiceId = i.Id
+    LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
+    OUTER APPLY (
+        SELECT TOP 1 cu.Code, cu.FirstName, cu.LastName, cu.Email, cu.Company
+        FROM dbo.WN_Customers cu WITH (NOLOCK)
+        WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode)
+           OR cu.UserId = i.UserId
+        ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id
+    ) c
+    LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = i.UserId
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    LEFT JOIN dbo.WN_Locations loc WITH (NOLOCK) ON loc.Id = COALESCE(i.LocationId, ci.LocationId, s.LocationId, u.LocationId)
+    LEFT JOIN dbo.WN_Users vu WITH (NOLOCK) ON vu.Id = i.ViewedBy
+    -- CMB_54: every booking the invoice bills, from the view: "592, 598" for a combined invoice, else the booking's own number.
+    OUTER APPLY (
+        SELECT STUFF((SELECT N', ' + CAST(v.BookingId AS NVARCHAR(12))
+                      FROM dbo.WN_vw_InvoiceBookings v WITH (NOLOCK)
+                      WHERE v.Id = i.Id
+                      ORDER BY v.BookingId
+                      FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, N'') AS BookingNumbers
+    ) bn
+    WHERE i.ApprovalStatus = 'PendingApproval'
+      AND i.StatusId <> 40
+      AND (@LocationId IS NULL OR i.LocationId = @LocationId OR ci.LocationId = @LocationId OR s.LocationId = @LocationId OR u.LocationId = @LocationId)
+    ORDER BY i.DueOn ASC, i.Id ASC;
+END;
+GO
+CREATE OR ALTER PROCEDURE [dbo].[WN_FeeReceipts_GetUnpaidInvoices]
+    @Search             NVARCHAR(200) = NULL,
+    @LocationId         INT           = NULL,
+    @AllowedLocationIds NVARCHAR(MAX) = NULL,
+    @Top                INT           = 200
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    IF @Top IS NULL OR @Top <= 0 SET @Top = 200;
+    IF @Top > 500 SET @Top = 500;
+
+    DECLARE @AllowedLocs TABLE (LocId INT PRIMARY KEY);
+    IF @AllowedLocationIds IS NOT NULL
+        INSERT INTO @AllowedLocs (LocId)
+        SELECT DISTINCT TRY_CAST(LTRIM(RTRIM(value)) AS INT)
+        FROM STRING_SPLIT(@AllowedLocationIds, ',')
+        WHERE TRY_CAST(LTRIM(RTRIM(value)) AS INT) > 0;
+
+    DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+    -- CMB_54: a search that is a booking number ("592" or "#592") also finds every invoice that bills that booking, combined ones included.
+    DECLARE @SearchBooking INT = CASE WHEN LTRIM(RTRIM(REPLACE(ISNULL(@Search, N''), N'#', N''))) LIKE N'[1-9]%'
+                                        AND LTRIM(RTRIM(REPLACE(@Search, N'#', N''))) NOT LIKE N'%[^0-9]%'
+                                       THEN TRY_CAST(LTRIM(RTRIM(REPLACE(@Search, N'#', N''))) AS INT) END;
+    DECLARE @UnPaidId    INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Un Paid' ORDER BY Id), 61);
+    DECLARE @PaidId      INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Paid' ORDER BY Id), 62);
+    DECLARE @PartialId   INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Partial' ORDER BY Id), 12);
+    DECLARE @OverdueId   INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Challan Expire' ORDER BY Id), 63);
+    DECLARE @CancelledId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);
+
+    SELECT TOP (@Top)
+        i.Id AS InvoiceId,
+        i.Id,
+        i.PublicId AS InvoiceIdGUID,
+        i.PublicId,
+        i.InvoiceNumber,
+        i.IssuedOn,
+        i.DueOn,
+        ROUND(i.GrandTotal, 2) AS GrandTotal,
+        ISNULL(ROUND(i.WHTAmount, 2), 0.00) AS WHTAmount,
+        n.NetReceivableAmount,
+        ISNULL(ROUND(i.PaidTotal, 2), 0.00) AS PaidTotal,
+        ROUND(n.NetReceivableAmount - ISNULL(i.PaidTotal, 0), 2) AS BalanceDue,
+        CASE 
+            WHEN ISNULL(i.PaidTotal, 0) > 0.005 THEN 12
+            WHEN i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today THEN @OverdueId
+            ELSE @UnPaidId
+        END AS StatusId,
+        CASE
+            WHEN ISNULL(i.PaidTotal, 0) > 0.005 THEN 'Partial'
+            WHEN i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today THEN 'Overdue'
+            ELSE 'Unpaid'
+        END AS StatusLabel,
+        CAST(ROUND(ISNULL(i.PaidTotal, 0), 2) AS DECIMAL(18,2)) AS AmountPaid,
+        CAST(ROUND(n.NetReceivableAmount - ISNULL(i.PaidTotal, 0), 2) AS DECIMAL(18,2)) AS BalanceAmount,
+        CASE
+            WHEN ISNULL(i.PaidTotal, 0) > 0.005 THEN 'Partial'
+            WHEN i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today THEN 'Overdue'
+            ELSE 'Unpaid'
+        END AS PaymentStatus,
+        CAST(CASE WHEN i.InvoiceTypeId = 6 OR ISNULL(i.WHTAmount, 0) > 0 THEN 0 ELSE 1 END AS BIT) AS AllowPartial,
+        c.FirstName,
+        c.LastName,
+        c.PhoneNumber,
+        c.PhoneNumber AS CustomerPhone,
+        c.Company,
+        c.Company AS CustomerCompany,
+        c.Code AS CustomerCode,
+        c.IdGUID AS CustomerIdGUID,
+        c.Email AS CustomerEmail,
+        COALESCE(NULLIF(LTRIM(RTRIM(c.Company)), ''), NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), u.Name, 'Customer') AS CustomerDisplayName,
+        COALESCE(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), NULLIF(LTRIM(RTRIM(c.Company)), ''), u.Name, 'Customer') AS CustomerName,
+        CONCAT(COALESCE(NULLIF(LTRIM(RTRIM(c.Company)), ''), NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), u.Name, 'Customer'), ' - ', ISNULL(c.Code, 'WN-N/A'), ' - ', i.InvoiceNumber) AS DisplayName,
+        ISNULL(i.AdvanceRentMonths, 0)         AS AdvanceRentMonths,
+        ISNULL(i.SecurityDepositMonths, 0)     AS SecurityDepositMonths,
+        ISNULL(i.BillingPeriodMonths, 1)       AS BillingPeriodMonths,
+        i.BillingPeriodStart,
+        i.BillingPeriodEnd,
+        ISNULL(i.RoomRentExclTax, 0)           AS RoomRentExclTax,
+        ISNULL(i.ServiceCharges, 0)            AS ServiceCharges,
+        ISNULL(i.TaxOnServiceCharges, 0)       AS TaxOnServiceCharges,
+        ISNULL(i.WHTRate, 0)                  AS WHTRate,
+        ISNULL(i.SecurityDepositAmount, 0)    AS SecurityDepositAmount,
+        i.InvoiceTypeId,
+        i.CurrencyCode,
+        i.BookingId,
+        i.UserId,
+        x.LocationId                          AS LocationId,
+        loc.Name                              AS LocationName,
+        loc.CompanyId,
+        loc.BranchId,
+        bn.BookingNumbers
+    FROM dbo.WN_Invoices i WITH (NOLOCK)
+    CROSS APPLY (
+        SELECT CAST(
+            CASE
+                WHEN i.InvoiceTypeId = 6 OR ISNULL(i.WHTAmount, 0) > 0
+                THEN ISNULL(i.GrandTotal, 0) - CASE
+                    WHEN ISNULL(i.WHTAmount, 0) > 0 THEN i.WHTAmount
+                    WHEN ISNULL(i.WHTRate, 0) > 0 THEN ROUND(ISNULL(i.GrandTotal, 0) * (i.WHTRate / 100.0), 4)
+                    ELSE 0
+                END
+                ELSE ISNULL(i.GrandTotal, 0)
+            END AS DECIMAL(18,4)
+        ) AS NetReceivableAmount
+    ) n
+    LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
+    OUTER APPLY (SELECT TOP 1 cu.Code, cu.FirstName, cu.LastName, cu.PhoneNumber, cu.Company, cu.IdGUID, cu.Email
+                   FROM dbo.WN_Customers cu WITH (NOLOCK)
+                  WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode)
+                     OR cu.UserId = i.UserId
+                  ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id) c
+    LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = i.UserId
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    CROSS APPLY (SELECT COALESCE(i.LocationId, s.LocationId, u.LocationId) AS LocationId) x
+    LEFT JOIN dbo.WN_Locations loc WITH (NOLOCK) ON loc.Id = x.LocationId
+    -- CMB_54: every booking the invoice bills, from the view: "592, 598" for a combined invoice, else the booking's own number.
+    OUTER APPLY (
+        SELECT STUFF((SELECT N', ' + CAST(v.BookingId AS NVARCHAR(12))
+                      FROM dbo.WN_vw_InvoiceBookings v WITH (NOLOCK)
+                      WHERE v.Id = i.Id
+                      ORDER BY v.BookingId
+                      FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, N'') AS BookingNumbers
+    ) bn
+    WHERE i.StatusId <> 40
+      AND ISNULL(i.StatusId, 0) NOT IN (5, @CancelledId)
+      AND ROUND(n.NetReceivableAmount - ISNULL(i.PaidTotal, 0), 2) > 0.005
+      AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus = 'Approved')
+      AND ISNULL(i.ApprovalStatus, '') NOT IN ('PendingApproval', 'Rejected')
+      AND (@LocationId IS NULL OR x.LocationId = @LocationId)
+      AND (@AllowedLocationIds IS NULL OR x.LocationId IN (SELECT LocId FROM @AllowedLocs))
+      AND (
+          @Search IS NULL
+          OR i.InvoiceNumber LIKE '%' + @Search + '%'
+          OR c.Code LIKE '%' + @Search + '%'
+          OR c.FirstName LIKE '%' + @Search + '%'
+          OR c.LastName LIKE '%' + @Search + '%'
+          OR c.Company LIKE '%' + @Search + '%'
+          OR u.Name LIKE '%' + @Search + '%'
+          OR (@SearchBooking IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.WN_vw_InvoiceBookings v WITH (NOLOCK) WHERE v.Id = i.Id AND v.BookingId = @SearchBooking))   -- CMB_54
+      )
+    ORDER BY i.DueOn ASC, i.Id ASC;
+END;
+GO

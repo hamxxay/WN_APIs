@@ -13,6 +13,7 @@ using Microsoft.Extensions.Options;
 using WorkNest.Application.DTOs.Agreement;
 using WorkNest.Application.Interfaces;
 using WorkNest.Application.Services;
+using WorkNest.Application.Services.CombinedInvoices;
 using WorkNest.API.Extensions;
 using WorkNest.API.Filters;
 using WorkNest.Common.Configurations;
@@ -229,12 +230,7 @@ namespace WorkNest.API.Controllers
                 int? actorId = await ResolveActorIdAsync();
                 var result = await _agreement.MarkAgreementSignedAsync(id, actorId, req?.Note, existing.SignedDate ?? _clock.Today);
 
-                return Ok(new
-                {
-                    isSuccessful = true,
-                    data = result,
-                    message = "Agreement marked as Signed. Booking created and confirmed."
-                });
+                return Ok(await SignedAnswerAsync(result, "Agreement marked as Signed. Booking created and confirmed."));
             }
             catch (ProviderSignatureRequiredException ex)
             {
@@ -746,12 +742,7 @@ namespace WorkNest.API.Controllers
                 int? actorId = await ResolveActorIdAsync();
                 var result = await _agreement.MarkAgreementSignedAsync(id, actorId, note, date);
 
-                return Ok(new
-                {
-                    isSuccessful = true,
-                    data = result,
-                    message = $"Signed agreement saved. Booking #{result.BookingId} created, dated {date:d MMM yyyy}."
-                });
+                return Ok(await SignedAnswerAsync(result, $"Signed agreement saved. Booking #{result.BookingId} created, dated {date:d MMM yyyy}."));
             }
             catch (ProviderSignatureRequiredException ex)
             {
@@ -765,6 +756,24 @@ namespace WorkNest.API.Controllers
             {
                 return StatusCode(500, new { isSuccessful = false, message = ex.Message });
             }
+        }
+
+        /// <summary>
+        /// The answer of the two staff paths that make a booking from a signed agreement: { isSuccessful, data, message } as before, plus, when
+        /// the combined-invoice scripts have run (CMB 3.1), whether the new booking's monthly invoice will be combined with the customer's
+        /// other bookings: combinedWith and combinedFrom, or notCombinedReason, and combinedInvoiceMessage. Worked out after the booking was
+        /// dated on the agreement. Only an answer: a failure is logged and the booking stands.
+        /// </summary>
+        private async Task<Dictionary<string, object?>> SignedAnswerAsync(AgreementResponseDto result, string message)
+        {
+            var answer = new Dictionary<string, object?> { ["isSuccessful"] = true, ["data"] = result, ["message"] = message };
+            var forecaster = HttpContext?.RequestServices.GetService<ICombinedInvoiceForecaster>();
+            if (forecaster != null && result.BookingId is int bookingId && bookingId > 0)
+            {
+                try { CombinedInvoiceForecaster.PutInto(answer, await forecaster.ForecastAsync(bookingId, HttpContext?.RequestAborted ?? default)); }
+                catch (Exception ex) { _logger.LogWarning(ex, "Booking {BookingId}: the combined-invoice forecast failed; the booking was made.", bookingId); }
+            }
+            return answer;
         }
 
         /// <summary>Validates and stores a signed agreement PDF; records its path on the agreement.</summary>

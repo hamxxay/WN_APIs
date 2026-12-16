@@ -1,0 +1,281 @@
+-- =====================================================================================================================
+-- CMB_42 Combined invoice: dbo.WN_Invoice_PostCombinedVoucher(@InvoiceId, @CreatedById)   (build plan step 2.4)
+--   Posts the voucher of a combined invoice: an invoice with share rows in dbo.WN_InvoiceBookings (CMB_01). The builder (2.5)
+--   makes the invoice with WN_Invoices_Insert @PostToLedger = 0, writes the shares, then calls this in the same transaction.
+--   WN_Invoices_Insert itself is NOT changed.
+--
+--   Posts exactly like step D of WN_Invoices_Insert (SAC400 text, read 15 Dec 2026): the same Vouchers_Insert, Ledgers_Insert
+--   and CustomerLedger_Insert calls, the same voucher type rule (2 for a WHT invoice, otherwise 1), the same description
+--   formats ("<account title> - <head> - <invoice no> - <customer name> - <customer code>"), Status = 1, VoucherId on the invoice.
+--     Debit  : the receivable, once, for the invoice total. The receivable is the header booking's (WN_Invoices.BookingId),
+--              from dbo.WN_Invoice_ResolveAccounts (CMB_40) on the invoice date. Every share's booking must resolve to the
+--              same receivable (the combining rules guarantee it; checked again here).
+--     Credits: per share, RoomRentExclTax to its rent head, ServiceCharge to its services income head, Tax to its sales tax
+--              head (the heads the builder stored on the share). One line per booking per head, even when two bookings use the
+--              same account (16 Dec 2026), with "Booking #<id> <space>" in the description; in step D's order: rent lines, then
+--              services income, then sales tax; inside a head, by the share's SortOrder.
+--              A line is posted only when its amount is above 0, as step D.
+--     Customer ledger: one debit for the invoice total.
+--   Rounding: as step 11 of WN_Invoices_Insert, per share: when RoomRentExclTax + ServiceCharge + Tax differs from the share's
+--   Total by 1.00 or less the share's rent takes the difference; by more it is an error.
+--   Refused with an error before anything is written. As in WN_Invoices_Insert (XACT_ABORT ON), the error leaves the caller's
+--   transaction uncommittable (XACT_STATE -1): the builder can only roll back the whole invoice. Refused when:
+--     the invoice is missing, has no shares, or already has a voucher; the header booking is not one of the shares;
+--     a deposit on the invoice (a combined invoice never carries one); the shares' totals do not add up to GrandTotal;
+--     a share's amounts are off by more than 1.00; a head with an amount has no account; the share bookings resolve to
+--     different receivables; LocationId / CompanyId / BranchId cannot be resolved; debits do not equal credits.
+--   GrandTotal of 0 or less: no voucher, as step D.
+--   Withholding tax: as step D, a WHT invoice (header booking SendWHTInvoice = 1 and a rate between 0 and 100) debits its
+--   total to the receivable with voucher type 2. The shares must already hold the grossed-up amounts (builder, 2.5).
+--
+-- RUN: SAC400 first. Run with QUOTED_IDENTIFIER ON (SSMS / DBeaver default; sqlcmd needs -I). Safe to run again.
+-- Undo: DROP PROCEDURE dbo.WN_Invoice_PostCombinedVoucher;  (nothing calls it until step 2.5)
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE dbo.WN_Invoice_PostCombinedVoucher
+    @InvoiceId   INT,
+    @CreatedById INT = NULL,
+    @VoucherId   INT = NULL OUTPUT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+    DECLARE @InitialTranCount INT = @@TRANCOUNT, @Saved BIT = 0;   -- @Saved: the savepoint exists (checks fail before it is set)
+
+    BEGIN TRY
+        -- ---- the invoice --------------------------------------------------------------------------------------------------
+        DECLARE @InvoiceNumber NVARCHAR(50), @IssuedOn DATETIME, @GrandTotal DECIMAL(18, 4), @HeaderBookingId INT, @UserId INT,
+                @SecAmt DECIMAL(18, 4), @ExistingVoucherId INT;
+        SELECT @InvoiceNumber = i.InvoiceNumber, @IssuedOn = i.IssuedOn, @GrandTotal = ISNULL(i.GrandTotal, 0), @HeaderBookingId = i.BookingId,
+               @UserId = i.UserId, @SecAmt = ISNULL(i.SecurityDepositAmount, 0), @ExistingVoucherId = i.VoucherId
+        FROM dbo.WN_Invoices i WITH (UPDLOCK, HOLDLOCK)
+        WHERE i.Id = @InvoiceId;
+
+        IF @InvoiceNumber IS NULL
+            RAISERROR('Invoice %d does not exist.', 16, 1, @InvoiceId);
+        IF NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings WHERE InvoiceId = @InvoiceId)
+            RAISERROR('Invoice %s has no booking shares, so it is not a combined invoice.', 16, 1, @InvoiceNumber);
+        IF @ExistingVoucherId IS NOT NULL
+           OR EXISTS (SELECT 1 FROM dbo.Vouchers WITH (NOLOCK) WHERE RefId = @InvoiceId AND RefNo = @InvoiceNumber)
+            RAISERROR('Invoice %s already has a voucher.', 16, 1, @InvoiceNumber);
+        IF NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings WHERE InvoiceId = @InvoiceId AND BookingId = @HeaderBookingId)
+            RAISERROR('The header booking of invoice %s is not one of its shares.', 16, 1, @InvoiceNumber);
+        IF @SecAmt > 0
+            RAISERROR('Invoice %s carries a security deposit; a combined invoice never does.', 16, 1, @InvoiceNumber);
+
+        IF @GrandTotal <= 0
+        BEGIN
+            SET @VoucherId = NULL;
+            RETURN 0;   -- as step D: nothing to post
+        END
+
+        DECLARE @SharesTotal DECIMAL(18, 4) = (SELECT SUM(Total) FROM dbo.WN_InvoiceBookings WHERE InvoiceId = @InvoiceId);
+        IF ABS(@SharesTotal - @GrandTotal) > 0.005
+        BEGIN
+            DECLARE @SharesStr VARCHAR(30) = CAST(@SharesTotal AS VARCHAR(30)), @GrandStr VARCHAR(30) = CAST(@GrandTotal AS VARCHAR(30));
+            RAISERROR('The booking shares of invoice %s add up to %s, not to its total %s.', 16, 1, @InvoiceNumber, @SharesStr, @GrandStr);
+        END
+
+        -- ---- the shares, with step 11's rounding per share --------------------------------------------------------------------
+        DECLARE @Share TABLE (BookingId INT PRIMARY KEY, SortOrder INT, RoomRent DECIMAL(18, 4), Service DECIMAL(18, 4), Tax DECIMAL(18, 4),
+                              Total DECIMAL(18, 4), RentAccountId INT, ServicesIncomeId INT, SalesTaxId INT);
+        INSERT INTO @Share (BookingId, SortOrder, RoomRent, Service, Tax, Total, RentAccountId, ServicesIncomeId, SalesTaxId)
+        SELECT BookingId, SortOrder, RoomRentExclTax, ServiceCharge, Tax, Total, NULLIF(RentAccountId, 0), NULLIF(ServicesIncomeId, 0), NULLIF(SalesTaxId, 0)
+        FROM dbo.WN_InvoiceBookings
+        WHERE InvoiceId = @InvoiceId;
+
+        DECLARE @BadShare INT = (SELECT TOP 1 BookingId FROM @Share WHERE ABS(Total - (RoomRent + Service + Tax)) > 1.00 ORDER BY SortOrder);
+        IF @BadShare IS NOT NULL
+            RAISERROR('The share of booking %d on invoice %s: rent + service charge + tax do not make its total.', 16, 1, @BadShare, @InvoiceNumber);
+        UPDATE @Share SET RoomRent = RoomRent + (Total - (RoomRent + Service + Tax))
+        WHERE Total <> RoomRent + Service + Tax AND RoomRent > 0;
+        UPDATE @Share SET Service = Service + (Total - (RoomRent + Service + Tax))
+        WHERE Total <> RoomRent + Service + Tax AND RoomRent <= 0 AND Service > 0;
+        UPDATE @Share SET RoomRent = RoomRent + (Total - (RoomRent + Service + Tax))
+        WHERE Total <> RoomRent + Service + Tax;
+
+        SET @BadShare = (SELECT TOP 1 BookingId FROM @Share WHERE (RoomRent > 0 AND RentAccountId IS NULL) OR (Service > 0 AND ServicesIncomeId IS NULL)
+                                                              OR (Tax > 0 AND SalesTaxId IS NULL) ORDER BY SortOrder);
+        IF @BadShare IS NOT NULL
+            RAISERROR('The share of booking %d on invoice %s has an amount without a ledger account.', 16, 1, @BadShare, @InvoiceNumber);
+
+        -- ---- the receivable: the header booking's, and every share booking's must be the same -------------------------------
+        DECLARE @OnDate DATE = CAST(@IssuedOn AS DATE);
+        DECLARE @ARAccountId INT = (SELECT AccountReceivableId FROM dbo.WN_Invoice_ResolveAccounts(@HeaderBookingId, @OnDate));
+        IF @ARAccountId IS NULL
+            RAISERROR('No Accounts Receivable GL account for the header booking of invoice %s.', 16, 1, @InvoiceNumber);
+        IF EXISTS (SELECT 1 FROM @Share s OUTER APPLY dbo.WN_Invoice_ResolveAccounts(s.BookingId, @OnDate) f
+                   WHERE ISNULL(f.AccountReceivableId, -1) <> @ARAccountId)
+            RAISERROR('The bookings on invoice %s post to different receivable accounts; they cannot share one invoice.', 16, 1, @InvoiceNumber);
+
+        -- ---- customer, creator, location (WN_Invoices_Insert steps 3, 8 and 9 for the header booking) -----------------------
+        DECLARE @CustomerCode NVARCHAR(50) = NULL;
+        SELECT TOP 1 @CustomerCode = CustomerCode FROM dbo.WN_Bookings WITH (NOLOCK)
+        WHERE Id = @HeaderBookingId AND CustomerCode IS NOT NULL AND LTRIM(RTRIM(CustomerCode)) <> '';
+        IF (@CustomerCode IS NULL OR @CustomerCode = '')
+            SELECT TOP 1 @CustomerCode = bd.CustomerCode
+            FROM dbo.WN_BookingDetails bd WITH (NOLOCK) JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
+            WHERE b.Id = @HeaderBookingId AND bd.CustomerCode IS NOT NULL AND LTRIM(RTRIM(bd.CustomerCode)) <> '';
+        IF (@CustomerCode IS NULL OR @CustomerCode = '') AND @UserId IS NOT NULL
+            SELECT TOP 1 @CustomerCode = Code FROM dbo.WN_Customers WITH (NOLOCK)
+            WHERE UserId = @UserId AND Code IS NOT NULL AND LTRIM(RTRIM(Code)) <> '';
+        IF (@CustomerCode IS NULL OR @CustomerCode = '') AND @UserId IS NOT NULL
+            SELECT TOP 1 @CustomerCode = c.Code FROM dbo.WN_Customers c WITH (NOLOCK) JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Email = c.Email
+            WHERE u.Id = @UserId AND c.Code IS NOT NULL AND LTRIM(RTRIM(c.Code)) <> '';
+        IF (@CustomerCode IS NULL OR @CustomerCode = '') AND @UserId IS NOT NULL
+            SELECT TOP 1 @CustomerCode = cv.Code FROM dbo.CustomersVendors cv WITH (NOLOCK) JOIN dbo.WN_Users u WITH (NOLOCK) ON cv.Email = u.Email
+            WHERE u.Id = @UserId AND cv.Code IS NOT NULL AND LTRIM(RTRIM(cv.Code)) <> '';
+
+        IF @CreatedById IS NULL SET @CreatedById = @UserId;
+        IF @CreatedById IS NULL SELECT TOP 1 @CreatedById = Id FROM dbo.WN_Users WITH (NOLOCK) ORDER BY Id ASC;
+
+        DECLARE @LocationId INT = NULL, @CompanyId INT = NULL, @BranchId INT = NULL;
+        SELECT TOP 1 @LocationId = s.LocationId FROM dbo.WN_Bookings b WITH (NOLOCK) JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+        WHERE b.Id = @HeaderBookingId;
+        IF @LocationId IS NULL AND @UserId IS NOT NULL
+            SELECT TOP 1 @LocationId = s.LocationId FROM dbo.WN_Bookings b WITH (NOLOCK) JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+            WHERE b.UserId = @UserId ORDER BY b.Id DESC;
+        IF @LocationId IS NOT NULL
+            SELECT TOP 1 @CompanyId = CompanyId, @BranchId = BranchId FROM dbo.WN_Locations WITH (NOLOCK) WHERE Id = @LocationId;
+        IF @LocationId IS NULL OR @CompanyId IS NULL OR @BranchId IS NULL
+            RAISERROR('Unable to resolve LocationId, CompanyId, or BranchId for invoice ledger posting.', 16, 1);
+
+        -- ---- WHT (step 12, "Check if booking is WHT invoice") ----------------------------------------------------------------
+        DECLARE @IsWhtInvoice BIT = 0, @BkSendWht BIT = 0, @BkWhtRate DECIMAL(9, 4) = NULL;
+        SELECT @BkSendWht = ISNULL(SendWhtInvoice, 0), @BkWhtRate = dbo.WN_WHTaxRate_Resolve(WHTaxId)
+        FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @HeaderBookingId;
+        IF @BkSendWht = 1 AND @BkWhtRate > 0 AND @BkWhtRate < 100 SET @IsWhtInvoice = 1;
+        DECLARE @PostVoucherTypeId TINYINT = CASE WHEN @IsWhtInvoice = 1 THEN 2 ELSE 1 END;
+
+        -- ---- the lines -------------------------------------------------------------------------------------------------------
+        -- One credit line per booking per head (user, 16 Dec 2026: the ledger shows which booking each amount is for), even when two
+        -- bookings use the same account; the description names the booking and its space. Order: rent lines, then services income,
+        -- then sales tax; inside a head by the share's SortOrder (the invoice's booking order).
+        DECLARE @Line TABLE (Seq INT IDENTITY(1, 1), Head TINYINT, AccountId INT, Amount DECIMAL(18, 4), BookingId INT, SpaceName NVARCHAR(200));   -- Head 1 rent, 2 services, 3 tax
+        INSERT INTO @Line (Head, AccountId, Amount, BookingId, SpaceName)
+        SELECT h.Head, h.AccountId, h.Amount, h.BookingId, NULLIF(LTRIM(RTRIM(sp.Name)), '')
+        FROM (
+            SELECT 1 AS Head, RentAccountId AS AccountId, RoomRent AS Amount, SortOrder, BookingId FROM @Share WHERE RoomRent > 0
+            UNION ALL SELECT 2, ServicesIncomeId, Service, SortOrder, BookingId FROM @Share WHERE Service > 0
+            UNION ALL SELECT 3, SalesTaxId, Tax, SortOrder, BookingId FROM @Share WHERE Tax > 0
+        ) h
+        LEFT JOIN dbo.WN_Bookings bk WITH (NOLOCK) ON bk.Id = h.BookingId
+        LEFT JOIN dbo.WN_Spaces sp WITH (NOLOCK) ON sp.Id = bk.SpaceId
+        ORDER BY h.Head, h.SortOrder, h.BookingId;
+
+        DECLARE @TotalCredits DECIMAL(18, 4) = (SELECT ISNULL(SUM(Amount), 0) FROM @Line);
+        IF ABS(@GrandTotal - @TotalCredits) > 0.005
+        BEGIN
+            DECLARE @DebitsStr VARCHAR(30) = CAST(@GrandTotal AS VARCHAR(30)), @CreditsStr VARCHAR(30) = CAST(@TotalCredits AS VARCHAR(30));
+            RAISERROR('Combined invoice voucher does not balance: debits %s, credits %s.', 16, 1, @DebitsStr, @CreditsStr);
+        END
+
+        -- ---- customer vendor and names (step D) ------------------------------------------------------------------------------
+        DECLARE @CustomerVendorId INT = NULL;
+        IF @CustomerCode IS NOT NULL AND @CustomerCode <> ''
+            SELECT TOP 1 @CustomerVendorId = Id FROM dbo.CustomersVendors WITH (NOLOCK) WHERE Code = @CustomerCode ORDER BY Id DESC;
+        IF @CustomerVendorId IS NULL AND @UserId IS NOT NULL
+            SELECT TOP 1 @CustomerVendorId = cv.Id FROM dbo.CustomersVendors cv WITH (NOLOCK) JOIN dbo.WN_Users u WITH (NOLOCK) ON cv.Email = u.Email
+            WHERE u.Id = @UserId AND cv.Email IS NOT NULL AND cv.Email <> '' ORDER BY cv.Id DESC;
+
+        DECLARE @GL_CustomerCode NVARCHAR(50) = NULLIF(LTRIM(RTRIM(@CustomerCode)), ''), @GL_CustomerName NVARCHAR(255) = NULL;
+        IF @GL_CustomerCode IS NOT NULL
+            SELECT TOP 1 @GL_CustomerName = CASE WHEN c.Company IS NOT NULL AND LTRIM(RTRIM(c.Company)) <> '' THEN LTRIM(RTRIM(c.Company))
+                       ELSE NULLIF(LTRIM(RTRIM(CONCAT_WS(' ', NULLIF(LTRIM(RTRIM(c.FirstName)), ''), NULLIF(LTRIM(RTRIM(c.LastName)), '')))), '') END
+            FROM dbo.WN_Customers c WITH (NOLOCK) WHERE c.Code = @GL_CustomerCode;
+        IF (@GL_CustomerName IS NULL OR @GL_CustomerCode IS NULL)
+            SELECT TOP 1
+                @GL_CustomerCode = COALESCE(@GL_CustomerCode, NULLIF(LTRIM(RTRIM(c.Code)), ''), NULLIF(LTRIM(RTRIM(b.CustomerCode)), '')),
+                @GL_CustomerName = COALESCE(@GL_CustomerName, CASE WHEN c.Company IS NOT NULL AND LTRIM(RTRIM(c.Company)) <> '' THEN LTRIM(RTRIM(c.Company))
+                       ELSE NULLIF(LTRIM(RTRIM(CONCAT_WS(' ', NULLIF(LTRIM(RTRIM(c.FirstName)), ''), NULLIF(LTRIM(RTRIM(c.LastName)), '')))), '') END)
+            FROM dbo.WN_Bookings b WITH (NOLOCK)
+            LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON (c.Code = b.CustomerCode OR (b.CustomerCode IS NULL AND c.UserId = b.UserId))
+            WHERE b.Id = @HeaderBookingId;
+        IF (@GL_CustomerName IS NULL OR @GL_CustomerCode IS NULL) AND @UserId IS NOT NULL
+            SELECT TOP 1
+                @GL_CustomerCode = COALESCE(@GL_CustomerCode, NULLIF(LTRIM(RTRIM(c.Code)), '')),
+                @GL_CustomerName = COALESCE(@GL_CustomerName, CASE WHEN c.Company IS NOT NULL AND LTRIM(RTRIM(c.Company)) <> '' THEN LTRIM(RTRIM(c.Company))
+                       ELSE NULLIF(LTRIM(RTRIM(CONCAT_WS(' ', NULLIF(LTRIM(RTRIM(c.FirstName)), ''), NULLIF(LTRIM(RTRIM(c.LastName)), '')))), '') END)
+            FROM dbo.WN_Customers c WITH (NOLOCK) WHERE c.UserId = @UserId;
+        IF (@GL_CustomerName IS NULL OR @GL_CustomerCode IS NULL) AND @CustomerVendorId IS NOT NULL
+            SELECT TOP 1 @GL_CustomerCode = COALESCE(@GL_CustomerCode, NULLIF(LTRIM(RTRIM(Code)), '')),
+                         @GL_CustomerName = COALESCE(@GL_CustomerName, NULLIF(LTRIM(RTRIM(Name)), ''))
+            FROM dbo.CustomersVendors WITH (NOLOCK) WHERE Id = @CustomerVendorId;
+        IF @GL_CustomerName IS NULL AND @UserId IS NOT NULL
+            SELECT TOP 1 @GL_CustomerName = NULLIF(LTRIM(RTRIM(Name)), '') FROM dbo.WN_Users WITH (NOLOCK) WHERE Id = @UserId;
+
+        -- ---- post ------------------------------------------------------------------------------------------------------------
+        IF @InitialTranCount = 0
+            BEGIN TRANSACTION;
+        ELSE
+        BEGIN
+            SAVE TRANSACTION CmbVoucher_Save;
+            SET @Saved = 1;
+        END
+
+        DECLARE @VoucherTable TABLE (Id INT, Code VARCHAR(50));
+        DECLARE @VoucherShortGUID VARCHAR(50) = CONVERT(VARCHAR(50), NEWID());
+        INSERT INTO @VoucherTable (Id, Code)
+        EXEC dbo.Vouchers_Insert
+            @TypeId = @PostVoucherTypeId, @TransDate = @IssuedOn, @TotalAmount = @GrandTotal, @CompanyId = @CompanyId,
+            @CreatedById = @CreatedById, @ShortGUID = @VoucherShortGUID, @RefNo = @InvoiceNumber, @RefId = @InvoiceId,
+            @BranchId = @BranchId, @FundMangId = NULL, @CreatedByBranchId = @BranchId, @CreatedByCompanyId = @CompanyId;
+        SELECT TOP 1 @VoucherId = Id FROM @VoucherTable;
+        IF @VoucherId IS NULL OR @VoucherId <= 0
+            RAISERROR('Failed to create Voucher record for invoice %s', 16, 1, @InvoiceNumber);
+        UPDATE dbo.Vouchers SET Status = 1 WHERE Id = @VoucherId;
+        UPDATE dbo.WN_Invoices SET VoucherId = @VoucherId WHERE Id = @InvoiceId;
+
+        DECLARE @TitleAR NVARCHAR(150) = (SELECT NULLIF(LTRIM(RTRIM(Description)), '') FROM dbo.AccountsCOA WITH (NOLOCK) WHERE Id = @ARAccountId);
+        DECLARE @DescAR VARCHAR(500) = LEFT(CONCAT_WS(' - ', @TitleAR, 'Accounts Receivable', @InvoiceNumber, @GL_CustomerName, @GL_CustomerCode), 500);
+        DECLARE @DescCustLedger VARCHAR(500) = LEFT(CONCAT_WS(' - ', @TitleAR, 'Accounts Receivable', @InvoiceNumber), 500);
+
+        -- (a) Accounts Receivable (DEBIT), once for the invoice total
+        EXEC dbo.Ledgers_Insert @VoucherId = @VoucherId, @AccountId = @ARAccountId, @Description = @DescAR, @ProjectId = NULL,
+            @Debit = @GrandTotal, @Credit = 0.0000, @VehicleId = NULL, @ConstructionProjectActiveId = NULL;
+
+        -- (b)-(d) Rent, Services Income, Sales Tax (CREDIT), one line per booking per head:
+        --   "<account title> - Rent - Booking #592 Office 345 - <invoice no> - <customer name> - <customer code>"
+        DECLARE @Seq INT = 1, @MaxSeq INT = (SELECT ISNULL(MAX(Seq), 0) FROM @Line), @Head TINYINT, @AccountId INT, @Amount DECIMAL(18, 4), @Desc VARCHAR(500),
+                @LineBooking INT, @LineSpace NVARCHAR(200);
+        WHILE @Seq <= @MaxSeq
+        BEGIN
+            SELECT @Head = Head, @AccountId = AccountId, @Amount = Amount, @LineBooking = BookingId, @LineSpace = SpaceName FROM @Line WHERE Seq = @Seq;
+            SET @Desc = LEFT(CONCAT_WS(' - ',
+                (SELECT NULLIF(LTRIM(RTRIM(Description)), '') FROM dbo.AccountsCOA WITH (NOLOCK) WHERE Id = @AccountId),
+                CASE @Head WHEN 1 THEN 'Rent' WHEN 2 THEN 'Services Income' ELSE 'Sales Tax' END,
+                CONCAT('Booking #', @LineBooking, CASE WHEN @LineSpace IS NULL THEN '' ELSE ' ' + @LineSpace END),
+                @InvoiceNumber, @GL_CustomerName, @GL_CustomerCode), 500);
+            EXEC dbo.Ledgers_Insert @VoucherId = @VoucherId, @AccountId = @AccountId, @Description = @Desc, @ProjectId = NULL,
+                @Debit = 0.0000, @Credit = @Amount, @VehicleId = NULL, @ConstructionProjectActiveId = NULL;
+            SET @Seq += 1;
+        END
+
+        -- Customer ledger (AR DEBIT), once
+        DECLARE @CustLedgerShortGUID VARCHAR(50) = CONVERT(VARCHAR(50), NEWID());
+        EXEC dbo.CustomerLedger_Insert
+            @Description = @DescCustLedger, @Debit = @GrandTotal, @Credit = 0.0000, @LedgerDate = @IssuedOn,
+            @CustomerVendorId = @CustomerVendorId, @AccountId = @ARAccountId, @Status = 1, @CreatedById = @CreatedById,
+            @ShortGUID = @CustLedgerShortGUID, @CompanyId = @CompanyId, @RefNo = @InvoiceNumber, @RefId = @InvoiceId,
+            @TypeId = @PostVoucherTypeId, @CreatedByBranchId = @BranchId, @CreatedByCompanyId = @CompanyId, @BranchId = @BranchId;
+        UPDATE dbo.CustomerLedger SET Status = 1 WHERE ShortGUID = @CustLedgerShortGUID;
+
+        -- Final balance check on what was written.
+        DECLARE @Dr DECIMAL(18, 4), @Cr DECIMAL(18, 4);
+        SELECT @Dr = SUM(Debit), @Cr = SUM(Credit) FROM dbo.Ledgers WHERE VoucherId = @VoucherId;
+        IF ABS(ISNULL(@Dr, 0) - ISNULL(@Cr, 0)) > 0.005 OR ABS(ISNULL(@Dr, 0) - @GrandTotal) > 0.005
+            RAISERROR('Combined invoice voucher for %s does not balance after posting.', 16, 1, @InvoiceNumber);
+
+        IF @InitialTranCount = 0 AND @@TRANCOUNT > 0
+            COMMIT TRANSACTION;
+        RETURN 0;
+    END TRY
+    BEGIN CATCH
+        IF @InitialTranCount = 0 AND @@TRANCOUNT > 0
+            ROLLBACK TRANSACTION;
+        ELSE IF @InitialTranCount > 0 AND @Saved = 1 AND XACT_STATE() = 1
+            ROLLBACK TRANSACTION CmbVoucher_Save;
+        DECLARE @ErrorMessage NVARCHAR(4000) = ERROR_MESSAGE(), @ErrorSeverity INT = ERROR_SEVERITY(), @ErrorState INT = ERROR_STATE();
+        RAISERROR(@ErrorMessage, @ErrorSeverity, @ErrorState);
+        RETURN -1;
+    END CATCH
+END;

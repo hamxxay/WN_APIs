@@ -117,7 +117,7 @@ namespace WorkNest.Application.Services
                 return ApiResponse.Ok(new CeoDiscountRecordsDto<CeoDiscountInvoiceDto>
                 {
                     Title = $"Invoices with a discount: {string.Join(", ", parts)}",
-                    Total = inv.Count,
+                    Total = InvoiceCount(inv),
                     DiscountTotal = discount,
                     BaseTotal = subTotal,
                     DiscountPct = Pct(discount, subTotal),
@@ -332,7 +332,7 @@ namespace WorkNest.Application.Services
                 NewDiscounted = BookingCount(fresh.Where(b => b.DiscountMonthly > 0)),
                 NewDiscountMonthly = fresh.Sum(b => b.DiscountMonthly),
                 InvoiceDiscount = invoices.Sum(i => i.Discount),
-                InvoicesDiscounted = invoices.Count,
+                InvoicesDiscounted = InvoiceCount(invoices),
                 InvoiceDiscountPaid = invoices.Where(i => i.Paid).Sum(i => i.Discount)
             };
         }
@@ -340,6 +340,10 @@ namespace WorkNest.Application.Services
         /// <summary>Stage 6 (multi-room): WN_Ceo_Discounts (MRQ_63_03) gives one row per room, so bookings are counted by distinct BookingId;
         /// money stays the sum of the rows. A single-room booking is one row, so its counts are unchanged.</summary>
         private static int BookingCount(IEnumerable<CeoDiscountBookingDto> rows) => rows.Select(b => b.BookingId).Distinct().Count();
+
+        /// <summary>Step 3.5 (combined invoice, CMB_57): WN_Ceo_Discounts gives a combined invoice one row per booking share, so invoices are
+        /// counted by distinct InvoiceId; money stays the sum of the shares. An ordinary invoice is one row, so its counts are unchanged.</summary>
+        private static int InvoiceCount(IEnumerable<CeoDiscountInvoiceDto> rows) => rows.Select(i => i.InvoiceId).Distinct().Count();
 
         private static CeoDiscountGroupDto Group(string? key, string name, string? role, IReadOnlyCollection<CeoDiscountBookingDto> rows)
         {
@@ -369,7 +373,7 @@ namespace WorkNest.Application.Services
                                ?? (id == null ? NoLocation : $"Location {id}");
                     var g = Group(id?.ToString(En), name, null, rows);
                     g.InvoiceDiscount = inv.Sum(i => i.Discount);
-                    g.InvoicesDiscounted = inv.Count;
+                    g.InvoicesDiscounted = InvoiceCount(inv);
                     return g;
                 })
                 .OrderBy(g => g.Key == null)

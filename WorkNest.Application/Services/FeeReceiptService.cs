@@ -342,6 +342,7 @@ namespace WorkNest.Application.Services
                 IsCustom = isCustom,
                 CurrencyCode = GetString(r, "CurrencyCode", "PKR"),
                 BookingId = GetIntOrNull(r, "BookingId"),
+                BookingNumbers = GetStringOrNull(r, "BookingNumbers"),
                 UserId = GetInt(r, "UserId"),
                 LocationId = GetIntOrNull(r, "LocationId"),
                 LocationName = GetStringOrNull(r, "LocationName"),

@@ -24,6 +24,11 @@ namespace WorkNest.Application.DTOs.Customer
         public int? CountryId { get; set; }
         public string? IdentificationDocumentTypeId { get; set; }
         /// <summary>
+        /// Update only (combined invoices, CMB 2.8): true = this customer's monthly invoices are never combined, one per booking.
+        /// Null = unchanged. Only staff who may change customer details can change it; it is sent to the database only when it changes.
+        /// </summary>
+        public bool? KeepInvoicesSeparate { get; set; }
+        /// <summary>
         /// Create only: staff saw the possible duplicates (CUS_04) and confirm this is a different person. False (the default)
         /// = a create that matches an existing customer on phone, CNIC, NTN, name or company is refused with the matches.
         /// </summary>

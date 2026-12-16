@@ -1,0 +1,171 @@
+CREATE     PROCEDURE dbo.WN_FeeReceipts_Void
+    -- FR_03: FR_02's void (reverses the payment and its accounting) + the invoice / custom-invoice location (10-11 Nov).
+    @ReceiptId          INT              = NULL,
+    @ReceiptGUID        UNIQUEIDENTIFIER = NULL,
+    @VoidReason         NVARCHAR(500),
+    @UpdatedById        INT,
+    @AllowedLocationIds NVARCHAR(MAX)    = NULL   -- NULL = every location
+AS
+BEGIN
+    -- FR_02 (on live's version): voiding takes the money back off the invoice and removes the accounting.
+    --   A receipt of a whole payment received month by month (MonthNo set): every active monthly receipt of the invoice
+    --   is voided (else WN_FeeReceipts_CreateDueMonthly would make the voided months again), and the payment it took
+    --   (InvoiceTotal - PreviousPaid on the receipt; the receipts' sum for older rows) comes off PaidTotal.
+    --   Any other receipt (a part payment): only it, and its amount comes off PaidTotal.
+    --   Their vouchers, ledger lines and customer ledger entries are removed (live left them, so a voided receipt stayed
+    --   in the accounts). The invoice becomes Un Paid (nothing left paid) or Partial (something still paid).
+    -- Errors are RAISERROR(..., 16, state): state 1 = rule broken (HTTP 400), 2 = not found (404),
+    -- 3 = outside the caller's locations (403). The API maps them by state.
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @AllowedLocs TABLE (LocId INT PRIMARY KEY);
+    IF @AllowedLocationIds IS NOT NULL
+        INSERT INTO @AllowedLocs (LocId)
+        SELECT DISTINCT TRY_CAST(LTRIM(RTRIM(value)) AS INT)
+        FROM STRING_SPLIT(@AllowedLocationIds, ',')
+        WHERE TRY_CAST(LTRIM(RTRIM(value)) AS INT) > 0;
+
+    DECLARE @UnPaidId    INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Un Paid' ORDER BY Id), 1);
+    DECLARE @PaidId      INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Paid' ORDER BY Id), 2);
+    DECLARE @PartialId   INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Partial' ORDER BY Id), 3);
+    DECLARE @OverdueId   INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Challan Expire' ORDER BY Id), 4);
+    DECLARE @CancelledId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);
+
+    DECLARE
+        @TargetReceiptId       INT,
+        @InvoiceGUID           UNIQUEIDENTIFIER,
+        @CurrentStatus         TINYINT,
+        @TargetMonthNo         INT,
+        @InvoiceId             INT,
+        @InvStatusId           INT,
+        @InvPaidTotal          DECIMAL(18,4),
+        @BookingId             INT,
+        @UserId                INT,
+        @LocationId            INT,
+        @Reverse               DECIMAL(18,4),
+        @NewPaid               DECIMAL(18,4),
+        @VoidedCount           INT = 0,
+        @InvoiceRestored       BIT = 0,
+        @AccessCardsNeedReview BIT = 0,
+        @Message               NVARCHAR(300);
+    DECLARE @Voided TABLE (Id INT PRIMARY KEY, Code VARCHAR(50), VoucherId INT NULL, TotalAmount DECIMAL(18,4), MonthNo INT NULL,
+                           InvoiceTotal DECIMAL(18,4) NULL, PreviousPaid DECIMAL(18,4) NULL, BalanceAfter DECIMAL(18,4) NULL);   -- FR_05
+
+    BEGIN TRY
+        IF @VoidReason IS NULL OR LTRIM(RTRIM(@VoidReason)) = ''
+            RAISERROR('A void reason is required.', 16, 1);
+
+        IF @ReceiptId IS NULL AND @ReceiptGUID IS NULL
+            RAISERROR('Receipt identifier is required.', 16, 1);
+
+        SELECT @TargetReceiptId = fr.Id, @InvoiceGUID = fr.InvoiceIdGUID
+        FROM dbo.WN_FeeReceipts fr WITH (NOLOCK)
+        WHERE (@ReceiptId IS NOT NULL AND fr.Id = @ReceiptId)
+           OR (@ReceiptId IS NULL AND fr.IdGUID = @ReceiptGUID);
+
+        IF @TargetReceiptId IS NULL
+            RAISERROR('Fee receipt not found.', 16, 2);
+
+        BEGIN TRANSACTION;
+
+        -- Same lock order as WN_FeeReceipts_Insert: invoice first, then receipt.
+        SELECT
+            @InvoiceId     = i.Id,
+            @InvStatusId   = ISNULL(i.StatusId, 0),
+            @InvPaidTotal  = ISNULL(i.PaidTotal, 0),
+            @BookingId     = i.BookingId,
+            @UserId        = i.UserId,
+            @LocationId    = i.LocationId
+        FROM dbo.WN_Invoices i WITH (UPDLOCK, HOLDLOCK)
+        WHERE i.PublicId = @InvoiceGUID;
+
+        SELECT @CurrentStatus = fr.Status, @TargetMonthNo = fr.MonthNo
+        FROM dbo.WN_FeeReceipts fr WITH (UPDLOCK, HOLDLOCK)
+        WHERE fr.Id = @TargetReceiptId;
+
+        IF @CurrentStatus IS NULL
+            RAISERROR('Fee receipt not found.', 16, 2);
+
+        SELECT @LocationId = COALESCE(@LocationId, ci.LocationId, s.LocationId, u.LocationId)
+        FROM (SELECT 1 AS One) z
+        LEFT JOIN dbo.WN_CustomInvoices ci WITH (NOLOCK) ON ci.InvoiceId = @InvoiceId
+        LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = @BookingId
+        LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+        LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = @UserId;
+
+        IF @AllowedLocationIds IS NOT NULL
+           AND (@LocationId IS NULL OR NOT EXISTS (SELECT 1 FROM @AllowedLocs WHERE LocId = @LocationId))
+            RAISERROR('You are not authorized to void receipts for invoices outside your assigned location(s).', 16, 3);
+
+        IF @CurrentStatus = 0
+            RAISERROR('Fee receipt is already void.', 16, 1);
+
+        -- The receipts to void: a monthly payment's receipts (MonthNo set) all together; otherwise only this one.
+        INSERT INTO @Voided (Id, Code, VoucherId, TotalAmount, MonthNo, InvoiceTotal, PreviousPaid, BalanceAfter)
+        SELECT fr.Id, fr.Code, fr.VoucherId, ISNULL(fr.TotalAmount, 0), fr.MonthNo, fr.InvoiceTotal, fr.PreviousPaid, fr.BalanceAfter
+        FROM dbo.WN_FeeReceipts fr WITH (UPDLOCK, HOLDLOCK)
+        WHERE fr.Status = 1
+          AND (fr.Id = @TargetReceiptId
+               OR (@TargetMonthNo IS NOT NULL AND fr.InvoiceIdGUID = @InvoiceGUID AND fr.MonthNo IS NOT NULL));
+        SET @VoidedCount = (SELECT COUNT(*) FROM @Voided);
+
+        -- The money the voided receipt(s) took onto the invoice.
+        SET @Reverse = CASE
+            WHEN @TargetMonthNo IS NULL THEN (SELECT TotalAmount FROM @Voided WHERE Id = @TargetReceiptId)
+            ELSE ISNULL((SELECT TOP 1 v.InvoiceTotal - ISNULL(v.PreviousPaid, 0) - ISNULL(v.BalanceAfter, 0) FROM @Voided v
+                          WHERE v.MonthNo = 1 AND v.InvoiceTotal IS NOT NULL ORDER BY v.Id),
+                        (SELECT SUM(TotalAmount) FROM @Voided))
+        END;
+
+        DELETE l FROM dbo.Ledgers l JOIN @Voided v ON v.VoucherId = l.VoucherId;
+        DELETE vc FROM dbo.Vouchers vc JOIN @Voided v ON v.VoucherId = vc.Id;
+        DELETE cl FROM dbo.CustomerLedger cl JOIN @Voided v ON cl.RefId = v.Id AND cl.RefNo = v.Code;
+
+        UPDATE fr
+        SET Status      = 0,   -- 0 = Void
+            VoidReason  = LTRIM(RTRIM(@VoidReason)),
+            UpdatedById = @UpdatedById,
+            UpdatedOn   = SYSUTCDATETIME(),
+            VoucherId   = NULL
+        FROM dbo.WN_FeeReceipts fr
+        JOIN @Voided v ON v.Id = fr.Id;
+
+        -- The invoice: what is still paid after this, and its status (a cancelled invoice is left as it is).
+        IF @InvoiceId IS NOT NULL AND @InvStatusId NOT IN (5, @CancelledId)
+        BEGIN
+            SET @NewPaid = CASE WHEN @InvPaidTotal - ISNULL(@Reverse, 0) > 0 THEN @InvPaidTotal - ISNULL(@Reverse, 0) ELSE 0 END;
+            UPDATE dbo.WN_Invoices
+            SET PaidTotal = @NewPaid,
+                StatusId  = CASE WHEN @NewPaid = 0 THEN @UnPaidId ELSE @PartialId END
+            WHERE Id = @InvoiceId;
+            SET @InvoiceRestored = 1;
+        END;
+
+        -- Access cards: Insert set them Active when the invoice was paid in full; their earlier state is not stored, so
+        -- they are left as they are and flagged for review when the invoice is no longer paid.
+        IF @InvoiceRestored = 1 AND @InvStatusId IN (2, @PaidId) AND @BookingId IS NOT NULL AND @BookingId > 0
+           AND EXISTS (SELECT 1 FROM dbo.WN_AccessCards ac WITH (NOLOCK) WHERE ac.BookingId = @BookingId AND ac.Status = 1)
+            SET @AccessCardsNeedReview = 1;
+
+        COMMIT TRANSACTION;
+
+        SET @Message = CASE
+            WHEN @InvoiceRestored = 0 THEN 'Fee receipt voided. The invoice was not changed (it is cancelled).'
+            WHEN @NewPaid = 0 AND @VoidedCount > 1 THEN CONCAT('Payment voided: ', @VoidedCount, ' monthly receipts voided and invoice restored to unpaid.')
+            WHEN @NewPaid = 0 THEN 'Fee receipt voided successfully and invoice restored to unpaid.'
+            ELSE CONCAT('Fee receipt voided. The invoice is part-paid: PKR ', FORMAT(@NewPaid, 'N2'), ' still paid.') END;
+
+        SELECT
+            1                      AS IsSuccessful,
+            @Message               AS Message,
+            @TargetReceiptId       AS ReceiptId,
+            @InvoiceRestored       AS InvoiceRestored,
+            @AccessCardsNeedReview AS AccessCardsNeedReview,
+            @VoidedCount           AS VoidedCount;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        THROW;
+    END CATCH;
+END

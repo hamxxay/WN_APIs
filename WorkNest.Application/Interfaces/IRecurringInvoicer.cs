@@ -30,8 +30,10 @@ namespace WorkNest.Application.Interfaces
 
     /// <param name="FromSchedule">The invoice comes from (or was linked to) the booking's rent schedule.</param>
     /// <param name="ApprovalStatus">The approval status of an invoice that already existed (the procedure path).</param>
+    /// <param name="CombinedBookingIds">A combined invoice (Tasks/combined_invoice_build_plan.md 2.7): every booking on it; null for an invoice of one booking.</param>
     public sealed record RecurringInvoiceResult(RecurringInvoiceStatus Status, string? Message = null, int? InvoiceId = null, string? InvoiceNumber = null,
-        decimal Total = 0m, DateTime? PeriodStart = null, DateTime? PeriodEnd = null, bool FromSchedule = false, string? ApprovalStatus = null);
+        decimal Total = 0m, DateTime? PeriodStart = null, DateTime? PeriodEnd = null, bool FromSchedule = false, string? ApprovalStatus = null,
+        IReadOnlyList<int>? CombinedBookingIds = null);
 
     /// <summary>
     /// The bill-now path behind "generate recurring invoice" (POST api/booking/{id}/generate-recurring-invoice): a rent-schedule booking bills its next

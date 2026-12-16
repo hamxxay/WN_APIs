@@ -110,6 +110,7 @@ namespace WorkNest.API.Controllers
                     if (limit <= 0) limit = 10;
                     var (rows, count) = await MultiLocationList.FetchAsync(User.ScopedLocations(locationId), page, limit,
                         (p, l, loc) => lists.GetInvoicesAsync(p, l, search, typeId, loc, filter));
+                    await PutCombinedSpacesAsync(rows);
                     return Ok(new { isSuccessful = true, data = rows, totalCount = count, page = page, limit = limit });
                 });
 
@@ -154,6 +155,7 @@ namespace WorkNest.API.Controllers
 
                 // Location-bound staff see every location they are assigned to (merged newest first).
                 var (items, totalCount) = await MultiLocationList.FetchAsync(User.ScopedLocations(locationId), page, limit, FetchPage);
+                await PutCombinedSpacesAsync(items);
 
                 return Ok(new
                 {
@@ -167,6 +169,36 @@ namespace WorkNest.API.Controllers
             catch (Exception ex)
             {
                 return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+            }
+        }
+
+        /// <summary>
+        /// Combined invoices in a list: the Space column names every booking's space, comma separated, in the invoice's booking order
+        /// ("Office 345, Office 343, Office 339"; the booking numbers are already in the Booking # column), instead of only the header
+        /// booking's space. Only rows whose BookingNumbers lists more than one booking (CMB_54) are read again; every other row is left as it is.
+        /// </summary>
+        private async Task PutCombinedSpacesAsync(IEnumerable<IDictionary<string, object?>> rows)
+        {
+            static object? Get(IDictionary<string, object?> r, string key) =>
+                r.FirstOrDefault(kv => string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase)).Value;
+            var combined = rows.Where(r => Get(r, "BookingNumbers") is string bn && bn.Contains(',')).ToList();
+            if (combined.Count == 0) return;
+            await using var conn = await OpenConnectionAsync();
+            foreach (var row in combined)
+            {
+                if (!int.TryParse(Convert.ToString(Get(row, "Id")), out var invoiceId) || invoiceId <= 0) continue;
+                try
+                {
+                    var read = await InvoiceBookingsReader.ReadAsync(conn, invoiceId);
+                    if (!read.IsCombined) continue;
+                    var label = string.Join(", ", read.Bookings.Select(b => string.IsNullOrWhiteSpace(b.SpaceName) ? $"Booking #{b.BookingId}" : b.SpaceName.Trim()).Distinct());
+                    var key = row.Keys.FirstOrDefault(k => string.Equals(k, "SpaceName", StringComparison.OrdinalIgnoreCase)) ?? "SpaceName";
+                    row[key] = label;
+                }
+                catch (SqlException ex)
+                {
+                    HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()?.LogWarning(ex, "Spaces of combined invoice {Id} not read.", invoiceId);
+                }
             }
         }
 
@@ -677,6 +709,14 @@ namespace WorkNest.API.Controllers
             }
 
             dto.OneBillNumber = await _oneBill.GetNumberAsync(id);
+            // Combined invoice (CMB_45): a section per booking; same as InvoiceDeliveryRetryService.BuildPdfDtoAsync. Any other
+            // invoice is unchanged; if the read fails the PDF prints without sections, with the same lines and total.
+            try { await InvoiceBookingsReader.AddSectionsAsync(conn, id, dto); }
+            catch (Exception ex)
+            {
+                HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()
+                    ?.LogWarning(ex, "Combined invoice sections could not be read for invoice {InvoiceId}; the PDF prints without them.", id);
+            }
             var pdfOffer = await OfferSnapshotStore.ReadOneAsync(conn, OfferEntity.Invoice, id);
             if (pdfOffer is { HasOffer: true }) { dto.OfferName = pdfOffer.OfferName; dto.OfferDiscountAmount = pdfOffer.OfferDiscountAmount ?? 0m; }
             // The location's invoice content (and its stamped version) for this invoice: one resolver for every render path.
@@ -754,6 +794,18 @@ namespace WorkNest.API.Controllers
                 invoice["lines"] = lines;
                 var invOffer = await OfferSnapshotStore.ReadOneAsync(conn, OfferEntity.Invoice, id);
                 invoice["OfferId"] = invOffer?.OfferId; invoice["OfferName"] = invOffer?.OfferName; invoice["OfferDiscountAmount"] = invOffer?.OfferDiscountAmount;
+                // Combined invoice (step 3.5): its bookings, each with its share; no key at all for any other invoice. With no offer record of
+                // its own, the offer shown is the bookings' offer parts added up. A failed read leaves the invoice as it was.
+                try
+                {
+                    var combined = await InvoiceBookingsReader.DetailAsync(conn, id);
+                    if (combined is { } cb)
+                    {
+                        invoice["bookings"] = cb.Bookings;
+                        if (invOffer == null && cb.Offer is { } so) { invoice["OfferName"] = so.Names; invoice["OfferDiscountAmount"] = so.Amount; }
+                    }
+                }
+                catch (SqlException ex) { HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()?.LogWarning(ex, "Bookings of invoice {Id} not read.", id); }
                 // Multi-room invoice (MRQ_41): its room lines and rooms label; no key at all for any other invoice.
                 var roomLines = await MultiRoomInvoiceRepository.GetInvoiceRoomLinesAsync(conn, id);
                 if (roomLines.Count > 0)
@@ -1274,7 +1326,7 @@ namespace WorkNest.API.Controllers
 
             if (!found)
                 return (false, "Invoice not found.");
-            spaceName = await MultiRoomInvoiceRepository.RoomsLabelForInvoiceAsync(conn, id) ?? spaceName;   // multi-room: every room
+            spaceName = await InvoiceBookingsReader.SpacesLabelForInvoiceAsync(conn, id) ?? spaceName;   // combined: every booking's space; multi-room: every room
 
             if (string.IsNullOrWhiteSpace(targetEmail))
                 return (false, CustomerEmailMissingMessage);
@@ -1466,7 +1518,19 @@ namespace WorkNest.API.Controllers
                 {
                     queueOffers.TryGetValue(Convert.ToInt32(row["Id"]), out var qo);
                     row["OfferId"] = qo?.OfferId; row["OfferName"] = qo?.OfferName; row["OfferDiscountAmount"] = qo?.OfferDiscountAmount;
+                    // Combined invoice with no offer record of its own (step 3.5): the offer parts of its bookings' shares. Only rows that list
+                    // more than one booking (BookingNumbers, CMB_54) are read again.
+                    if (qo == null && row.TryGetValue("BookingNumbers", out var bns) && bns is string bnText && bnText.Contains(','))
+                    {
+                        try
+                        {
+                            var combined = await InvoiceBookingsReader.DetailAsync(conn, Convert.ToInt32(row["Id"]));
+                            if (combined is { Offer: { } so }) { row["OfferName"] = so.Names; row["OfferDiscountAmount"] = so.Amount; }
+                        }
+                        catch (SqlException ex) { HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()?.LogWarning(ex, "Offers of invoice {Id} not read.", row["Id"]); }
+                    }
                 }
+                await PutCombinedSpacesAsync(results);
 
                 return Ok(new { isSuccessful = true, data = results });
             }
@@ -2353,6 +2417,10 @@ namespace WorkNest.API.Controllers
                     case RecurringInvoiceStatus.Failed: return StatusCode(500, new { isSuccessful = false, message = made.Message });
                 }
 
+                // Combined invoice (CMB 2.7): it waits in the approval queue; never approved or e-mailed here (its PDF per booking is phase 3).
+                if (made.CombinedBookingIds is { Count: > 1 } combinedIds)
+                    return Ok(CombinedInvoiceAnswer(made.InvoiceId, made.InvoiceNumber, made.Total, made.PeriodStart, made.PeriodEnd, combinedIds, made.Message ?? ""));
+
                 // Approval and e-mail (the invoicer has made or found the invoice).
                 using var conn = await OpenConnectionAsync();
                 await SetAuditContextAsync(conn);
@@ -2490,7 +2558,8 @@ namespace WorkNest.API.Controllers
         private IRecurringInvoicer RecurringInvoicerFor() =>
             HttpContext?.RequestServices.GetService<IRecurringInvoicer>()
             ?? new WorkNest.API.Services.RecurringInvoicer(_config, _clock, HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()
-                ?? (ILogger)Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ScheduleService);
+                ?? (ILogger)Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance, ScheduleService,
+                HttpContext?.RequestServices.GetService<WorkNest.API.Services.ICombinedInvoiceBuilder>());
 
         [HttpPost("api/booking/{bookingId:int}/generate-next-invoice")]
         [Authorize(Roles = StaffRoles)]
@@ -2608,6 +2677,8 @@ namespace WorkNest.API.Controllers
                 // Rent schedule (CQ_01): a booking with a table bills its next un-invoiced row.
                 if (!isMeetingRoom)
                 {
+                    var combinedAnswer = await TryGenerateNextCombinedAsync(bookingId);   // combined invoice (CMB 2.7): first
+                    if (combinedAnswer != null) return combinedAnswer;
                     var scheduled = await TryGenerateNextFromScheduleAsync(bookingId, userId, spaceName, secMonths);
                     if (scheduled != null) return scheduled;
                 }

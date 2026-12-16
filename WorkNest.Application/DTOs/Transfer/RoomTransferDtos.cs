@@ -45,6 +45,11 @@ namespace WorkNest.Application.DTOs.Transfer
         public decimal TargetDiscountCap { get; set; }
         public bool TargetTaken { get; set; }
         public int BlockingInvoiceCount { get; set; }
+        /// <summary>
+        /// When one of the unpaid invoices is a combined invoice (CMB_61): " Invoice X is one invoice for bookings #592, #598: it must be paid in
+        /// full before any of them can be transferred." Empty otherwise, and before CMB_61 has run.
+        /// </summary>
+        public string CombinedInvoiceNote { get; set; } = "";
         public IReadOnlyList<int> ActiveRoomSpaceIds { get; set; } = Array.Empty<int>();
         /// <summary>Every space the booking has or had as a room (any status): a room may not move back into one (one row per booking and space).</summary>
         public IReadOnlyList<int> RoomSpaceIdsEver { get; set; } = Array.Empty<int>();

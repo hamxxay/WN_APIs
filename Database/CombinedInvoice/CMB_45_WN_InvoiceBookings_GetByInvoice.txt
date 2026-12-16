@@ -1,0 +1,43 @@
+-- =====================================================================================================================
+-- CMB_45 dbo.WN_InvoiceBookings_GetByInvoice (NEW): the bookings of one combined invoice, for its PDF, its e-mail and its pages.
+--   Result 1, one row per share (dbo.WN_InvoiceBookings), in the invoice's order:
+--     BookingId, SortOrder, PeriodStart, PeriodEnd, the share's amounts, and SpaceName: the rooms of a multi-room booking
+--     (its WN_BookingDetails rows with a space, joined by ", "), else the booking's own space.
+--   Result 2, one row per invoice line, in the order dbo.WN_GetStatementInvoicePdfData returns them (SortOrder, Id):
+--     the line's BookingId. The PDF builders pair the two lists by position, so WN_GetStatementInvoicePdfData stays unchanged.
+--   An invoice that is not combined has no shares: result 1 is empty, and the callers print it exactly as before.
+-- Uses FOR XML PATH, not STRING_AGG: SAC400 runs compatibility level 130.
+-- Needs CMB_01 (WN_InvoiceBookings and WN_InvoiceLines.BookingId).
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch, with QUOTED_IDENTIFIER ON (sqlcmd -I).
+-- Undo: DROP PROCEDURE dbo.WN_InvoiceBookings_GetByInvoice; (nothing else uses it; the API checks it exists before calling it).
+-- =====================================================================================================================
+CREATE OR ALTER PROCEDURE [dbo].[WN_InvoiceBookings_GetByInvoice]
+    @InvoiceId INT
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT ib.BookingId, ib.SortOrder, ib.PeriodStart, ib.PeriodEnd,
+           ib.Rent, ib.Discount, ib.OfferDiscount, ib.ServiceCharge, ib.RoomRentExclTax, ib.Tax, ib.TransferCredit, ib.Total,
+           COALESCE(NULLIF(rooms.Names, N''), s.Name, N'Space') AS SpaceName
+    FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK)
+    LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = ib.BookingId
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    OUTER APPLY (
+        SELECT STUFF((
+            SELECT N', ' + COALESCE(ds.Name, d.SpaceName, N'Room')
+            FROM dbo.WN_BookingDetails d WITH (NOLOCK)
+            LEFT JOIN dbo.WN_Spaces ds WITH (NOLOCK) ON ds.Id = d.SpaceId
+            WHERE b.DiscountMode IS NOT NULL AND d.BookingGuid = b.IdGUID AND d.SpaceId IS NOT NULL AND ISNULL(d.IsDeleted, 0) = 0
+            ORDER BY d.Id
+            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, N'') AS Names
+    ) rooms
+    WHERE ib.InvoiceId = @InvoiceId
+    ORDER BY ib.SortOrder, ib.Id;
+
+    SELECT l.BookingId
+    FROM dbo.WN_InvoiceLines l WITH (NOLOCK)
+    WHERE l.InvoiceId = @InvoiceId
+    ORDER BY l.SortOrder ASC, l.Id ASC;
+END;

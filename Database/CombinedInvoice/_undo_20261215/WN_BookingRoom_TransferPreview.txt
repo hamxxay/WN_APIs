@@ -1,0 +1,122 @@
+-- =====================================================================================================================
+-- MRQ_72 dbo.WN_BookingRoom_TransferPreview: the facts for moving ONE room of a multi-room booking to another space (read only, NOLOCK).
+--   It decides nothing: the rules live in the API (RoomTransferRules), so they are tested there.
+--   Result set 1 (one row, none when the room is not a room of the booking): the booking, the room, the target space and
+--     TargetTaken  = the target space is held by any live booking (this booking's other rooms count) for [@EffectiveDate, booking end),
+--                    through dbo.WN_BookingRooms with the shift rule of WN_Booking_TransferSpace (TRF_02).
+--     BlockingInvoiceCount = TRF_03's rule: approved invoices with GrandTotal - PaidTotal - WHT > 0, status not 2, 5 or 40.
+--     RoomDeposit  = the room's share of the deposit: the SecurityDeposit of a 'Room' row when it is set (a room made by a transfer,
+--                    MRQ_73), else the sum of the room's own WN_BookingRoomSchedule.SecurityDeposit (the booked deposit, on the rent
+--                    after discount), else its MonthlyRent x the booking's SecurityDepositMonths (the first detail row's
+--                    SecurityDeposit holds the booking's total and MRQ_05's extra rooms hold 0, so those are not used).
+--     ActiveRoomSpaceIds = comma list of the SpaceIds of the booking's rooms still active on @EffectiveDate.
+--     RoomSpaceIdsEver   = comma list of the SpaceIds of every room the booking has or had (any status): a room may not move
+--                          back into one of them (dbo.WN_BookingRooms keeps one row per booking and space).
+--   Result set 2: BookingDetailId, SpaceId, SpaceName of every room still active on @EffectiveDate (the CMS room picker;
+--     the API calls it with @BookingDetailId = 0 and @NewSpaceId = 0, which gives an empty set 1).
+-- Needs: MRQ_03 (room columns), MRQ_04 + MRQ_74 (dbo.WN_BookingRooms), MRQ_71. TRF_02 / TRF_03 are the base of the copied rules.
+-- New procedure, nothing existing is changed.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+-- Undo: DROP PROCEDURE dbo.WN_BookingRoom_TransferPreview;
+-- =====================================================================================================================
+CREATE   PROCEDURE dbo.WN_BookingRoom_TransferPreview
+    @BookingId       INT,
+    @BookingDetailId INT,
+    @NewSpaceId      INT,
+    @EffectiveDate   DATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF @EffectiveDate IS NULL SET @EffectiveDate = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+    DECLARE @BookingGuid UNIQUEIDENTIFIER, @ContractEnd DATETIME2, @Shift NVARCHAR(20), @OfferingType NVARCHAR(50);
+    SELECT @BookingGuid = b.IdGUID, @ContractEnd = b.EndOn, @OfferingType = b.OfferingType,
+           @Shift = CASE WHEN b.ShiftType IS NULL OR b.ShiftType IN (N'24_7', N'24/7', N'24-by-7', N'1', N'') THEN N'24_7'
+                         WHEN LOWER(b.ShiftType) IN (N'morning', N'morning_shift', N'shift_morning', N'2') THEN N'morning'
+                         WHEN LOWER(b.ShiftType) IN (N'evening', N'evening_shift', N'shift_evening', N'night', N'3') THEN N'evening'
+                         ELSE LOWER(b.ShiftType) END
+    FROM dbo.WN_Bookings b WITH (NOLOCK)
+    WHERE b.Id = @BookingId AND ISNULL(b.IsDeleted, 0) = 0;
+    DECLARE @NewLocationId INT = (SELECT s.LocationId FROM dbo.WN_Spaces s WITH (NOLOCK) WHERE s.Id = @NewSpaceId);
+    DECLARE @Cap DECIMAL(5, 2) = 10.00;
+    SELECT TOP 1 @Cap = ISNULL(DiscountCap, 10.00)
+    FROM dbo.WN_OfferingType WITH (NOLOCK)
+    WHERE (Id = TRY_CAST(@OfferingType AS INT) OR Description = @OfferingType)
+      AND (LocationId IS NULL OR LocationId = @NewLocationId);
+    DECLARE @Taken BIT = CASE WHEN EXISTS (
+        SELECT 1
+        FROM dbo.WN_Bookings bk WITH (NOLOCK)
+        JOIN dbo.WN_BookingRooms(@EffectiveDate) br ON br.BookingId = bk.Id
+        WHERE br.SpaceId = @NewSpaceId
+          AND ISNULL(bk.IsDeleted, 0) = 0
+          AND bk.BookingStatusId IN (1, 2, 5, 33)
+          AND CAST(@EffectiveDate AS DATETIME2) < br.EndDate
+          AND @ContractEnd > br.StartDate
+          AND (@Shift = N'24_7' OR ISNULL(bk.ShiftType, N'24_7') = N'24_7' OR @Shift = ISNULL(bk.ShiftType, N'24_7'))) THEN 1 ELSE 0 END;
+    DECLARE @Blocking INT = (
+        SELECT COUNT(*) FROM dbo.WN_Invoices i WITH (NOLOCK)
+        WHERE i.BookingId = @BookingId
+          AND ISNULL(i.StatusId, 0) NOT IN (5, 40)
+          AND (i.GrandTotal - i.PaidTotal - ISNULL(i.WHTAmount, 0)) > 0
+          AND i.StatusId <> 2
+          AND ISNULL(i.ApprovalStatus, N'Approved') = N'Approved');
+    DECLARE @Active TABLE (BookingDetailId INT NOT NULL, SpaceId INT NOT NULL, SpaceName NVARCHAR(255) NULL);
+    INSERT INTO @Active (BookingDetailId, SpaceId, SpaceName)
+    SELECT d.Id, d.SpaceId, COALESCE(NULLIF(s.Name, N''), d.SpaceName, s.Code)
+    FROM dbo.WN_BookingDetails d WITH (NOLOCK)
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = d.SpaceId
+    WHERE @BookingGuid IS NOT NULL AND d.BookingGuid = @BookingGuid AND ISNULL(d.IsDeleted, 0) = 0 AND d.SpaceId IS NOT NULL
+      AND ISNULL(d.RoomStatus, N'Active') = N'Active'
+      AND (d.RoomEndDate IS NULL OR d.RoomEndDate >= @EffectiveDate);
+    DECLARE @ActiveIds NVARCHAR(MAX) = (SELECT STRING_AGG(CAST(a.SpaceId AS NVARCHAR(20)), N',') FROM @Active a);
+    DECLARE @EverIds NVARCHAR(MAX) = (
+        SELECT STRING_AGG(CAST(x.SpaceId AS NVARCHAR(20)), N',')
+        FROM (SELECT DISTINCT d.SpaceId FROM dbo.WN_BookingDetails d WITH (NOLOCK)
+              WHERE @BookingGuid IS NOT NULL AND d.BookingGuid = @BookingGuid AND ISNULL(d.IsDeleted, 0) = 0 AND d.SpaceId IS NOT NULL) x);
+    SELECT
+        b.Id                                                        AS BookingId,
+        d.Id                                                        AS BookingDetailId,
+        CAST(b.BookingStatusId AS INT)                              AS BookingStatusId,
+        os.LocationId                                               AS LocationId,
+        l.Name                                                      AS LocationName,
+        d.CustomerName                                              AS CustomerName,
+        d.CustomerEmail                                             AS CustomerEmail,
+        d.SpaceId                                                   AS OldSpaceId,
+        COALESCE(NULLIF(os.Name, N''), d.SpaceName)                 AS OldSpaceName,
+        COALESCE(NULLIF(os.Code, N''), d.SpaceCode)                 AS OldSpaceCode,
+        CAST(ISNULL(d.StartDateTime, b.StartOn) AS DATE)            AS RoomStart,
+        CAST(b.EndOn AS DATE)                                       AS ContractEnd,
+        ISNULL(d.RoomStatus, N'Active')                             AS RoomStatus,
+        d.RoomEndDate                                               AS RoomEndDate,
+        ISNULL(d.Seats, 0)                                          AS Seats,
+        ISNULL(d.MonthlyRent, 0)                                    AS MonthlyRent,
+        d.DiscountType                                              AS RoomDiscountType,
+        CAST(d.DiscountValue AS DECIMAL(18, 4))                     AS RoomDiscountAmount,
+        CAST(COALESCE(
+            CASE WHEN d.FeeType = N'Room' AND ISNULL(d.SecurityDeposit, 0) > 0 THEN d.SecurityDeposit END,
+            NULLIF((SELECT SUM(ISNULL(rs.SecurityDeposit, 0)) FROM dbo.WN_BookingRoomSchedule rs WITH (NOLOCK) WHERE rs.BookingDetailId = d.Id), 0),
+            ROUND(ISNULL(d.MonthlyRent, 0) * ISNULL(b.SecurityDepositMonths, 0), 2)) AS DECIMAL(18, 2)) AS RoomDeposit,
+        ISNULL(b.SecurityDepositMonths, 0)                          AS SecurityDepositMonths,
+        b.DiscountMode                                              AS DiscountMode,
+        CAST(b.DiscountPercent AS DECIMAL(18, 4))                   AS DiscountPercent,
+        @NewSpaceId                                                 AS NewSpaceId,
+        ns.LocationId                                               AS NewLocationId,
+        ns.Name                                                     AS NewSpaceName,
+        ns.Code                                                     AS NewSpaceCode,
+        CAST(ISNULL(ns.Capacity, 1) AS INT)                         AS NewCapacity,
+        CAST(CASE WHEN ns.Id IS NOT NULL AND ISNULL(ns.IsActive, 1) = 1 THEN 1 ELSE 0 END AS BIT) AS NewIsActive,
+        CAST(ISNULL(ns.Price, 0) AS DECIMAL(18, 2))                 AS ListPerSeatPrice,
+        CAST(@Cap AS DECIMAL(18, 2))                                AS TargetDiscountCap,
+        @Taken                                                      AS TargetTaken,
+        @Blocking                                                   AS BlockingInvoiceCount,
+        ISNULL(@ActiveIds, N'')                                     AS ActiveRoomSpaceIds,
+        ISNULL(@EverIds, N'')                                       AS RoomSpaceIdsEver
+    FROM dbo.WN_Bookings b WITH (NOLOCK)
+    JOIN dbo.WN_BookingDetails d WITH (NOLOCK) ON d.BookingGuid = b.IdGUID AND d.Id = @BookingDetailId AND ISNULL(d.IsDeleted, 0) = 0 AND d.SpaceId IS NOT NULL
+    LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = d.SpaceId
+    LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = os.LocationId
+    LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = @NewSpaceId
+    WHERE b.Id = @BookingId AND ISNULL(b.IsDeleted, 0) = 0;
+    SELECT a.BookingDetailId, a.SpaceId, a.SpaceName FROM @Active a ORDER BY a.BookingDetailId;
+END;
+

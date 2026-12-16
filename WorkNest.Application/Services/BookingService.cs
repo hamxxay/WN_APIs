@@ -19,8 +19,10 @@ namespace WorkNest.Application.Services
         private readonly IBookingEndRepository? _ends;   // End booking: scheduledEndDate on the details ("Ending on" badge)
         private readonly IBookingRoomsRepository? _rooms;   // several-room bookings (MRQ_03 to MRQ_14); null = every booking is single-room
         private readonly IBookingScheduleService? _schedules;   // a several-room booking's first billing period (the confirmation's figures)
+        private readonly WorkNest.Application.Services.CombinedInvoices.ICombinedInvoiceForecaster? _combined;   // combined invoices (CMB 3.1)
         public BookingService(IDbRepository db, IEmailService email, IPdfService pdf, IOrderStatusService orderStatus, IBusinessClock clock, IOffersRepository? offers = null,
-            IBookingEndRepository? ends = null, IBookingRoomsRepository? rooms = null, IBookingScheduleService? schedules = null) { _schedules = schedules; _db = db; _email = email; _pdf = pdf; _orderStatus = orderStatus; _clock = clock; _offers = offers; _ends = ends; _rooms = rooms; }
+            IBookingEndRepository? ends = null, IBookingRoomsRepository? rooms = null, IBookingScheduleService? schedules = null,
+            WorkNest.Application.Services.CombinedInvoices.ICombinedInvoiceForecaster? combined = null) { _combined = combined; _schedules = schedules; _db = db; _email = email; _pdf = pdf; _orderStatus = orderStatus; _clock = clock; _offers = offers; _ends = ends; _rooms = rooms; }
 
         /// <summary>The offer snapshot of these bookings (empty when there is none, the script has not run, or offers are not wired).</summary>
         private async Task<IReadOnlyDictionary<int, OfferSnapshot>> OfferSnapshotsOfAsync(IEnumerable<int> bookingIds)
@@ -137,6 +139,13 @@ namespace WorkNest.Application.Services
             catch (Exception) { return new Dictionary<int, BookingAccessSuspensionInfo>(); }
         }
 
+        /// <summary>The combined invoices among these and their bookings (step 3.6); empty if it cannot be read, so the page still shows.</summary>
+        private async Task<IDictionary<int, IReadOnlyList<CombinedInvoiceBooking>>> CombinedOfAsync(IEnumerable<int?> invoiceIds)
+        {
+            try { return await _db.GetCombinedInvoiceBookingsDbAsync(invoiceIds.Where(i => i.HasValue).Select(i => i!.Value)) ?? new Dictionary<int, IReadOnlyList<CombinedInvoiceBooking>>(); }
+            catch (Exception) { return new Dictionary<int, IReadOnlyList<CombinedInvoiceBooking>>(); }
+        }
+
         /// <summary>
         /// GET booking/my rows with TotalPayable / TotalPaidAmount and the door-access notice: AccessSuspended,
         /// AccessSuspendedReason (plain text for the customer), AccessSuspendedInvoiceId / AccessSuspendedInvoiceNumber
@@ -169,6 +178,7 @@ namespace WorkNest.Application.Services
             }
 
             var suspensions = await SuspensionsOfAsync(ids);
+            var combinedSuspensions = await CombinedOfAsync(suspensions.Values.Select(s => s.InvoiceId));
             for (int i = 0; i < rows.Count; i++)
             {
                 var row = rows[i];
@@ -181,7 +191,8 @@ namespace WorkNest.Application.Services
                 bool closed = CustomerBills.IsClosedBooking(RowText(row, "BookingStatusCode"), RowText(row, "BookingStatusLabel"));
                 var s = !closed && suspensions.TryGetValue(ids[i], out var found) ? found : null;
                 row["AccessSuspended"] = s != null;
-                row["AccessSuspendedReason"] = s != null ? CustomerBills.SuspensionMessage(s.InvoiceNumber, s.InvoiceDueOn, RowText(row, "ChallanNumber")) : null;
+                string? covers = s?.InvoiceId is int sid && combinedSuspensions.TryGetValue(sid, out var cb) ? CustomerBills.CombinedSpacesLabel(cb) : null;
+                row["AccessSuspendedReason"] = s != null ? CustomerBills.SuspensionMessage(s.InvoiceNumber, s.InvoiceDueOn, RowText(row, "ChallanNumber"), covers) : null;
                 row["AccessSuspendedInvoiceId"] = s?.InvoiceId;
                 row["AccessSuspendedInvoiceNumber"] = s?.InvoiceNumber;
             }
@@ -207,6 +218,9 @@ namespace WorkNest.Application.Services
             var invoiceRows = await _db.GetMyInvoicesDbAsync(userEmail);
             var (bookingRows, suspensions) = await GetMyBookingRowsAsync(userEmail, withRooms: false);
             var bills = new List<MyBillDto>();
+            // A combined invoice (step 3.6) is one row here already (one invoice); it names every booking's space, and its door
+            // notice counts for every booking on it. Its total, paid and balance are the whole invoice's: the customer pays it once.
+            var combinedOf = await CombinedOfAsync(invoiceRows.Select(r => RowInt(r, "Id")));
 
             foreach (var r in invoiceRows)
             {
@@ -223,6 +237,9 @@ namespace WorkNest.Application.Services
                 int invoiceId = RowInt(r, "Id") ?? 0;
                 var s = bookingId.HasValue && !closed && suspensions.TryGetValue(bookingId.Value, out var found) ? found : null;
                 bool suspendedNow = s != null && s.InvoiceId == invoiceId;
+                combinedOf.TryGetValue(invoiceId, out var onInvoice);
+                if (onInvoice != null && !suspendedNow)
+                    suspendedNow = onInvoice.Any(b => suspensions.TryGetValue(b.BookingId, out var bs) && bs.InvoiceId == invoiceId);
                 DateTime? suspendsOn = null;
                 if (!closed && !suspendedNow && bookingId.HasValue && dueOn.HasValue && state.Balance >= 1m
                     && CustomerBills.CountsForSuspension(statusId, statusDescription))
@@ -241,7 +258,9 @@ namespace WorkNest.Application.Services
                     BookingId = bookingId,
                     BookingStatus = RowText(r, "BookingStatusLabel") ?? RowText(r, "BookingStatusCode"),
                     BookingClosed = closed,
-                    SpaceName = RowText(r, "SpaceName"),
+                    SpaceName = onInvoice != null ? CustomerBills.CombinedSpacesLabel(onInvoice) : RowText(r, "SpaceName"),
+                    IsCombined = onInvoice != null,
+                    BookingIds = onInvoice?.Select(b => b.BookingId).ToList(),
                     SpaceCode = RowText(r, "SpaceCode"),
                     LocationName = RowText(r, "LocationName"),
                     IssuedOn = RowDate(r, "IssuedOn")?.Date,
@@ -273,7 +292,8 @@ namespace WorkNest.Application.Services
             }
 
             // Booking challans with no invoice at all (older bookings): the challan is the bill.
-            var invoicedBookings = new HashSet<int>(invoiceRows.Select(r => RowInt(r, "BookingId") ?? 0).Where(id => id > 0));
+            var invoicedBookings = new HashSet<int>(invoiceRows.Select(r => RowInt(r, "BookingId") ?? 0).Where(id => id > 0)
+                .Concat(combinedOf.Values.SelectMany(v => v.Select(b => b.BookingId))));
             foreach (var row in bookingRows)
             {
                 int bookingId = RowInt(row, "BookingId") ?? 0;
@@ -600,6 +620,27 @@ namespace WorkNest.Application.Services
 
             if (result.TryGetValue("ErrorMessage", out var err) && err is not null && !string.IsNullOrWhiteSpace(err.ToString()))
                 return ApiResponse.Fail(err.ToString() ?? "An error occurred");
+
+            if (result.TryGetValue("BookingId", out var newIdObj) && int.TryParse(newIdObj?.ToString(), out var newBookingId) && newBookingId > 0)
+            {
+                // Its rent schedule: the table the Rent Schedule page projects from these terms, stored now (as an admin saving that page
+                // unchanged), so the booking bills from its schedule like a quotation's booking and can be on a combined invoice. Before this,
+                // a booking made here had no stored schedule and was always billed on its own. The booking stands if this fails.
+                if (_schedules != null)
+                {
+                    try { result["rentScheduleRows"] = await _schedules.EnsureStoredAsync(newBookingId); }
+                    catch (Exception)
+                    {
+                        result["rentScheduleWarning"] = "The booking was made, but its rent schedule could not be stored. Open the booking's Rent Schedule and save it.";
+                    }
+                }
+                // Will its monthly invoice be combined with the customer's other bookings (CMB 3.1), as signing an agreement answers.
+                if (_combined != null)
+                {
+                    try { WorkNest.Application.Services.CombinedInvoices.CombinedInvoiceForecaster.PutInto(result, await _combined.ForecastAsync(newBookingId)); }
+                    catch (Exception) { /* only an answer: the booking was made */ }
+                }
+            }
 
             return ApiResponse.Ok(result, "Admin booking created.");
         }
@@ -1003,6 +1044,23 @@ namespace WorkNest.Application.Services
                 result.SupportChargeAmount = f.ServiceCharge;
                 result.TaxAmount = f.Tax;
                 result.TotalPayable = f.GrandTotal;
+            }
+
+            // Combined invoices (CMB 3.1), staff only (no e-mail = staff): will the monthly invoice be combined, with whom and from when.
+            // Worked out now, so the booking page always shows the current answer; a failure leaves the fields out.
+            if (userEmail == null && _combined != null)
+            {
+                try
+                {
+                    var forecast = await _combined.ForecastAsync(result.BookingId);
+                    if (forecast != null)
+                    {
+                        if (forecast.WillCombine) { result.CombinedWith = forecast.CombinedWith.ToList(); result.CombinedFrom = forecast.CombinedFrom; }
+                        else result.NotCombinedReason = forecast.NotCombinedReason;
+                        result.CombinedInvoiceMessage = forecast.Message;
+                    }
+                }
+                catch (Exception) { /* only an answer: the booking page works without it */ }
             }
 
             return ApiResponse.Ok(result);

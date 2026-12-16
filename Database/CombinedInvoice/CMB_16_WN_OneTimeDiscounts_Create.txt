@@ -1,0 +1,310 @@
+-- =====================================================================================================================
+-- CMB_16 dbo.WN_OneTimeDiscounts_Create: makes a one-time discount; counts the booking's invoices to number the next one.
+--   Change: "which invoices cover this booking" reads dbo.WN_vw_InvoiceBookings (CMB_02) in place of dbo.WN_Invoices,
+--   on the lines marked CMB_16. Nothing else is changed. On a combined invoice the view gives one row per booking on it,
+--   with that booking's own months, so this procedure sees the combined invoice as covering this booking.
+--   With no combined invoice the view returns exactly what the table did: the result is unchanged (CMB_39_compare).
+-- Base: the SAC400 text of 15 December 2026, saved in Database/CombinedInvoice/_undo_20261215/WN_OneTimeDiscounts_Create.txt.
+--   SAC400 is newer than the repository: before running on live, compare that file with the live text
+--   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_OneTimeDiscounts_Create'))). If they differ, rebuild this script from the live text.
+-- Needs CMB_01 and CMB_02.
+--
+-- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
+--   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I. A procedure created
+--   with QUOTED_IDENTIFIER OFF fails on its first run, because dbo.WN_Invoices has filtered indexes.
+-- Undo: run _undo_20261215/WN_OneTimeDiscounts_Create.txt back, with its first word CREATE changed to CREATE OR ALTER.
+-- =====================================================================================================================
+
+-- ==============================================================================
+-- 3. PROCEDURE: dbo.WN_OneTimeDiscounts_Create
+-- Validates inputs, role/location scope, duplicate pending target (Rule 3),
+-- Offering Type discount cap (Rule 2), inserts into dbo.WN_OneTimeDiscounts,
+-- and logs creation in dbo.WN_AuditLog (Rule 8).
+-- ==============================================================================
+CREATE OR ALTER PROCEDURE dbo.WN_OneTimeDiscounts_Create
+    @BookingId          INT,
+    @AppliesTo          NVARCHAR(20),            -- 'Invoice' | 'Month'
+    @TargetInvoiceId    INT             = NULL,
+    @TargetMonth        DATE            = NULL,
+    @DiscountType       NVARCHAR(20),            -- 'Percentage' | 'Fixed'
+    @DiscountValue      DECIMAL(18,2),
+    @Reason             NVARCHAR(500),
+    @CreatedBy          INT,
+    @AllowedLocationIds NVARCHAR(200)   = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @Msg NVARCHAR(500);
+
+    IF @Reason IS NULL OR LEN(LTRIM(RTRIM(@Reason))) = 0
+    BEGIN
+        THROW 50000, N'Reason is required when creating a one-time discount.', 1;
+    END;
+    SET @Reason = LTRIM(RTRIM(@Reason));
+
+    IF @DiscountValue IS NULL OR @DiscountValue <= 0
+    BEGIN
+        THROW 50000, N'DiscountValue must be greater than zero.', 1;
+    END;
+
+    SET @AppliesTo = CASE
+        WHEN LOWER(LTRIM(RTRIM(@AppliesTo))) IN ('month', 'single month', 'single_month') THEN 'Month'
+        WHEN LOWER(LTRIM(RTRIM(@AppliesTo))) IN ('invoice', 'single invoice', 'single_invoice') THEN 'Invoice'
+        ELSE NULL
+    END;
+
+    IF @AppliesTo IS NULL
+    BEGIN
+        THROW 50000, N'AppliesTo must be either ''Invoice'' or ''Month''.', 1;
+    END;
+
+    SET @DiscountType = CASE
+        WHEN LOWER(LTRIM(RTRIM(@DiscountType))) IN ('fixed', 'amount', 'flat') THEN 'Fixed'
+        WHEN LOWER(LTRIM(RTRIM(@DiscountType))) IN ('percentage', 'percent', '%') THEN 'Percentage'
+        ELSE NULL
+    END;
+
+    IF @DiscountType IS NULL
+    BEGIN
+        THROW 50000, N'DiscountType must be either ''Percentage'' or ''Fixed''.', 1;
+    END;
+
+    IF @AppliesTo = 'Month'
+    BEGIN
+        IF @TargetMonth IS NULL
+        BEGIN
+            THROW 50000, N'TargetMonth is required when AppliesTo is ''Month''.', 1;
+        END;
+        SET @TargetMonth = DATEFROMPARTS(YEAR(@TargetMonth), MONTH(@TargetMonth), 1);
+        SET @TargetInvoiceId = NULL;
+    END
+    ELSE
+    BEGIN
+        SET @TargetMonth = NULL;
+        IF @TargetInvoiceId IS NOT NULL AND @TargetInvoiceId <= 0
+            SET @TargetInvoiceId = NULL;
+    END;
+
+    -- Run preview computation to get cap check & amounts
+    DECLARE @PreviewTable TABLE (
+        BookingId                     INT,
+        AppliesTo                     NVARCHAR(20),
+        TargetInvoiceId               INT,
+        TargetMonth                   DATE,
+        DiscountType                  NVARCHAR(20),
+        DiscountValue                 DECIMAL(18,2),
+        MonthlyRent                   DECIMAL(18,2),
+        BillingPeriodStart            DATE,
+        BillingPeriodEnd              DATE,
+        BillingPeriodMonths           INT,
+        EffectiveMonths               DECIMAL(18,4),
+        MonthProrationShare           DECIMAL(18,4),
+        ProratedDays                  INT,
+        InvoiceGrossRent              DECIMAL(18,2),
+        TargetBaseRent                DECIMAL(18,2),
+        ExistingBookingDiscountAmount DECIMAL(18,2),
+        ExistingBookingDiscountPct    DECIMAL(18,2),
+        OneTimeDiscountAmount         DECIMAL(18,2),
+        OneTimeEquivalentPct          DECIMAL(18,2),
+        CombinedDiscountPct           DECIMAL(18,2),
+        OfferingCapPct                DECIMAL(18,2),
+        IsCapExceeded                 BIT,
+        RoomRentExclTaxBefore         DECIMAL(18,2),
+        RoomRentExclTaxAfter          DECIMAL(18,2),
+        ServiceCharges                DECIMAL(18,2),
+        TaxOnServiceCharges           DECIMAL(18,2),
+        SecurityDepositAmount         DECIMAL(18,2),
+        TotalDiscountAfter            DECIMAL(18,2),
+        GrandTotalBefore              DECIMAL(18,2),
+        GrandTotalAfter               DECIMAL(18,2)
+    );
+
+    INSERT INTO @PreviewTable
+    EXEC dbo.WN_OneTimeDiscounts_Preview
+        @BookingId          = @BookingId,
+        @AppliesTo          = @AppliesTo,
+        @TargetInvoiceId    = @TargetInvoiceId,
+        @TargetMonth        = @TargetMonth,
+        @DiscountType       = @DiscountType,
+        @DiscountValue      = @DiscountValue,
+        @AllowedLocationIds = @AllowedLocationIds;
+
+    DECLARE @IsCapExceeded        BIT,
+            @CombinedDiscountPct  DECIMAL(18,2),
+            @OfferingCapPct       DECIMAL(18,2),
+            @ExistingDiscountPct  DECIMAL(18,2),
+            @OneTimeEquivalentPct DECIMAL(18,2),
+            @OneTimeDiscountAmt   DECIMAL(18,2),
+            @RoomRentBefore       DECIMAL(18,2),
+            @RoomRentAfter        DECIMAL(18,2),
+            @GrandTotalAfter      DECIMAL(18,2);
+
+    SELECT TOP 1
+        @IsCapExceeded        = IsCapExceeded,
+        @CombinedDiscountPct  = CombinedDiscountPct,
+        @OfferingCapPct       = OfferingCapPct,
+        @ExistingDiscountPct  = ExistingBookingDiscountPct,
+        @OneTimeEquivalentPct = OneTimeEquivalentPct,
+        @OneTimeDiscountAmt   = OneTimeDiscountAmount,
+        @RoomRentBefore       = RoomRentExclTaxBefore,
+        @RoomRentAfter        = RoomRentExclTaxAfter,
+        @GrandTotalAfter      = GrandTotalAfter
+    FROM @PreviewTable;
+
+    -- Rule 2: Combined discount must not exceed the cap stored in the Offering Type table
+    IF @IsCapExceeded = 1
+    BEGIN
+        SET @Msg = CONCAT(
+            N'Combined discount (',
+            CAST(@ExistingDiscountPct AS NVARCHAR(20)), N'% booking + ',
+            CAST(@OneTimeEquivalentPct AS NVARCHAR(20)), N'% one-time = ',
+            CAST(@CombinedDiscountPct AS NVARCHAR(20)),
+            N'%) exceeds the Offering Type discount cap of ',
+            CAST(@OfferingCapPct AS NVARCHAR(20)), N'%.'
+        );
+        THROW 50001, @Msg, 1;
+    END;
+
+    -- Rule 1: One-time discount applies to Room Rent only and cannot exceed RoomRentExclTax
+    IF @OneTimeDiscountAmt > @RoomRentBefore
+    BEGIN
+        SET @Msg = CONCAT(
+            N'One-time discount (PKR ', FORMAT(@OneTimeDiscountAmt, 'N2'),
+            N') exceeds the available Room Rent excluding service charges (PKR ',
+            FORMAT(@RoomRentBefore, 'N2'), N').'
+        );
+        THROW 50001, @Msg, 1;
+    END;
+
+    DECLARE @NewId INT;
+
+    BEGIN TRY
+        BEGIN TRANSACTION;
+
+        -- Count existing non-custom, non-cancelled invoices inside lock to normalize next-invoice sequence
+        DECLARE @ExistingInvCount INT = (
+            SELECT COUNT(*)
+            FROM dbo.WN_vw_InvoiceBookings WITH (NOLOCK)   -- CMB_16: the booking covered (view)
+            WHERE BookingId = @BookingId
+              AND InvoiceTypeId <> 7
+              AND ISNULL(IsCustom, 0) = 0
+              AND ISNULL(StatusId, 0) NOT IN (5, 40)
+        );
+        DECLARE @NextInvSeq INT = @ExistingInvCount + 1;
+
+        -- Rule 3: Only one Pending one-time discount per booking per target (invoice or month)
+        IF @AppliesTo = 'Invoice'
+        BEGIN
+            IF EXISTS (
+                SELECT 1
+                FROM dbo.WN_OneTimeDiscounts WITH (UPDLOCK, HOLDLOCK)
+                WHERE BookingId = @BookingId
+                  AND Status = 'Pending'
+                  AND AppliesTo = 'Invoice'
+                  AND ISNULL(TargetInvoiceId, @NextInvSeq) = ISNULL(@TargetInvoiceId, @NextInvSeq)
+            )
+            BEGIN
+                THROW 50002, N'A Pending one-time discount already exists for this booking and target invoice.', 1;
+            END;
+        END
+        ELSE -- @AppliesTo = 'Month'
+        BEGIN
+            IF EXISTS (
+                SELECT 1
+                FROM dbo.WN_OneTimeDiscounts WITH (UPDLOCK, HOLDLOCK)
+                WHERE BookingId = @BookingId
+                  AND Status = 'Pending'
+                  AND AppliesTo = 'Month'
+                  AND TargetMonth = @TargetMonth
+            )
+            BEGIN
+                THROW 50002, N'A Pending one-time discount already exists for this booking and target month.', 1;
+            END;
+        END;
+
+        INSERT INTO dbo.WN_OneTimeDiscounts (
+            BookingId,
+            AppliesTo,
+            TargetInvoiceId,
+            TargetMonth,
+            DiscountType,
+            DiscountValue,
+            Reason,
+            Status,
+            CreatedBy,
+            CreatedAt
+        )
+        VALUES (
+            @BookingId,
+            @AppliesTo,
+            @TargetInvoiceId,
+            @TargetMonth,
+            @DiscountType,
+            @DiscountValue,
+            @Reason,
+            'Pending',
+            @CreatedBy,
+            SYSUTCDATETIME()
+        );
+
+        SET @NewId = SCOPE_IDENTITY();
+
+        -- Rule 8: Log create in WN_AuditLog
+        DECLARE @AuditUserId INT = COALESCE(CAST(SESSION_CONTEXT(N'AppUserId') AS INT), @CreatedBy, -1);
+        DECLARE @AuditEmail  NVARCHAR(256) = CAST(SESSION_CONTEXT(N'AppUserEmail') AS NVARCHAR(256));
+        DECLARE @AuditSource NVARCHAR(50)  = COALESCE(CAST(SESSION_CONTEXT(N'SourceApp') AS NVARCHAR(50)), N'OneTimeDiscounts');
+        DECLARE @AuditJson   NVARCHAR(MAX) = (
+            SELECT
+                @NewId               AS Id,
+                'Create'             AS Action,
+                @BookingId           AS BookingId,
+                @AppliesTo           AS AppliesTo,
+                @TargetInvoiceId     AS TargetInvoiceId,
+                @TargetMonth         AS TargetMonth,
+                @DiscountType        AS DiscountType,
+                @DiscountValue       AS DiscountValue,
+                @OneTimeDiscountAmt  AS PreviewDiscountAmount,
+                @CombinedDiscountPct AS CombinedDiscountPct,
+                @OfferingCapPct      AS OfferingCapPct,
+                @Reason              AS Reason,
+                'Pending'            AS Status,
+                @CreatedBy           AS CreatedBy
+            FOR JSON PATH, WITHOUT_ARRAY_WRAPPER
+        );
+
+        INSERT INTO dbo.WN_AuditLog (
+            EntityName, RecordId, Operation, OldValues, NewValues, ChangedByUserId, ChangedByUserEmail, ChangedAt, SourceApp
+        )
+        VALUES (
+            N'WN_OneTimeDiscounts', CAST(@NewId AS NVARCHAR(64)), 'I', NULL, @AuditJson, @AuditUserId, @AuditEmail, SYSUTCDATETIME(), @AuditSource
+        );
+
+        COMMIT TRANSACTION;
+
+        SELECT
+            otd.*,
+            u.Name AS CreatedByName,
+            u.Email AS CreatedByEmail,
+            p.OneTimeDiscountAmount AS PreviewDiscountAmount,
+            p.RoomRentExclTaxBefore,
+            p.RoomRentExclTaxAfter,
+            p.ServiceCharges,
+            p.TaxOnServiceCharges,
+            p.SecurityDepositAmount,
+            p.GrandTotalBefore,
+            p.GrandTotalAfter,
+            p.CombinedDiscountPct,
+            p.OfferingCapPct
+        FROM dbo.WN_OneTimeDiscounts otd WITH (NOLOCK)
+        LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = otd.CreatedBy
+        CROSS JOIN @PreviewTable p
+        WHERE otd.Id = @NewId;
+    END TRY
+    BEGIN CATCH
+        IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+        THROW;
+    END CATCH;
+END;
+

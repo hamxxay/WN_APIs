@@ -1,0 +1,50 @@
+/* CMB_37_csharp_rollback  (combined invoice, build plan step 1.4)  -- everything runs in one transaction and is ROLLED BACK
+   Makes SAC400 invoice 578 (booking 546, December 2026) combined with booking 547 (1-20 December), cancels 547's own
+   invoice 579, and runs the C# coverage queries in their view form. Results go to a table variable, which survives the rollback.
+   Expected: 9/9 PASS, then ShareRowsAfter 0, St579 and GT578 unchanged (2026-12-15: 61 and 176600.0000).
+   Change @Inv/@Other/@B1/@B2 and the dates for another database. Run with QUOTED_IDENTIFIER ON (sqlcmd -I). */
+SET NOCOUNT ON; SET XACT_ABORT ON;
+DECLARE @R TABLE (No INT, Test NVARCHAR(200), Expected NVARCHAR(200), Actual NVARCHAR(400), Result AS (CASE WHEN Expected = Actual THEN 'PASS' ELSE 'FAIL' END));
+DECLARE @Inv INT = 578, @Other INT = 579, @B1 INT = 546, @B2 INT = 547, @S DATE = '2026-12-01', @E DATE = '2026-12-31', @B2End DATE = '2026-12-20';
+BEGIN TRAN;
+UPDATE dbo.WN_Invoices SET StatusId = 86 WHERE Id = @Other;
+INSERT INTO dbo.WN_InvoiceBookings (InvoiceId, BookingId, SortOrder, PeriodStart, PeriodEnd, Rent, Discount, ServiceCharge, RoomRentExclTax, Tax, Total)
+VALUES (@Inv, @B1, 1, @S, @E, 100000, 0, 20000, 80000, 3200, 103200),
+       (@Inv, @B2, 2, @S, @B2End, 60000, 0, 12000, 48000, 1920, 61920);
+UPDATE dbo.WN_Invoices SET GrandTotal = 165120 WHERE Id = @Inv;
+
+-- GetInvoicedPeriodsAsync (view form), booking 547: its own months and figures
+DECLARE @Cancelled TINYINT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);
+DECLARE @P TABLE (BookingId INT, Id INT, PS DATE, PE DATE, Sub DECIMAL(18,2), SD DECIMAL(18,2), GT DECIMAL(18,2));
+INSERT INTO @P
+SELECT i.BookingId, i.Id, i.BillingPeriodStart, i.BillingPeriodEnd, COALESCE(ib.Rent,i.SubTotal),
+       CASE WHEN ib.Id IS NULL THEN ISNULL(i.SecurityDepositAmount,0) ELSE 0 END, COALESCE(ib.Total,i.GrandTotal)
+FROM dbo.WN_vw_InvoiceBookings i LEFT JOIN dbo.WN_InvoiceBookings ib ON ib.InvoiceId=i.Id AND ib.BookingId=i.BookingId
+WHERE i.BookingId IN (@B1,@B2) AND i.BillingPeriodStart IS NOT NULL AND i.BillingPeriodEnd IS NOT NULL
+  AND ISNULL(i.InvoiceTypeId,1) NOT IN (5,7) AND ISNULL(i.IsCustom,0)=0 AND ISNULL(i.StatusId,0)<>40
+  AND (ISNULL(i.StatusId,0) NOT IN (5,86,@Cancelled) OR EXISTS (SELECT 1 FROM dbo.WN_CustomInvoices ci WHERE ci.ReplacedInvoiceId=i.Id));
+INSERT INTO @R(No,Test,Expected,Actual) SELECT 1,'Periods 547: Dec row is invoice 578, 1-20 Dec, total 61920, deposit 0','578|2026-12-01|2026-12-20|61920.00|0.00',
+  (SELECT TOP 1 CONCAT(Id,'|',PS,'|',PE,'|',GT,'|',SD) FROM @P WHERE BookingId=@B2 AND PS=@S);
+INSERT INTO @R(No,Test,Expected,Actual) SELECT 2,'Periods 546: Dec row is invoice 578, whole month, total 103200','578|2026-12-01|2026-12-31|103200.00',
+  (SELECT TOP 1 CONCAT(Id,'|',PS,'|',PE,'|',GT) FROM @P WHERE BookingId=@B1 AND PS=@S);
+INSERT INTO @R(No,Test,Expected,Actual) SELECT 3,'Periods 547: cancelled 579 not listed','0',(SELECT CAST(COUNT(*) AS NVARCHAR) FROM @P WHERE Id=@Other);
+-- FindLiveInvoiceForPeriodAsync / RentScheduleInvoicing.FindInvoiceForPeriodAsync
+INSERT INTO @R(No,Test,Expected,Actual) SELECT 4,'FindLiveInvoiceForPeriod 547 1-20 Dec','578',
+  (SELECT TOP 1 CAST(i.Id AS NVARCHAR) FROM dbo.WN_vw_InvoiceBookings i WHERE i.BookingId=@B2 AND CAST(i.BillingPeriodStart AS DATE)=@S AND CAST(i.BillingPeriodEnd AS DATE)=@B2End
+     AND ISNULL(i.InvoiceTypeId,1) NOT IN (5,7) AND ISNULL(i.IsCustom,0)=0 AND ISNULL(i.StatusId,0) NOT IN (5,40,86) ORDER BY i.Id DESC);
+INSERT INTO @R(No,Test,Expected,Actual) SELECT 5,'Table form would miss it (old code)','NULL',
+  ISNULL((SELECT TOP 1 CAST(i.Id AS NVARCHAR) FROM dbo.WN_Invoices i WHERE i.BookingId=@B2 AND CAST(i.BillingPeriodStart AS DATE)=@S AND CAST(i.BillingPeriodEnd AS DATE)=@B2End
+     AND ISNULL(i.StatusId,0) NOT IN (5,40,86)),'NULL');
+-- GetCustomerInvoicesDbAsync booking filter: 578 listed once for booking 547
+INSERT INTO @R(No,Test,Expected,Actual) SELECT 6,'Customer invoices, booking 547 filter: 578 found once','1',
+  (SELECT CAST(COUNT(*) AS NVARCHAR) FROM dbo.WN_Invoices i WHERE i.Id=@Inv AND (i.BookingId=@B2 OR EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WHERE ib.InvoiceId=i.Id AND ib.BookingId=@B2)));
+INSERT INTO @R(No,Test,Expected,Actual) SELECT 7,'Customer invoices, no filter: 578 not duplicated','1',
+  (SELECT CAST(COUNT(*) AS NVARCHAR) FROM dbo.WN_Invoices i WHERE i.Id=@Inv);
+-- Challans by booking detail / booking end / pending-bookings: 578 seen by 547 through the view
+INSERT INTO @R(No,Test,Expected,Actual) SELECT 8,'View rows for 547 include 578 with its own period','2026-12-20',
+  (SELECT CAST(CAST(BillingPeriodEnd AS DATE) AS NVARCHAR) FROM dbo.WN_vw_InvoiceBookings WHERE Id=@Inv AND BookingId=@B2);
+INSERT INTO @R(No,Test,Expected,Actual) SELECT 9,'View row 578/547 IsCombined, ShareTotal, HeaderBookingId','1|61920.00|546',
+  (SELECT CONCAT(CAST(IsCombined AS INT),'|',CAST(ShareTotal AS DECIMAL(18,2)),'|',HeaderBookingId) FROM dbo.WN_vw_InvoiceBookings WHERE Id=@Inv AND BookingId=@B2);
+ROLLBACK;
+SELECT No, Result, Test, Expected, Actual FROM @R ORDER BY No;
+SELECT (SELECT COUNT(*) FROM dbo.WN_InvoiceBookings) AS ShareRowsAfter, (SELECT StatusId FROM dbo.WN_Invoices WHERE Id=579) AS St579, (SELECT GrandTotal FROM dbo.WN_Invoices WHERE Id=578) AS GT578;

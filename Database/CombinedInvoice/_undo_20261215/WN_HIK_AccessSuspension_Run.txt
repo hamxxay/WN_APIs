@@ -1,0 +1,75 @@
+-- ==============================================================================
+-- 5. UPDATE dbo.WN_HIK_AccessSuspension_Run
+-- Exclude PendingApproval invoices, and apply suspension grace (more than 7 days past the LATER of DueOn and ApprovedAt)
+-- ==============================================================================
+CREATE   PROCEDURE dbo.WN_HIK_AccessSuspension_Run
+    @Today DATE = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET @Today = ISNULL(@Today, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE));
+
+    -- Status IDs from dbo.OrderStatus (old invoices keep legacy 1/2/4, so both are accepted)
+    DECLARE @UnPaid INT = (SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Un Paid' ORDER BY Id),
+            @ChallanExpire INT = (SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Challan Expire' ORDER BY Id),
+            @Paid INT = (SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Paid' ORDER BY Id),
+            @Partial INT = (SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Partial' ORDER BY Id);
+
+    -- Bookings with something overdue right now
+    DECLARE @Overdue TABLE (BookingId INT PRIMARY KEY, InvoiceId INT NULL, Reason NVARCHAR(200));
+
+    -- a) Unpaid / Overdue invoices past their due date + suspension grace (7 days past later of DueOn and ApprovedAt)
+    -- Excludes unapproved invoices: (i.ApprovalStatus IS NULL OR i.ApprovalStatus <> 'PendingApproval')
+    INSERT INTO @Overdue (BookingId, InvoiceId, Reason)
+    SELECT i.BookingId, MIN(i.Id),
+           CONCAT('Challan ', MIN(i.InvoiceNumber), ' overdue (due ', CONVERT(VARCHAR(10), MIN(i.DueOn), 23), ')')
+      FROM SAC400.dbo.WN_Invoices i WITH (NOLOCK)
+     WHERE i.StatusId IN (1, 4, @UnPaid, @ChallanExpire)
+       AND ISNULL(i.StatusId, 0) <> 40
+       AND i.BookingId IS NOT NULL
+       AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus <> 'PendingApproval')
+       AND i.DueOn IS NOT NULL
+       AND DATEADD(DAY, 7, CASE WHEN i.ApprovedAt IS NOT NULL AND CAST(i.ApprovedAt AS DATE) > i.DueOn THEN CAST(i.ApprovedAt AS DATE) ELSE i.DueOn END) < @Today
+     GROUP BY i.BookingId;
+
+    -- b) Booking challans past their expiry with nothing paid
+    INSERT INTO @Overdue (BookingId, InvoiceId, Reason)
+    SELECT c.BookingId, NULL,
+           CONCAT('Booking challan ', MIN(c.ChallanNumber), ' expired (valid until ', CONVERT(VARCHAR(10), MAX(x.Expiry), 23), ')')
+      FROM SAC400.dbo.WN_Challans c WITH (NOLOCK)
+      LEFT JOIN SAC400.dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = c.BookingId
+      LEFT JOIN SAC400.dbo.WN_vw_BookingSummary v WITH (NOLOCK) ON v.BookingId = c.BookingId
+      CROSS APPLY (SELECT CAST(CASE WHEN b.ValidityDate > c.ValidUntil OR c.ValidUntil IS NULL THEN b.ValidityDate ELSE c.ValidUntil END AS DATE) AS Expiry) x
+     WHERE c.BookingId IS NOT NULL
+       AND ISNULL(c.StatusId, 1) NOT IN (3, 4)
+       AND x.Expiry IS NOT NULL AND x.Expiry < @Today
+       AND ISNULL(v.TotalPaidAmount, 0) = 0
+       AND NOT EXISTS (SELECT 1 FROM SAC400.dbo.WN_Payments p WITH (NOLOCK)
+                        WHERE p.TransactionRef = c.ChallanNumber
+                          AND p.StatusId IN (2, @Paid, @Partial))
+       AND NOT EXISTS (SELECT 1 FROM @Overdue o WHERE o.BookingId = c.BookingId)
+     GROUP BY c.BookingId;
+
+    -- 1) Open a suspension for overdue bookings with none open yet
+    INSERT INTO SAC400.dbo.WN_HIK_BookingAccessSuspensions (BookingId, InvoiceId, Reason)
+    SELECT o.BookingId, o.InvoiceId, o.Reason
+      FROM @Overdue o
+     WHERE NOT EXISTS (SELECT 1 FROM SAC400.dbo.WN_HIK_BookingAccessSuspensions s WITH (NOLOCK)
+                        WHERE s.BookingId = o.BookingId AND s.ResolvedAt IS NULL);
+
+    -- 2) Close suspensions once nothing is overdue for the booking (paid / partial / voided / cancelled)
+    UPDATE s
+       SET ResolvedAt = SYSDATETIME(), ResolvedReason = 'Challan paid'
+      FROM SAC400.dbo.WN_HIK_BookingAccessSuspensions s
+     WHERE s.ResolvedAt IS NULL
+       AND NOT EXISTS (SELECT 1 FROM @Overdue o WHERE o.BookingId = s.BookingId);
+
+    -- 3) Bookings whose machine state must change (block / unblock)
+    SELECT x.Id AS SuspensionId, x.BookingId, x.ShouldBlock
+      FROM (SELECT s.Id, s.BookingId, s.MachinesBlocked,
+                   CAST(CASE WHEN s.ResolvedAt IS NULL AND (s.OverrideUntil IS NULL OR s.OverrideUntil < @Today)
+                             THEN 1 ELSE 0 END AS BIT) AS ShouldBlock
+              FROM SAC400.dbo.WN_HIK_BookingAccessSuspensions s WITH (NOLOCK)
+             WHERE s.ResolvedAt IS NULL OR s.MachinesBlocked = 1) x
+     WHERE x.ShouldBlock <> x.MachinesBlocked;
+END;

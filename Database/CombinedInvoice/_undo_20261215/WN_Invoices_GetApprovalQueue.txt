@@ -1,0 +1,64 @@
+-- ==============================================================================
+-- 8. ALTER dbo.WN_Invoices_GetApprovalQueue
+-- Uses COALESCE(i.LocationId, ci.LocationId, s.LocationId, u.LocationId)
+-- ==============================================================================
+CREATE   PROCEDURE [dbo].[WN_Invoices_GetApprovalQueue]
+    @LocationId INT = NULL,
+    @UserId     INT = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT 
+        i.Id,
+        i.PublicId,
+        i.InvoiceNumber,
+        i.UserId,
+        i.BookingId,
+        i.IssuedOn,
+        i.DueOn,
+        COALESCE(i.BillingPeriodStart, b.StartOn) AS BillingPeriodStart,
+        COALESCE(i.BillingPeriodEnd, b.EndOn)     AS BillingPeriodEnd,
+        ISNULL(i.SubTotal, 0)                     AS SubTotal,
+        ISNULL(i.DiscountTotal, 0)                AS DiscountTotal,
+        ISNULL(i.TaxTotal, 0)                     AS TaxTotal,
+        ISNULL(i.GrandTotal, 0)                   AS GrandTotal,
+        ISNULL(i.PaidTotal, 0)                    AS PaidTotal,
+        i.CurrencyCode,
+        i.StatusId,
+        i.InvoiceTypeId,
+        i.ApprovalStatus,
+        i.ViewedAt,
+        i.ViewedBy,
+        vu.Email                                  AS ViewedByEmail,
+        vu.Name                                   AS ViewedByName,
+        i.ApprovedAt,
+        i.ApprovedBy,
+        i.CreatedOn,
+        COALESCE(i.LocationId, ci.LocationId, s.LocationId, u.LocationId) AS LocationId,
+        loc.Name                                  AS LocationName,
+        ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), ISNULL(u.Name, 'Customer')) AS CustomerName,
+        c.Email                                   AS CustomerEmail,
+        COALESCE(NULLIF(LTRIM(RTRIM(c.Company)), ''), '-') AS CompanyName,
+        s.Name                                    AS SpaceName,
+        s.Code                                    AS SpaceCode,
+        ISNULL(b.MonthlyRent, 0)                  AS MonthlyRent,
+        ISNULL(b.BillingPeriodMonths, 1)          AS BillingPeriodMonths
+    FROM dbo.WN_Invoices i WITH (NOLOCK)
+    LEFT JOIN dbo.WN_CustomInvoices ci WITH (NOLOCK) ON ci.InvoiceId = i.Id
+    LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
+    OUTER APPLY (
+        SELECT TOP 1 cu.Code, cu.FirstName, cu.LastName, cu.Email, cu.Company
+        FROM dbo.WN_Customers cu WITH (NOLOCK)
+        WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode)
+           OR cu.UserId = i.UserId
+        ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id
+    ) c
+    LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = i.UserId
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    LEFT JOIN dbo.WN_Locations loc WITH (NOLOCK) ON loc.Id = COALESCE(i.LocationId, ci.LocationId, s.LocationId, u.LocationId)
+    LEFT JOIN dbo.WN_Users vu WITH (NOLOCK) ON vu.Id = i.ViewedBy
+    WHERE i.ApprovalStatus = 'PendingApproval'
+      AND i.StatusId <> 40
+      AND (@LocationId IS NULL OR i.LocationId = @LocationId OR ci.LocationId = @LocationId OR s.LocationId = @LocationId OR u.LocationId = @LocationId)
+    ORDER BY i.DueOn ASC, i.Id ASC;
+END;

@@ -1,0 +1,89 @@
+CREATE   PROCEDURE [dbo].[WN_GetInvoicesList]
+    @Page        INT           = 1,
+    @Limit       INT           = 10,
+    @Search      NVARCHAR(200) = NULL,
+    @TypeId      INT           = NULL,
+    @LocationId  INT           = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF @Page < 1 SET @Page = 1;
+    IF @Limit < 1 SET @Limit = 10;
+    DECLARE @Offset INT = (@Page - 1) * @Limit;
+    DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
+
+    SELECT 
+        i.Id,
+        i.PublicId,
+        i.InvoiceNumber,
+        i.UserId,
+        i.BookingId,
+        i.IssuedOn,
+        i.DueOn,
+        COALESCE(i.BillingPeriodStart, b.StartOn) AS BillingPeriodStart,
+        COALESCE(i.BillingPeriodEnd, b.EndOn) AS BillingPeriodEnd,
+        ISNULL(i.SubTotal, 0) AS SubTotal,
+        ISNULL(i.DiscountTotal, 0) AS DiscountTotal,
+        ISNULL(i.TaxTotal, 0) AS TaxTotal,
+        ISNULL(i.GrandTotal, 0) AS GrandTotal,
+        ISNULL(i.PaidTotal, 0) AS PaidTotal,
+        CASE
+            WHEN i.StatusId IN (5, 40) THEN 0.0000
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 THEN 0.0000
+            ELSE ISNULL(i.GrandTotal - ISNULL(i.WHTAmount, 0) - i.PaidTotal, 0)
+        END AS BalanceDue,
+        i.CurrencyCode,
+        CASE
+            WHEN i.StatusId IN (5, 40) THEN i.StatusId
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 AND (ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (2, 62)) THEN 62
+            WHEN ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (3, 12) THEN 12
+            WHEN i.StatusId IN (4, 63) OR (i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today) THEN 63
+            ELSE ISNULL(i.StatusId, 61)
+        END AS StatusId,
+        i.InvoiceTypeId,
+        i.ApprovalStatus,
+        i.Notes,
+        i.CreatedOn,
+        COALESCE(i.LocationId, s.LocationId, u.LocationId) AS LocationId,
+        loc.Name AS LocationName,
+        ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), ISNULL(u.Name, 'Customer')) AS CustomerName,
+        c.Email AS CustomerEmail,
+        COALESCE(NULLIF(LTRIM(RTRIM(c.Company)), ''), '-') AS CompanyName,
+        s.Name AS SpaceName,
+        s.Code AS SpaceCode,
+        ISNULL(b.MonthlyRent, 0) AS MonthlyRent,
+        ISNULL(b.BillingPeriodMonths, 1) AS BillingPeriodMonths,
+        st.StatusLabel
+    FROM dbo.WN_Invoices i WITH (NOLOCK)
+    LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
+    OUTER APPLY (
+        SELECT TOP 1 cu.Code, cu.FirstName, cu.LastName, cu.Email, cu.Company
+        FROM dbo.WN_Customers cu WITH (NOLOCK)
+        WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode)
+           OR cu.UserId = i.UserId
+        ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id
+    ) c
+    LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = i.UserId
+    LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+    LEFT JOIN dbo.WN_Locations loc WITH (NOLOCK) ON loc.Id = COALESCE(i.LocationId, s.LocationId, u.LocationId)
+    CROSS APPLY (
+        SELECT CASE
+            WHEN i.StatusId IN (5, 40) THEN 'Cancelled'
+            WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005 AND (ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (2, 62)) THEN 'Paid'
+            WHEN ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN (3, 12) THEN
+                CASE WHEN i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today THEN 'Overdue' ELSE 'Partial' END
+            WHEN i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < @Today THEN 'Overdue'
+            ELSE 'Unpaid'
+        END AS StatusLabel
+    ) st
+    WHERE (@LocationId IS NULL OR i.LocationId = @LocationId OR s.LocationId = @LocationId OR u.LocationId = @LocationId)
+      AND (@TypeId IS NULL OR @TypeId <= 0 OR i.InvoiceTypeId = @TypeId)
+      AND i.StatusId <> 40
+      AND (@Search IS NULL OR @Search = '' 
+           OR i.InvoiceNumber LIKE '%' + @Search + '%' 
+           OR c.Email LIKE '%' + @Search + '%' 
+           OR c.FirstName LIKE '%' + @Search + '%'
+           OR c.LastName LIKE '%' + @Search + '%')
+    ORDER BY i.Id DESC
+    OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY;
+END;

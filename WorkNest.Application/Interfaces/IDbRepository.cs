@@ -88,6 +88,8 @@ namespace WorkNest.Application.Interfaces
         /// resolved, no temporary access running) for these bookings. Empty when the table is not installed.
         /// </summary>
         Task<IDictionary<int, BookingAccessSuspensionInfo>> GetOpenAccessSuspensionsDbAsync(IEnumerable<int> bookingIds, DateTime today);
+        /// <summary>Of these invoices, the combined ones and their bookings in order (step 3.6); empty before CMB_01 / CMB_45.</summary>
+        Task<IDictionary<int, IReadOnlyList<CombinedInvoiceBooking>>> GetCombinedInvoiceBookingsDbAsync(IEnumerable<int> invoiceIds);
         /// <summary>For a customer's own cancel: the booking's status id and whether any payment is recorded on it. Null when it is not this user's booking.</summary>
         Task<(int StatusId, bool HasPayment)?> GetBookingCancelCheckDbAsync(int bookingId, string email);
         /// <summary>Amount recorded as paid per booking (same rule as the cancel check). Key = booking id.</summary>
@@ -374,7 +376,8 @@ namespace WorkNest.Application.Interfaces
         /// </summary>
         Task<IReadOnlyList<IDictionary<string, object?>>?> FindPossibleDuplicateCustomersAsync(WorkNest.Application.DTOs.Customer.CustomerDuplicateQuery query);
         Task<IDictionary<string, object?>> CreateCustomerAsync(string firstName, string? lastName, string email, string? phone, string? cnic, string? address, int? cityId, string? notes, string? createdBy, int? userId = null, string? company = null, string? CustomerTypeId = null, int? CountryId = null, string? IdentificationDocumentTypeId = null, string? ntn = null, string? secp = null);
-        Task<IDictionary<string, object?>?> UpdateCustomerAsync(string guid, string? firstName, string? lastName, string? email, string? phone, string? cnic, string? address, int? cityId, string? notes, bool? isActive, string? company = null, string? ntn = null, string? secp = null);
+        /// <param name="keepInvoicesSeparate">Combined invoices (CMB_44): null = unchanged. A value needs CMB_44, else <see cref="WorkNest.Application.Services.CombinedInvoices.CustomerOptionMissingException"/> before anything is saved.</param>
+        Task<IDictionary<string, object?>?> UpdateCustomerAsync(string guid, string? firstName, string? lastName, string? email, string? phone, string? cnic, string? address, int? cityId, string? notes, bool? isActive, string? company = null, string? ntn = null, string? secp = null, bool? keepInvoicesSeparate = null);
         /// <summary>dbo.WN_Customers_SyncDetails (CUS_03): copies the customer's details to the login, every booking,
         /// unsent emails and inquiries. Returns how many booking rows were updated.</summary>
         Task<int> SyncCustomerDetailsAsync(int customerId, string? oldEmail);

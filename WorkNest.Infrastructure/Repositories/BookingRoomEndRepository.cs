@@ -102,8 +102,10 @@ namespace WorkNest.Infrastructure.Repositories
         {
             var list = new List<RoomEndInvoice>();
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd(@"SELECT i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd, i.GrandTotal, i.PaidTotal, i.ApprovalStatus, i.StatusId, i.SecurityDepositAmount, i.CreatedOn
-                FROM dbo.WN_Invoices i WITH (NOLOCK)
+            // Combined invoice (CMB_02): by booking through the view, so a combined invoice is listed with this booking's own months.
+            string source = await InvoiceCoverageSql.SourceAsync(c, ct);
+            await using var cmd = Cmd($@"SELECT i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd, i.GrandTotal, i.PaidTotal, i.ApprovalStatus, i.StatusId, i.SecurityDepositAmount, i.CreatedOn
+                FROM {source} i WITH (NOLOCK)
                 WHERE i.BookingId = @b AND i.BillingPeriodStart IS NOT NULL AND i.BillingPeriodEnd IS NOT NULL
                   AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0
                 ORDER BY i.BillingPeriodStart, i.Id", c);

@@ -1,0 +1,42 @@
+/* CMB_36_csharp_compare  (combined invoice, build plan step 1.4)  -- READ ONLY
+   Checks that the C# coverage queries (InvoiceCoverageSql) give the same answer through dbo.WN_vw_InvoiceBookings as
+   through dbo.WN_Invoices while no invoice is combined:
+     1. share rows, invoice rows with a booking, view rows (the last two must be equal, share rows 0);
+     2. RentScheduleBookingRepository.GetInvoicedPeriodsAsync in both forms (view + share join vs table), every booking:
+        OnlyInTable and OnlyInView must be 0;
+     3. every WN_Invoices column (except text/image/xml/sql_variant) compared both ways: both counts must be 0.
+   The other C# queries only swap FROM, so 1 and 3 cover them.
+   SAC400 result 2026-12-15: 0 | 383 | 383;  355 | 355 | 0 | 0;  0 | 0.
+   Run with QUOTED_IDENTIFIER ON (sqlcmd -I; SSMS and DBeaver set it by default). */
+SET NOCOUNT ON;
+-- 1. view still equals the table (no share rows)
+SELECT (SELECT COUNT(*) FROM dbo.WN_InvoiceBookings) AS ShareRows,
+       (SELECT COUNT(*) FROM dbo.WN_Invoices WHERE BookingId IS NOT NULL) AS TableRows,
+       (SELECT COUNT(*) FROM dbo.WN_vw_InvoiceBookings) AS ViewRows;
+-- 2. GetInvoicedPeriods: original (table) vs combined (view + share join), every booking
+DECLARE @Cancelled TINYINT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);
+;WITH T AS (
+  SELECT i.BookingId, i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd, i.SubTotal, i.DiscountTotal, i.TaxTotal,
+         ISNULL(i.ServiceCharges,0) SC, ISNULL(i.SecurityDepositAmount,0) SD, i.GrandTotal
+  FROM dbo.WN_Invoices i
+  WHERE i.BookingId IS NOT NULL AND i.BillingPeriodStart IS NOT NULL AND i.BillingPeriodEnd IS NOT NULL
+    AND ISNULL(i.InvoiceTypeId,1) NOT IN (5,7) AND ISNULL(i.IsCustom,0)=0 AND ISNULL(i.StatusId,0)<>40
+    AND (ISNULL(i.StatusId,0) NOT IN (5,86,@Cancelled) OR EXISTS (SELECT 1 FROM dbo.WN_CustomInvoices ci WHERE ci.ReplacedInvoiceId=i.Id))),
+V AS (
+  SELECT i.BookingId, i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd,
+         COALESCE(ib.Rent,i.SubTotal) SubTotal, COALESCE(ib.Discount,i.DiscountTotal) DiscountTotal, COALESCE(ib.Tax,i.TaxTotal) TaxTotal,
+         COALESCE(ib.ServiceCharge,ISNULL(i.ServiceCharges,0)) SC, CASE WHEN ib.Id IS NULL THEN ISNULL(i.SecurityDepositAmount,0) ELSE 0 END SD,
+         COALESCE(ib.Total,i.GrandTotal) GrandTotal
+  FROM dbo.WN_vw_InvoiceBookings i LEFT JOIN dbo.WN_InvoiceBookings ib ON ib.InvoiceId=i.Id AND ib.BookingId=i.BookingId
+  WHERE i.BillingPeriodStart IS NOT NULL AND i.BillingPeriodEnd IS NOT NULL
+    AND ISNULL(i.InvoiceTypeId,1) NOT IN (5,7) AND ISNULL(i.IsCustom,0)=0 AND ISNULL(i.StatusId,0)<>40
+    AND (ISNULL(i.StatusId,0) NOT IN (5,86,@Cancelled) OR EXISTS (SELECT 1 FROM dbo.WN_CustomInvoices ci WHERE ci.ReplacedInvoiceId=i.Id)))
+SELECT (SELECT COUNT(*) FROM T) AS PeriodRowsTable, (SELECT COUNT(*) FROM V) AS PeriodRowsView,
+       (SELECT COUNT(*) FROM (SELECT * FROM T EXCEPT SELECT * FROM V) x) AS OnlyInTable,
+       (SELECT COUNT(*) FROM (SELECT * FROM V EXCEPT SELECT * FROM T) x) AS OnlyInView;
+-- 3. full column compare again
+DECLARE @cols NVARCHAR(MAX) = STUFF((SELECT ','+QUOTENAME(name) FROM sys.columns WHERE object_id=OBJECT_ID('dbo.WN_Invoices')
+   AND system_type_id NOT IN (34,35,99,241) AND name NOT IN ('BookingId','BillingPeriodStart','BillingPeriodEnd') ORDER BY column_id FOR XML PATH('')),1,1,'');
+DECLARE @s NVARCHAR(MAX) = N'SELECT (SELECT COUNT(*) FROM (SELECT BookingId,BillingPeriodStart,BillingPeriodEnd,'+@cols+' FROM dbo.WN_Invoices WHERE BookingId IS NOT NULL EXCEPT SELECT BookingId,BillingPeriodStart,BillingPeriodEnd,'+@cols+' FROM dbo.WN_vw_InvoiceBookings) a) AS ColDiffTableNotView,
+ (SELECT COUNT(*) FROM (SELECT BookingId,BillingPeriodStart,BillingPeriodEnd,'+@cols+' FROM dbo.WN_vw_InvoiceBookings EXCEPT SELECT BookingId,BillingPeriodStart,BillingPeriodEnd,'+@cols+' FROM dbo.WN_Invoices WHERE BookingId IS NOT NULL) b) AS ColDiffViewNotTable;';
+EXEC sp_executesql @s;
