@@ -46,6 +46,28 @@ if (mode == "persist")
     Console.WriteLine(pp.Fail == 0 ? $"ALL PASS {pp.Pass}/{pp.Pass}" : $"FAILED {pp.Fail} of {pp.Pass + pp.Fail}");
     return pp.Fail == 0 ? 0 : 1;
 }
+// persistflow <appsettings> <customer id> <partner booking> <space> <start> <end> <billing months> <combined month>: the whole staff path,
+// quotation to ledgers, KEPT in SAC400 (see QuotationFlow.cs); fakes, no background jobs, acting as super admin 2.
+if (mode == "persistflow")
+{
+    if (await snap.ExistsAsync()) { Console.WriteLine("cmb70bak exists: run 'restore' first."); return 2; }
+    using var fapi = new TestApi(cs);
+    var fp = new Phase5(cs, fapi);
+    await using (var c = new SqlConnection(cs))
+    {
+        await c.OpenAsync();
+        TestAuth.StaffEmail = Convert.ToString(await new SqlCommand("SELECT Email FROM dbo.WN_Users WHERE Id = 2 AND RoleId = 1", c).ExecuteScalarAsync()) ?? TestAuth.StaffEmail;
+    }
+    fp.ActAs(2);
+    try
+    {
+        await fp.PersistQuotationFlowAsync(int.Parse(args[2]), int.Parse(args[3]), int.Parse(args[4]), DateTime.Parse(args[5]), DateTime.Parse(args[6]), int.Parse(args[7]), DateTime.Parse(args[8]), args.Length > 9 ? int.Parse(args[9]) : null);
+    }
+    catch (Exception ex) { Console.WriteLine("FAIL  unexpected error: " + ex.Message); fp.Fail++; }
+    Console.WriteLine("ids: " + JsonSerializer.Serialize(fp.Ids));
+    Console.WriteLine(fp.Fail == 0 ? $"ALL PASS {fp.Pass}/{fp.Pass}" : $"FAILED {fp.Fail} of {fp.Pass + fp.Fail}");
+    return fp.Fail == 0 ? 0 : 1;
+}
 // peek <appsettings> <api path>: READ-ONLY. Calls a list endpoint in this process (new code, fakes) and prints only Id, InvoiceNumber,
 // SpaceName and BookingNumbers of each row (no customer data). Writes nothing, so it may run next to another WorkNest.API.
 if (mode == "peek")
