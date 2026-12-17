@@ -95,7 +95,7 @@ namespace WorkNest.Application.Services.CombinedInvoices
                             f.CombinedWith, f.With.Where(w => w.From > m).Min(w => w.From), f.Message));
                     else
                         bookings.Add(new PreviewBooking(c.BookingId, r.SpaceName, next, PreviewStatus.Separate,
-                            Array.Empty<int>(), null, SeparateReason(c, f, m)));
+                            Array.Empty<int>(), null, SeparateReason(c, f, m, onInvoice, forecasts)));
                 }
 
                 string status = bookings.Any(b => b.Status == PreviewStatus.Combined) ? PreviewStatus.Combined
@@ -121,11 +121,23 @@ namespace WorkNest.Application.Services.CombinedInvoices
             return d is { } v ? new DateTime(v.Year, v.Month, 1) : null;
         }
 
-        /// <summary>Why a booking is not on a combined invoice for the month: the forecast's reason, or, when the forecast combines it, what
-        /// stops it in this month.</summary>
-        private static string SeparateReason(CombineCandidate c, CombineForecast f, DateTime m)
+        /// <summary>
+        /// Why a booking is not on a combined invoice for the month, in one sentence. Its own problem (no rent schedule, kept separate...) as
+        /// the forecast gives it. Otherwise one of the forecast's reasons, against: a booking on the month's combined invoice, else a booking
+        /// that could combine with others, else the first. When the forecast combines it, what stops it in this month.
+        /// </summary>
+        private static string SeparateReason(CombineCandidate c, CombineForecast f, DateTime m,
+            IReadOnlyDictionary<int, IReadOnlyList<int>> onInvoice, IReadOnlyDictionary<int, CombineForecast> forecasts)
         {
-            if (!f.WillCombine) return f.NotCombinedReason ?? "";
+            if (!f.WillCombine)
+            {
+                if (f.LeftOut.Count == 0) return f.NotCombinedReason ?? "";
+                bool CouldCombine(int id) => forecasts.TryGetValue(id, out var o) && (o.WillCombine || o.LeftOut.Count > 0);
+                var pick = f.LeftOut.FirstOrDefault(x => onInvoice.ContainsKey(x.BookingId))
+                    ?? f.LeftOut.FirstOrDefault(x => CouldCombine(x.BookingId))
+                    ?? f.LeftOut[0];
+                return pick.Reason;
+            }
             string month = CombinedInvoiceRules.MonthName(m);
             if (CombinedInvoiceRules.EndsBefore(c, m)) return $"This booking ends before {month}.";
             if (CombinedInvoiceRules.LeavesBefore(c, m)) return $"This booking is under notice and leaves before {month}.";

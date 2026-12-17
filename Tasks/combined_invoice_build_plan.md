@@ -983,3 +983,9 @@ Branch `feature/combined-invoice-preview` (API and WorkNest_FE). No database scr
   - **The switch is taken as on**, so the page shows what turning it on would do; the answer says whether it is on. It works before the CMB scripts have run (the option then reads false).
 - **Page:** Administration → Combined Invoices Preview (`/admin/combined-invoice-preview`), with a month picker and filters.
 - **Tests:** `CombinedInvoicePreviewTests` (15). `CMB_75_preview_check` on SAC400, 2026-12-17: ALL PASS 7/7. The 33 rows equal `GetCandidatesAsync`'s, and match a direct count. Read in 425 ms. January to March 2027: 4 groups, none combined; WN00003's #592, #598, #844 and #845 combine from May 2027.
+- **Reasons, after the browser test:** a booking left off an invoice showed the booking page's full "Not combined: …" text, which repeats one reason per booking. The preview now gives one sentence: against a booking on the month's combined invoice, else one that could combine, else the first. A booking's own problem (no rent schedule, kept separate) is unchanged. 2 more tests (17).
+- **Browser test, 17 December 2026** (`CMB_75_preview_check/preview_browser.mjs`, Chromium, on CMB_71's host with the Phase 5 data on SAC400): **ALL PASS 29/29**.
+  - Menu entry, default month January 2027. January was already billed by the host's job, so 0 are combined and 6 later, from February.
+  - February: 5 customers, 5 combined invoices, 12 bookings. A's two locations, B, C and E combined; D kept separate; A6, A7 and A8 each with one reason.
+  - The filters, May for WN00003, a past month (the API's message, 400), the switch-off banner with the same answer, 401 without a token, no other API error.
+  - Afterwards SAC400 was restored and verified identical. `CMB_75` 7/7 again; the full suite has 289 passing and the 6 known failures.

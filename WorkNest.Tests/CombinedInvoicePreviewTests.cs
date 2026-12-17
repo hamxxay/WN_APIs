@@ -98,6 +98,25 @@ public class CombinedInvoicePreviewTests
     }
 
     [Fact]
+    public void A_booking_left_off_an_invoice_gets_one_reason_against_a_combined_booking()
+    {
+        var c = Assert.Single(P(Jan, R(1, null, schedule: false), R(2, "2027-01-01"), R(3, "2027-01-01"), R(4, "2027-01-01", cycle: 3)));
+        Assert.Equal(new[] { 2, 3 }, Assert.Single(c.Invoices));
+        Assert.Equal("Booking #2 is billed every month, and this booking every 3 months.", c.Bookings.Single(b => b.BookingId == 4).Reason);
+    }
+
+    [Fact]
+    public void With_no_invoice_the_reason_is_against_a_booking_that_could_combine()
+    {
+        // As SAC400's #594: two bookings without a rent schedule, and one with a different withholding tax setting.
+        var rows = new[] { R(1, null, schedule: false), R(2, null, schedule: false), R(3, "2027-01-01"), R(4, "2027-01-01") };
+        rows[3] = rows[3] with { Candidate = rows[3].Candidate with { SendsWhtInvoice = true } };
+        var c = Assert.Single(P(Jan, rows));
+        Assert.Equal("Booking #4 has a different withholding tax setting from this booking.", c.Bookings.Single(b => b.BookingId == 3).Reason);
+        Assert.Equal("This booking has no rent schedule.", c.Bookings.Single(b => b.BookingId == 1).Reason);
+    }
+
+    [Fact]
     public void Combined_customers_come_first()
     {
         var list = P(Jan, R(1, "2027-01-01", code: "A"), R(2, null, code: "A", schedule: false), R(3, "2027-01-01", code: "B"), R(4, "2027-01-01", code: "B"));
