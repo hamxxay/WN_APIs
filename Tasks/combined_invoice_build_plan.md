@@ -970,3 +970,16 @@ Write `Database/CombinedInvoice/RUN_ORDER_LIVE.txt`, in the same style as the mu
 | 6 | Merge (on the owner's word), live run, pilot, rollout | 5 |
 
 Phases 3 and 4 can be built in parallel once 2.5 is done.
+
+---
+
+## Addition: super admin preview of a month (17 December 2026)
+
+Branch `feature/combined-invoice-preview` (API and WorkNest_FE). No database script.
+
+- **API:** `GET api/admin/combined-invoices/preview?month=yyyy-MM` (super admin; default next month; this month to 12 ahead). Read only.
+  - `ICombinedInvoiceRepository.GetPreviewRowsAsync`: every running monthly booking of customers with two or more, read by the same SELECT as `GetCandidatesAsync` (now shared), plus the customer's name, location, space and "keep separate" option.
+  - `CombinedInvoicePreview.Build` (pure): per customer and location, each booking's `CombinedInvoiceRules.Forecast`, so it says what the booking page says. A booking is on the month's combined invoice when its forecast month is that month or earlier and neither it nor its partner has ended or left by then. Status per booking and customer: combined, later (with the month), separate (with the reason).
+  - **The switch is taken as on**, so the page shows what turning it on would do; the answer says whether it is on. It works before the CMB scripts have run (the option then reads false).
+- **Page:** Administration → Combined Invoices Preview (`/admin/combined-invoice-preview`), with a month picker and filters.
+- **Tests:** `CombinedInvoicePreviewTests` (15). `CMB_75_preview_check` on SAC400, 2026-12-17: ALL PASS 7/7. The 33 rows equal `GetCandidatesAsync`'s, and match a direct count. Read in 425 ms. January to March 2027: 4 groups, none combined; WN00003's #592, #598, #844 and #845 combine from May 2027.

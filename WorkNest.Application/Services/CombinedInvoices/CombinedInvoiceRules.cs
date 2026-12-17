@@ -242,11 +242,11 @@ namespace WorkNest.Application.Services.CombinedInvoices
         }
 
         /// <summary>The booking has ended by the start of <paramref name="month"/>, so it is not billed for that month.</summary>
-        private static bool EndsBefore(CombineCandidate c, DateTime month) => c.EndOn is { } e && e.Date < month;
+        public static bool EndsBefore(CombineCandidate c, DateTime month) => c.EndOn is { } e && e.Date < month;
 
         /// <summary>Under an issued notice whose exit date is before <paramref name="periodStart"/>: the billing job does not bill that period
         /// (WN_Billing_GetDueBookings and RecurringBillingRun), so neither does a combined invoice.</summary>
-        private static bool LeavesBefore(CombineCandidate c, DateTime periodStart) => c.NoticeExitDate is { } x && x.Date < periodStart.Date;
+        public static bool LeavesBefore(CombineCandidate c, DateTime periodStart) => c.NoticeExitDate is { } x && x.Date < periodStart.Date;
 
         /// <summary>"#592 and #598 from April 2027", or "#592 from April 2027 and #598 from May 2027".</summary>
         public static string WithText(IReadOnlyList<CombineForecastPart> parts)
@@ -260,7 +260,7 @@ namespace WorkNest.Application.Services.CombinedInvoices
         private static string Name(CombineCandidate c) => $"Booking #{c.BookingId}";
         private static string Code(CombineCandidate c) => (c.CustomerCode ?? "").Trim();
         private static DateTime MonthOf(DateTime d) => new(d.Year, d.Month, 1);
-        private static string MonthName(DateTime m) => m.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
+        public static string MonthName(DateTime m) => m.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
         private static string Day(DateTime d) => d.ToString("d MMM yyyy", CultureInfo.InvariantCulture);
         private static string Cycle(int months) => months == 1 ? "every month" : $"every {months} months";
     }
