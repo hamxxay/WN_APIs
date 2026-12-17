@@ -58,9 +58,11 @@ Sp.sql
 !WorkNest.Tests/SalesExecutiveManagerTests.cs
 !WorkNest.Tests/PartnerOffersTests.cs
 !WorkNest.Tests/CombinedInvoiceShareTests.cs
+!WorkNest.Tests/CombinedInvoicePreviewTests.cs
 
 !Database/CombinedInvoice/
 Database/CombinedInvoice/*
 !Database/CombinedInvoice/CMB_56_booking_invoice_shares_view.txt
 !Database/CombinedInvoice/CMB_57_booking_share_readers.txt
+!Database/CombinedInvoice/CMB_75_preview_check/
 

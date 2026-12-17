@@ -94,6 +94,60 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var c = await OpenAsync(ct);
             var cat = await CatalogAsync(c, ct);
+            string sql = @"
+                DECLARE @Code NVARCHAR(50) = (SELECT NULLIF(LTRIM(RTRIM(CustomerCode)), N'') FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @BookingId);"
+                + CandidatesSql(cat, "", "", $@"b.Id = @BookingId
+                   OR (@Code IS NOT NULL AND b.CustomerCode = @Code AND {RunningSql})");
+
+            var list = new List<CombineCandidate>();
+            await using var cmd = new SqlCommand(sql, c) { CommandTimeout = CommandTimeoutSeconds };
+            cmd.Parameters.Add("@BookingId", SqlDbType.Int).Value = bookingId;
+            cmd.Parameters.Add("@Today", SqlDbType.Date).Value = today.Date;
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct)) list.Add(ReadCandidate(r));
+            return list;
+        }
+
+        public async Task<IReadOnlyList<CombinePreviewRow>> GetPreviewRowsAsync(DateTime today, CancellationToken ct = default)
+        {
+            await using var c = await OpenAsync(ct);
+            var cat = await CatalogAsync(c, ct);
+            string keep = cat.KeepSeparate ? "CAST(ISNULL(cu.KeepInvoicesSeparate, 0) AS INT)" : "0";
+            string extraColumns = $@",
+                       LTRIM(RTRIM(CONCAT(cu.FirstName, N' ', cu.LastName))) AS CustomerName, cu.Company AS CustomerCompany,
+                       l.Name AS LocationName, ISNULL(NULLIF(s.Name, N''), s.Code) AS SpaceName, {keep} AS KeepsSeparate";
+            string keepColumn = cat.KeepSeparate ? ", c0.KeepInvoicesSeparate" : "";
+            string extraJoins = $@"
+                OUTER APPLY (SELECT TOP 1 c0.FirstName, c0.LastName, c0.Company{keepColumn}
+                             FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = b.CustomerCode ORDER BY c0.Id) cu
+                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = loc.LocationId";
+            // Only customers with two or more running monthly bookings: anyone else cannot be on a combined invoice.
+            string sql = CandidatesSql(cat, extraColumns, extraJoins, $@"{RunningSql}
+                   AND b.CustomerCode IN (SELECT b2.CustomerCode FROM dbo.WN_Bookings b2 WITH (NOLOCK)
+                                          WHERE NULLIF(LTRIM(RTRIM(b2.CustomerCode)), N'') IS NOT NULL AND {RunningSql.Replace("b.", "b2.")}
+                                          GROUP BY b2.CustomerCode HAVING COUNT(*) >= 2)");
+
+            var list = new List<CombinePreviewRow>();
+            await using var cmd = new SqlCommand(sql, c) { CommandTimeout = CommandTimeoutSeconds };
+            cmd.Parameters.Add("@Today", SqlDbType.Date).Value = today.Date;
+            await using var r = await cmd.ExecuteReaderAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                string? name = Str(r["CustomerName"]);
+                list.Add(new CombinePreviewRow(ReadCandidate(r), string.IsNullOrWhiteSpace(name) ? null : name, Str(r["CustomerCompany"]),
+                    Str(r["LocationName"]), Str(r["SpaceName"]), Convert.ToInt32(r["KeepsSeparate"]) == 1));
+            }
+            return list;
+        }
+
+        /// <summary>A running monthly booking, as WN_Billing_GetDueBookings: not deleted, an active status, not a day pass, not ended by @Today.</summary>
+        private const string RunningSql = @"ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN (1, 2, 5, 33)
+                       AND ISNULL(b.BookingKind, N'') <> N'DayPass'
+                       AND (b.EndOn IS NULL OR CAST(b.EndOn AS DATE) > @Today)";
+
+        /// <summary>The rules' inputs (one row per booking, read by <see cref="ReadCandidate"/>) for the bookings <paramref name="where"/> picks.</summary>
+        private static string CandidatesSql(Catalog cat, string extraColumns, string extraJoins, string where)
+        {
             string source = cat.View ? InvoiceCoverageSql.View : InvoiceCoverageSql.Table;
 
             // A multi-room booking's rent rows may be per room only (WN_BookingRoomSchedule, MRQ stage 3).
@@ -113,8 +167,7 @@ namespace WorkNest.Infrastructure.Repositories
                 ? "ra.AccountReceivableId"
                 : "COALESCE(NULLIF(st.AccountReceivableId, 0), NULLIF(s.AccountReceivableId, 0), NULLIF(b.AccountReceivableId, 0), map.AccountReceivableId)";
             string resolver = cat.Resolver ? "OUTER APPLY dbo.WN_Invoice_ResolveAccounts(b.Id, @Today) ra" : "";
-            string sql = $@"
-                DECLARE @Code NVARCHAR(50) = (SELECT NULLIF(LTRIM(RTRIM(CustomerCode)), N'') FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @BookingId);
+            return $@"
                 SELECT b.Id AS BookingId, b.CustomerCode, loc.LocationId, b.BookingStatusId, b.EndOn, b.BookingKind,
                        CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule bs WITH (NOLOCK) WHERE bs.BookingId = b.Id) {roomHas} THEN 1 ELSE 0 END AS HasRentSchedule,
                        CASE WHEN EXISTS (SELECT 1 FROM {source} i WITH (NOLOCK)
@@ -126,7 +179,7 @@ namespace WorkNest.Infrastructure.Repositories
                        CAST(ISNULL(b.SendWHTInvoice, 0) AS INT) AS SendsWhtInvoice, b.WHTaxId,
                        {receivable} AS ReceivableAccountId,
                        (SELECT TOP 1 np.ExitDate FROM dbo.WN_NoticePeriods np WITH (NOLOCK)
-                         WHERE np.BookingId = b.Id AND np.Status = 'Issued' AND np.ExitDate IS NOT NULL ORDER BY np.Id DESC) AS NoticeExitDate
+                         WHERE np.BookingId = b.Id AND np.Status = 'Issued' AND np.ExitDate IS NOT NULL ORDER BY np.Id DESC) AS NoticeExitDate{extraColumns}
                 FROM dbo.WN_Bookings b WITH (NOLOCK)
                 LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
                 LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
@@ -144,42 +197,29 @@ namespace WorkNest.Infrastructure.Repositories
                     WHERE bs.BookingId = b.Id AND (bs.InvoiceId IS NULL OR ISNULL(si.StatusId, 0) IN (5, 40, 86))
                     ORDER BY bs.RowNo) bnx
                 {roomNext}
-                {resolver}
-                WHERE b.Id = @BookingId
-                   OR (@Code IS NOT NULL AND b.CustomerCode = @Code
-                       AND ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN (1, 2, 5, 33)
-                       AND ISNULL(b.BookingKind, N'') <> N'DayPass'
-                       AND (b.EndOn IS NULL OR CAST(b.EndOn AS DATE) > @Today))
+                {resolver}{extraJoins}
+                WHERE {where}
                 ORDER BY b.Id;";
-
-            var list = new List<CombineCandidate>();
-            await using var cmd = new SqlCommand(sql, c) { CommandTimeout = CommandTimeoutSeconds };
-            cmd.Parameters.Add("@BookingId", SqlDbType.Int).Value = bookingId;
-            cmd.Parameters.Add("@Today", SqlDbType.Date).Value = today.Date;
-            await using var r = await cmd.ExecuteReaderAsync(ct);
-            while (await r.ReadAsync(ct))
-            {
-                list.Add(new CombineCandidate
-                {
-                    BookingId = Convert.ToInt32(r["BookingId"]),
-                    CustomerCode = Str(r["CustomerCode"]),
-                    LocationId = IntN(r["LocationId"]) ?? 0,
-                    StatusId = r["BookingStatusId"] is DBNull ? (byte)0 : Convert.ToByte(r["BookingStatusId"], CultureInfo.InvariantCulture),
-                    EndOn = DateN(r["EndOn"]),
-                    BookingKind = Str(r["BookingKind"]),
-                    HasRentSchedule = Convert.ToInt32(r["HasRentSchedule"]) == 1,
-                    FirstInvoiceMade = Convert.ToInt32(r["FirstInvoiceMade"]) == 1,
-                    NextPeriodStart = DateN(r["NextPeriodStart"]),
-                    NextPeriodEnd = DateN(r["NextPeriodEnd"]),
-                    BillingCycleMonths = Convert.ToInt32(r["BillingCycleMonths"]),
-                    SendsWhtInvoice = Convert.ToInt32(r["SendsWhtInvoice"]) == 1,
-                    WhtTaxId = IntN(r["WHTaxId"]),
-                    ReceivableAccountId = IntN(r["ReceivableAccountId"]),
-                    NoticeExitDate = DateN(r["NoticeExitDate"])
-                });
-            }
-            return list;
         }
+
+        private static CombineCandidate ReadCandidate(SqlDataReader r) => new()
+        {
+            BookingId = Convert.ToInt32(r["BookingId"]),
+            CustomerCode = Str(r["CustomerCode"]),
+            LocationId = IntN(r["LocationId"]) ?? 0,
+            StatusId = r["BookingStatusId"] is DBNull ? (byte)0 : Convert.ToByte(r["BookingStatusId"], CultureInfo.InvariantCulture),
+            EndOn = DateN(r["EndOn"]),
+            BookingKind = Str(r["BookingKind"]),
+            HasRentSchedule = Convert.ToInt32(r["HasRentSchedule"]) == 1,
+            FirstInvoiceMade = Convert.ToInt32(r["FirstInvoiceMade"]) == 1,
+            NextPeriodStart = DateN(r["NextPeriodStart"]),
+            NextPeriodEnd = DateN(r["NextPeriodEnd"]),
+            BillingCycleMonths = Convert.ToInt32(r["BillingCycleMonths"]),
+            SendsWhtInvoice = Convert.ToInt32(r["SendsWhtInvoice"]) == 1,
+            WhtTaxId = IntN(r["WHTaxId"]),
+            ReceivableAccountId = IntN(r["ReceivableAccountId"]),
+            NoticeExitDate = DateN(r["NoticeExitDate"])
+        };
 
         public async Task<IReadOnlyList<InvoiceBookingShareDto>> GetSharesAsync(int invoiceId, CancellationToken ct = default)
         {
