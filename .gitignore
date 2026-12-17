@@ -57,4 +57,10 @@ Sp.sql
 !Database/USR_02_sales_manager_link_procedures.sql
 !WorkNest.Tests/SalesExecutiveManagerTests.cs
 !WorkNest.Tests/PartnerOffersTests.cs
+!WorkNest.Tests/CombinedInvoiceShareTests.cs
+
+!Database/CombinedInvoice/
+Database/CombinedInvoice/*
+!Database/CombinedInvoice/CMB_56_booking_invoice_shares_view.txt
+!Database/CombinedInvoice/CMB_57_booking_share_readers.txt
 
