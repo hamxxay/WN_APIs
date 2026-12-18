@@ -8091,6 +8091,8 @@ END";
             cmd.Parameters.AddWithValue("@Limit", limit);
             cmd.Parameters.AddWithValue("@Search", (object?)search ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@LocationId", (object?)locationId ?? DBNull.Value);
+            // The KYC portal lists every customer, not only those with an active booking or signed agreement.
+            cmd.Parameters.AddWithValue("@IncludeAll", true);
 
             var list = new List<WorkNest.Application.DTOs.Kyc.KycCustomerListItemViewModel>();
             int total = 0;
