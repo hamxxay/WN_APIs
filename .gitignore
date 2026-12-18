@@ -66,3 +66,5 @@ Database/CombinedInvoice/*
 !Database/CombinedInvoice/CMB_57_booking_share_readers.txt
 !Database/CombinedInvoice/CMB_75_preview_check/
 
+
+!Database/Search/
