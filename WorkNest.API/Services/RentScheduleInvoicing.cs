@@ -425,7 +425,7 @@ namespace WorkNest.API.Services
                     generatedNumber = pNum.Value is string s ? s : number;
                 }
 
-                using (var st = new SqlCommand("UPDATE dbo.WN_Invoices SET ApprovalStatus = 'PendingApproval' WHERE Id = @id", conn, tx))
+                using (var st = new SqlCommand("dbo.WN_Invoices_SetPendingApproval", conn, tx) { CommandType = CommandType.StoredProcedure })
                 {
                     st.Parameters.AddWithValue("@id", invoiceId);
                     await st.ExecuteNonQueryAsync(ct);
@@ -523,7 +523,7 @@ namespace WorkNest.API.Services
 
         private static async Task<bool> InvoiceNumberExistsAsync(SqlConnection conn, string number, CancellationToken ct)
         {
-            using var cmd = new SqlCommand("SELECT COUNT(1) FROM dbo.WN_Invoices WITH (NOLOCK) WHERE InvoiceNumber = @n", conn);
+            using var cmd = new SqlCommand("dbo.WN_Invoices_NumberExists", conn) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("@n", number);
             return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) > 0;
         }
@@ -531,11 +531,7 @@ namespace WorkNest.API.Services
         private static async Task<int?> FindInvoiceForPeriodAsync(SqlConnection conn, int bookingId, DateTime start, DateTime end, CancellationToken ct)
         {
             // Combined invoice (CMB_02): by booking through the view, so a combined invoice counts for each booking's own months.
-            string source = await InvoiceCoverageSql.SourceAsync(conn, ct);
-            using var cmd = new SqlCommand($@"SELECT TOP 1 i.Id FROM {source} i WITH (NOLOCK)
-                WHERE i.BookingId = @b AND CAST(i.BillingPeriodStart AS DATE) = @s AND CAST(i.BillingPeriodEnd AS DATE) = @e
-                  AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)
-                ORDER BY i.Id DESC", conn);
+            using var cmd = new SqlCommand("dbo.WN_Invoices_FindLiveForPeriod", conn) { CommandType = CommandType.StoredProcedure };   // as RentScheduleBookingRepository (SQLMOVE_22)
             cmd.Parameters.AddWithValue("@b", bookingId);
             cmd.Parameters.Add("@s", SqlDbType.Date).Value = start.Date;
             cmd.Parameters.Add("@e", SqlDbType.Date).Value = end.Date;

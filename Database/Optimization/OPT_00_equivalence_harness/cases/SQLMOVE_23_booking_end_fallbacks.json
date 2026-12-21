@@ -1,0 +1,346 @@
+// SQLMOVE_23 (Database/Optimization/SQLMOVE_23_booking_end_fallbacks.sql): BookingEndRepository.cs and BookingRoomEndRepository.cs statements that
+// had "installed or not" fallbacks (DP_01, CMB_02, TRF_02, OFFER_02, MRQ room columns, WN_BookingAttendants.RemovedOn), compared in their
+// installed form. old = cut out of the C#; new = the procedure. Writes compare the rows (and audit rows) they touch; each side is rolled back.
+{
+  "cases": [
+    {
+      "name": "BookingEndRepository.GetTargetAsync: WN_Bookings_GetEndTarget",
+      "old": {
+        "sql": "SELECT Id, BookingStatusId, BookingKind, StartOn, EndOn, CustomerCode FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @b AND IsDeleted = 0"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_GetEndTarget"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT 845 AS b UNION ALL SELECT 844 UNION ALL SELECT 598 UNION ALL SELECT 592 UNION ALL SELECT 470 UNION ALL SELECT -1"
+    },
+    {
+      "name": "BookingEndRepository.CustomerHasOtherActiveBookingAsync: WN_Bookings_CustomerHasOtherActive",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (\n                    SELECT 1 FROM dbo.WN_Bookings o WITH (NOLOCK)\n                    JOIN dbo.WN_Bookings me WITH (NOLOCK) ON me.Id = @b\n                    WHERE o.CustomerCode = me.CustomerCode AND o.Id <> me.Id AND o.IsDeleted = 0\n                      AND o.BookingStatusId IN (1, 2, 5, 33) AND ISNULL(o.BookingKind, N'') <> N'DayPass'\n                      AND (o.EndOn IS NULL OR CAST(o.EndOn AS DATE) >= @today)) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_CustomerHasOtherActive"
+      },
+      "params": {
+        "b": "Int",
+        "today": "Date"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 10 Id AS b, CAST('2026-12-21' AS DATE) AS today FROM dbo.WN_Bookings ORDER BY Id DESC) x UNION ALL SELECT 592, '2030-01-01' UNION ALL SELECT 592, '2020-01-01' UNION ALL SELECT -1, '2026-12-21'"
+    },
+    {
+      "name": "BookingEndRepository.GetInvoicesAsync: WN_BookingEnds_GetInvoices",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd, i.GrandTotal, i.PaidTotal, i.ApprovalStatus, i.StatusId\n                FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)\n                WHERE i.BookingId = @b AND i.BillingPeriodStart IS NOT NULL AND i.BillingPeriodEnd IS NOT NULL\n                  AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0\n                ORDER BY i.BillingPeriodStart, i.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEnds_GetInvoices"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT 568 AS b UNION ALL SELECT 583 UNION ALL SELECT 548 UNION ALL SELECT 546 UNION ALL SELECT 592 UNION ALL SELECT 598 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "BookingEndRepository.DeleteScheduleRowsAsync: WN_BookingSchedule_DeleteUninvoicedRows",
+      "old": {
+        "sql": "DELETE s FROM dbo.WN_BookingSchedule s\n                WHERE s.BookingId = @b AND s.RowNo IN ({RowNos}) AND ISNULL(s.TransferSettled, 0) = 0\n                  AND (s.InvoiceId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = s.InvoiceId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)));\n                SELECT @@ROWCOUNT;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_DeleteUninvoicedRows"
+      },
+      "params": {
+        "b": "Int",
+        "RowNos": "VarChar(MAX)"
+      },
+      "snapshot": "SELECT BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount,\n  RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled, OfferDiscount\n  FROM dbo.WN_BookingSchedule WHERE BookingId IN (592, 594, 595, 598) ORDER BY BookingId, RowNo",
+      "paramSql": "SELECT 595 AS b, CAST('11,12,13' AS VARCHAR(MAX)) AS RowNos UNION ALL SELECT 598, '1,2,3,4,5,6,7,8,9,10,11,12,13' UNION ALL SELECT 592, '1,2,3,4,5,6,7,8,9,10' UNION ALL SELECT 594, '2' UNION ALL SELECT 595, '99'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "BookingEndRepository.ApplyStopAsync (rows after the end; the C# ignores the count): WN_BookingSchedule_DeleteUninvoicedRows",
+      "old": {
+        "sql": "DELETE s FROM dbo.WN_BookingSchedule s\n                        WHERE s.BookingId = @b AND s.RowNo IN ({RowNos}) AND ISNULL(s.TransferSettled, 0) = 0\n                          AND (s.InvoiceId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = s.InvoiceId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)));\nSELECT @@ROWCOUNT;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_DeleteUninvoicedRows"
+      },
+      "params": {
+        "b": "Int",
+        "RowNos": "VarChar(MAX)"
+      },
+      "snapshot": "SELECT BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount,\n  RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled, OfferDiscount\n  FROM dbo.WN_BookingSchedule WHERE BookingId IN (592, 594, 595, 598) ORDER BY BookingId, RowNo",
+      "paramSql": "SELECT 595 AS b, CAST('11,12,13' AS VARCHAR(MAX)) AS RowNos UNION ALL SELECT 598, '1,2,3,4,5,6,7,8,9,10,11,12,13' UNION ALL SELECT 592, '1,2,3,4,5,6,7,8,9,10' UNION ALL SELECT 594, '2' UNION ALL SELECT 595, '99'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "BookingEndRepository.ApplyStopAsync (cut row): WN_BookingSchedule_CutRow",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingSchedule SET PeriodEnd = @PeriodEnd, MonthFraction = @MonthFraction, MonthlyRent = @MonthlyRent,\n                            ServiceCharge = @ServiceCharge, RoomRent = @RoomRent, DiscountValue = @DiscountValue, DiscountAmount = @DiscountAmount,\n                            RentAfterDiscount = @RentAfterDiscount, Tax = @Tax, Total = @Total, OfferDiscount = @OfferDiscount\n                        WHERE BookingId = @b AND RowNo = @RowNo AND ISNULL(TransferSettled, 0) = 0"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_CutRow"
+      },
+      "params": {
+        "b": "Int",
+        "RowNo": "Int",
+        "PeriodEnd": "Date",
+        "MonthFraction": "Decimal(38,20)",
+        "MonthlyRent": "Decimal(38,20)",
+        "ServiceCharge": "Decimal(38,20)",
+        "RoomRent": "Decimal(38,20)",
+        "DiscountValue": "Decimal(38,20)",
+        "DiscountAmount": "Decimal(38,20)",
+        "RentAfterDiscount": "Decimal(38,20)",
+        "Tax": "Decimal(38,20)",
+        "Total": "Decimal(38,20)",
+        "OfferDiscount": "Decimal(38,20)"
+      },
+      "snapshot": "SELECT BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount,\n  RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled, OfferDiscount\n  FROM dbo.WN_BookingSchedule WHERE BookingId IN (592, 594, 595) ORDER BY BookingId, RowNo",
+      "paramSql": "SELECT 595 AS b, 1 AS RowNo, CAST('2026-12-15' AS DATE) AS PeriodEnd, CAST(0.48387096774193548387 AS DECIMAL(38,20)) AS MonthFraction, CAST(48387.1 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3870.97 AS DECIMAL(38,20)) AS ServiceCharge, CAST(48387.1 - 3870.97 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(483.875 AS DECIMAL(38,20)) AS DiscountValue, CAST(483.875 AS DECIMAL(38,20)) AS DiscountAmount, CAST(48387.1 - 483.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7664.52 AS DECIMAL(38,20)) AS Tax, CAST(55567.75 AS DECIMAL(38,20)) AS Total, CAST(250.5 AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 595 AS b, 2 AS RowNo, CAST('2026-12-15' AS DATE) AS PeriodEnd, CAST(0.48387096774193548387 AS DECIMAL(38,20)) AS MonthFraction, CAST(48387.1 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3870.97 AS DECIMAL(38,20)) AS ServiceCharge, CAST(48387.1 - 3870.97 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(483.875 AS DECIMAL(38,20)) AS DiscountValue, CAST(483.875 AS DECIMAL(38,20)) AS DiscountAmount, CAST(48387.1 - 483.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7664.52 AS DECIMAL(38,20)) AS Tax, CAST(55567.75 AS DECIMAL(38,20)) AS Total, CAST(NULL AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 595 AS b, 5 AS RowNo, CAST('2026-12-15' AS DATE) AS PeriodEnd, CAST(0.48387096774193548387 AS DECIMAL(38,20)) AS MonthFraction, CAST(48387.1 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3870.97 AS DECIMAL(38,20)) AS ServiceCharge, CAST(48387.1 - 3870.97 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(483.875 AS DECIMAL(38,20)) AS DiscountValue, CAST(483.875 AS DECIMAL(38,20)) AS DiscountAmount, CAST(48387.1 - 483.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7664.52 AS DECIMAL(38,20)) AS Tax, CAST(55567.75 AS DECIMAL(38,20)) AS Total, CAST(250.5 AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 592 AS b, 1 AS RowNo, CAST('2026-12-15' AS DATE) AS PeriodEnd, CAST(0.48387096774193548387 AS DECIMAL(38,20)) AS MonthFraction, CAST(48387.1 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3870.97 AS DECIMAL(38,20)) AS ServiceCharge, CAST(48387.1 - 3870.97 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(483.875 AS DECIMAL(38,20)) AS DiscountValue, CAST(483.875 AS DECIMAL(38,20)) AS DiscountAmount, CAST(48387.1 - 483.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7664.52 AS DECIMAL(38,20)) AS Tax, CAST(55567.75 AS DECIMAL(38,20)) AS Total, CAST(250.5 AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 592 AS b, 2 AS RowNo, CAST('2026-12-15' AS DATE) AS PeriodEnd, CAST(0.48387096774193548387 AS DECIMAL(38,20)) AS MonthFraction, CAST(48387.1 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3870.97 AS DECIMAL(38,20)) AS ServiceCharge, CAST(48387.1 - 3870.97 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(483.875 AS DECIMAL(38,20)) AS DiscountValue, CAST(483.875 AS DECIMAL(38,20)) AS DiscountAmount, CAST(48387.1 - 483.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7664.52 AS DECIMAL(38,20)) AS Tax, CAST(55567.75 AS DECIMAL(38,20)) AS Total, CAST(NULL AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 592 AS b, 5 AS RowNo, CAST('2026-12-15' AS DATE) AS PeriodEnd, CAST(0.48387096774193548387 AS DECIMAL(38,20)) AS MonthFraction, CAST(48387.1 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3870.97 AS DECIMAL(38,20)) AS ServiceCharge, CAST(48387.1 - 3870.97 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(483.875 AS DECIMAL(38,20)) AS DiscountValue, CAST(483.875 AS DECIMAL(38,20)) AS DiscountAmount, CAST(48387.1 - 483.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7664.52 AS DECIMAL(38,20)) AS Tax, CAST(55567.75 AS DECIMAL(38,20)) AS Total, CAST(250.5 AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 594 AS b, 1 AS RowNo, CAST('2026-12-15' AS DATE) AS PeriodEnd, CAST(0.48387096774193548387 AS DECIMAL(38,20)) AS MonthFraction, CAST(48387.1 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3870.97 AS DECIMAL(38,20)) AS ServiceCharge, CAST(48387.1 - 3870.97 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(483.875 AS DECIMAL(38,20)) AS DiscountValue, CAST(483.875 AS DECIMAL(38,20)) AS DiscountAmount, CAST(48387.1 - 483.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7664.52 AS DECIMAL(38,20)) AS Tax, CAST(55567.75 AS DECIMAL(38,20)) AS Total, CAST(250.5 AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 594 AS b, 2 AS RowNo, CAST('2026-12-15' AS DATE) AS PeriodEnd, CAST(0.48387096774193548387 AS DECIMAL(38,20)) AS MonthFraction, CAST(48387.1 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3870.97 AS DECIMAL(38,20)) AS ServiceCharge, CAST(48387.1 - 3870.97 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(483.875 AS DECIMAL(38,20)) AS DiscountValue, CAST(483.875 AS DECIMAL(38,20)) AS DiscountAmount, CAST(48387.1 - 483.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7664.52 AS DECIMAL(38,20)) AS Tax, CAST(55567.75 AS DECIMAL(38,20)) AS Total, CAST(NULL AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 594 AS b, 5 AS RowNo, CAST('2026-12-15' AS DATE) AS PeriodEnd, CAST(0.48387096774193548387 AS DECIMAL(38,20)) AS MonthFraction, CAST(48387.1 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3870.97 AS DECIMAL(38,20)) AS ServiceCharge, CAST(48387.1 - 3870.97 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(483.875 AS DECIMAL(38,20)) AS DiscountValue, CAST(483.875 AS DECIMAL(38,20)) AS DiscountAmount, CAST(48387.1 - 483.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7664.52 AS DECIMAL(38,20)) AS Tax, CAST(55567.75 AS DECIMAL(38,20)) AS Total, CAST(250.5 AS DECIMAL(38,20)) AS OfferDiscount"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "BookingEndRepository.UndoStopAsync (row exists: open, invoiced, transfer-settled): WN_BookingSchedule_RestoreRow",
+      "old": {
+        "sql": "\n                    UPDATE s SET PeriodStart = @PeriodStart, PeriodEnd = @PeriodEnd, MonthFraction = @MonthFraction, MonthlyRent = @MonthlyRent, ServiceCharge = @ServiceCharge,\n                           RoomRent = @RoomRent, DiscountType = @DiscountType, DiscountValue = @DiscountValue, DiscountAmount = @DiscountAmount, RentAfterDiscount = @RentAfterDiscount,\n                           Tax = @Tax, SecurityDeposit = @SecurityDeposit, Total = @Total, InvoiceId = NULL, OfferDiscount = @OfferDiscount\n                    FROM dbo.WN_BookingSchedule s\n                    WHERE s.BookingId = @b AND s.RowNo = @RowNo AND ISNULL(s.TransferSettled, 0) = 0\n                      AND (s.InvoiceId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = s.InvoiceId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)));\n                    IF @@ROWCOUNT = 0 AND NOT EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule WHERE BookingId = @b AND RowNo = @RowNo)\n                        INSERT INTO dbo.WN_BookingSchedule (BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue,\n                            DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, OfferDiscount, PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled)\n                        VALUES (@b, @RowNo, @PeriodStart, @PeriodEnd, @MonthFraction, @MonthlyRent, @ServiceCharge, @RoomRent, @DiscountType, @DiscountValue,\n                            @DiscountAmount, @RentAfterDiscount, @Tax, @SecurityDeposit, @Total, NULL, @OfferDiscount, @PaidRent, @PaidServiceCharge, @PaidTax, @TransferCredit, @TransferSettled);"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_RestoreRow"
+      },
+      "params": {
+        "b": "Int",
+        "RowNo": "Int",
+        "PeriodStart": "Date",
+        "PeriodEnd": "Date",
+        "DiscountType": "NVarChar(40)",
+        "SecurityDeposit": "Decimal(38,20)",
+        "MonthFraction": "Decimal(38,20)",
+        "MonthlyRent": "Decimal(38,20)",
+        "ServiceCharge": "Decimal(38,20)",
+        "RoomRent": "Decimal(38,20)",
+        "DiscountValue": "Decimal(38,20)",
+        "DiscountAmount": "Decimal(38,20)",
+        "RentAfterDiscount": "Decimal(38,20)",
+        "Tax": "Decimal(38,20)",
+        "Total": "Decimal(38,20)",
+        "OfferDiscount": "Decimal(38,20)",
+        "PaidRent": "Decimal(38,20)",
+        "PaidServiceCharge": "Decimal(38,20)",
+        "PaidTax": "Decimal(38,20)",
+        "TransferCredit": "Decimal(38,20)",
+        "TransferSettled": "Bit"
+      },
+      "snapshot": "SELECT BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount,\n  RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled, OfferDiscount\n  FROM dbo.WN_BookingSchedule WHERE BookingId IN (592, 594, 595, 598) ORDER BY BookingId, RowNo",
+      "paramSql": "SELECT 595 AS b, 1 AS RowNo, CAST('2026-11-01' AS DATE) AS PeriodStart, CAST('2026-11-30' AS DATE) AS PeriodEnd,\n  CAST(N'Percentage' AS NVARCHAR(40)) AS DiscountType, CAST(50000.125 AS DECIMAL(38,20)) AS SecurityDeposit, CAST(0.96666666666666666667 AS DECIMAL(38,20)) AS MonthFraction, CAST(100000 AS DECIMAL(38,20)) AS MonthlyRent, CAST(8000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(100000 - 8000 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(1000.005 AS DECIMAL(38,20)) AS DiscountValue, CAST(1000.005 AS DECIMAL(38,20)) AS DiscountAmount, CAST(100000 - 1000.005 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(15840.0008 AS DECIMAL(38,20)) AS Tax, CAST(114840.0058 AS DECIMAL(38,20)) AS Total,\n  CAST(700 AS DECIMAL(38,20)) AS OfferDiscount, CAST(10 AS DECIMAL(38,20)) AS PaidRent, CAST(NULL AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(NULL AS DECIMAL(38,20)) AS PaidTax, CAST(2500.5 AS DECIMAL(38,20)) AS TransferCredit, CAST(NULL AS BIT) AS TransferSettled UNION ALL SELECT 595 AS b, 13 AS RowNo, CAST('2026-11-01' AS DATE) AS PeriodStart, CAST('2026-11-30' AS DATE) AS PeriodEnd,\n  CAST(N'Percentage' AS NVARCHAR(40)) AS DiscountType, CAST(NULL AS DECIMAL(38,20)) AS SecurityDeposit, CAST(0.96666666666666666667 AS DECIMAL(38,20)) AS MonthFraction, CAST(100000 AS DECIMAL(38,20)) AS MonthlyRent, CAST(8000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(100000 - 8000 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(1000.005 AS DECIMAL(38,20)) AS DiscountValue, CAST(1000.005 AS DECIMAL(38,20)) AS DiscountAmount, CAST(100000 - 1000.005 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(15840.0008 AS DECIMAL(38,20)) AS Tax, CAST(114840.0058 AS DECIMAL(38,20)) AS Total,\n  CAST(NULL AS DECIMAL(38,20)) AS OfferDiscount, CAST(10 AS DECIMAL(38,20)) AS PaidRent, CAST(NULL AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(NULL AS DECIMAL(38,20)) AS PaidTax, CAST(2500.5 AS DECIMAL(38,20)) AS TransferCredit, CAST(NULL AS BIT) AS TransferSettled UNION ALL SELECT 598 AS b, 1 AS RowNo, CAST('2026-11-01' AS DATE) AS PeriodStart, CAST('2026-11-30' AS DATE) AS PeriodEnd,\n  CAST(N'Percentage' AS NVARCHAR(40)) AS DiscountType, CAST(NULL AS DECIMAL(38,20)) AS SecurityDeposit, CAST(0.96666666666666666667 AS DECIMAL(38,20)) AS MonthFraction, CAST(100000 AS DECIMAL(38,20)) AS MonthlyRent, CAST(8000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(100000 - 8000 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(1000.005 AS DECIMAL(38,20)) AS DiscountValue, CAST(1000.005 AS DECIMAL(38,20)) AS DiscountAmount, CAST(100000 - 1000.005 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(15840.0008 AS DECIMAL(38,20)) AS Tax, CAST(114840.0058 AS DECIMAL(38,20)) AS Total,\n  CAST(NULL AS DECIMAL(38,20)) AS OfferDiscount, CAST(10 AS DECIMAL(38,20)) AS PaidRent, CAST(NULL AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(NULL AS DECIMAL(38,20)) AS PaidTax, CAST(2500.5 AS DECIMAL(38,20)) AS TransferCredit, CAST(NULL AS BIT) AS TransferSettled UNION ALL SELECT * FROM (SELECT 592 AS b, RowNo AS RowNo, CAST('2026-11-01' AS DATE) AS PeriodStart, CAST('2026-11-30' AS DATE) AS PeriodEnd,   CAST(N'Percentage' AS NVARCHAR(40)) AS DiscountType, CAST(NULL AS DECIMAL(38,20)) AS SecurityDeposit, CAST(0.96666666666666666667 AS DECIMAL(38,20)) AS MonthFraction, CAST(100000 AS DECIMAL(38,20)) AS MonthlyRent, CAST(8000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(100000 - 8000 AS DECIMAL(38,20)) AS RoomRent,   CAST(1000.005 AS DECIMAL(38,20)) AS DiscountValue, CAST(1000.005 AS DECIMAL(38,20)) AS DiscountAmount, CAST(100000 - 1000.005 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(15840.0008 AS DECIMAL(38,20)) AS Tax, CAST(114840.0058 AS DECIMAL(38,20)) AS Total,   CAST(NULL AS DECIMAL(38,20)) AS OfferDiscount, CAST(10 AS DECIMAL(38,20)) AS PaidRent, CAST(NULL AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(NULL AS DECIMAL(38,20)) AS PaidTax, CAST(2500.5 AS DECIMAL(38,20)) AS TransferCredit, CAST(NULL AS BIT) AS TransferSettled FROM dbo.WN_BookingSchedule WHERE BookingId = 592 AND TransferSettled = 1) t UNION ALL SELECT * FROM (SELECT 598 AS b, RowNo AS RowNo, CAST('2026-11-01' AS DATE) AS PeriodStart, CAST('2026-11-30' AS DATE) AS PeriodEnd,   CAST(N'Percentage' AS NVARCHAR(40)) AS DiscountType, CAST(NULL AS DECIMAL(38,20)) AS SecurityDeposit, CAST(0.96666666666666666667 AS DECIMAL(38,20)) AS MonthFraction, CAST(100000 AS DECIMAL(38,20)) AS MonthlyRent, CAST(8000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(100000 - 8000 AS DECIMAL(38,20)) AS RoomRent,   CAST(1000.005 AS DECIMAL(38,20)) AS DiscountValue, CAST(1000.005 AS DECIMAL(38,20)) AS DiscountAmount, CAST(100000 - 1000.005 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(15840.0008 AS DECIMAL(38,20)) AS Tax, CAST(114840.0058 AS DECIMAL(38,20)) AS Total,   CAST(NULL AS DECIMAL(38,20)) AS OfferDiscount, CAST(10 AS DECIMAL(38,20)) AS PaidRent, CAST(NULL AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(NULL AS DECIMAL(38,20)) AS PaidTax, CAST(2500.5 AS DECIMAL(38,20)) AS TransferCredit, CAST(NULL AS BIT) AS TransferSettled FROM dbo.WN_BookingSchedule WHERE BookingId = 598 AND InvoiceId IS NOT NULL) t"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "BookingEndRepository.UndoStopAsync (row is new): WN_BookingSchedule_RestoreRow",
+      "old": {
+        "sql": "\n                    UPDATE s SET PeriodStart = @PeriodStart, PeriodEnd = @PeriodEnd, MonthFraction = @MonthFraction, MonthlyRent = @MonthlyRent, ServiceCharge = @ServiceCharge,\n                           RoomRent = @RoomRent, DiscountType = @DiscountType, DiscountValue = @DiscountValue, DiscountAmount = @DiscountAmount, RentAfterDiscount = @RentAfterDiscount,\n                           Tax = @Tax, SecurityDeposit = @SecurityDeposit, Total = @Total, InvoiceId = NULL, OfferDiscount = @OfferDiscount\n                    FROM dbo.WN_BookingSchedule s\n                    WHERE s.BookingId = @b AND s.RowNo = @RowNo AND ISNULL(s.TransferSettled, 0) = 0\n                      AND (s.InvoiceId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = s.InvoiceId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)));\n                    IF @@ROWCOUNT = 0 AND NOT EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule WHERE BookingId = @b AND RowNo = @RowNo)\n                        INSERT INTO dbo.WN_BookingSchedule (BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue,\n                            DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, OfferDiscount, PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled)\n                        VALUES (@b, @RowNo, @PeriodStart, @PeriodEnd, @MonthFraction, @MonthlyRent, @ServiceCharge, @RoomRent, @DiscountType, @DiscountValue,\n                            @DiscountAmount, @RentAfterDiscount, @Tax, @SecurityDeposit, @Total, NULL, @OfferDiscount, @PaidRent, @PaidServiceCharge, @PaidTax, @TransferCredit, @TransferSettled);"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_RestoreRow"
+      },
+      "params": {
+        "b": "Int",
+        "RowNo": "Int",
+        "PeriodStart": "Date",
+        "PeriodEnd": "Date",
+        "DiscountType": "NVarChar(40)",
+        "SecurityDeposit": "Decimal(38,20)",
+        "MonthFraction": "Decimal(38,20)",
+        "MonthlyRent": "Decimal(38,20)",
+        "ServiceCharge": "Decimal(38,20)",
+        "RoomRent": "Decimal(38,20)",
+        "DiscountValue": "Decimal(38,20)",
+        "DiscountAmount": "Decimal(38,20)",
+        "RentAfterDiscount": "Decimal(38,20)",
+        "Tax": "Decimal(38,20)",
+        "Total": "Decimal(38,20)",
+        "OfferDiscount": "Decimal(38,20)",
+        "PaidRent": "Decimal(38,20)",
+        "PaidServiceCharge": "Decimal(38,20)",
+        "PaidTax": "Decimal(38,20)",
+        "TransferCredit": "Decimal(38,20)",
+        "TransferSettled": "Bit"
+      },
+      "snapshot": "SELECT BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount,\n  RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled, OfferDiscount\n  FROM dbo.WN_BookingSchedule WHERE BookingId IN (597, 595) ORDER BY BookingId, RowNo",
+      "paramSql": "SELECT 597 AS b, 1 AS RowNo, CAST('2026-11-01' AS DATE) AS PeriodStart, CAST('2026-11-30' AS DATE) AS PeriodEnd,\n  CAST(N'Percentage' AS NVARCHAR(40)) AS DiscountType, CAST(NULL AS DECIMAL(38,20)) AS SecurityDeposit, CAST(0.96666666666666666667 AS DECIMAL(38,20)) AS MonthFraction, CAST(100000 AS DECIMAL(38,20)) AS MonthlyRent, CAST(8000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(100000 - 8000 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(1000.005 AS DECIMAL(38,20)) AS DiscountValue, CAST(1000.005 AS DECIMAL(38,20)) AS DiscountAmount, CAST(100000 - 1000.005 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(15840.0008 AS DECIMAL(38,20)) AS Tax, CAST(114840.0058 AS DECIMAL(38,20)) AS Total,\n  CAST(NULL AS DECIMAL(38,20)) AS OfferDiscount, CAST(10 AS DECIMAL(38,20)) AS PaidRent, CAST(NULL AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(NULL AS DECIMAL(38,20)) AS PaidTax, CAST(2500.5 AS DECIMAL(38,20)) AS TransferCredit, CAST(NULL AS BIT) AS TransferSettled UNION ALL SELECT 597 AS b, 2 AS RowNo, CAST('2026-11-01' AS DATE) AS PeriodStart, CAST('2026-11-30' AS DATE) AS PeriodEnd,\n  CAST(N'Percentage' AS NVARCHAR(40)) AS DiscountType, CAST(200000 AS DECIMAL(38,20)) AS SecurityDeposit, CAST(0.96666666666666666667 AS DECIMAL(38,20)) AS MonthFraction, CAST(100000 AS DECIMAL(38,20)) AS MonthlyRent, CAST(8000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(100000 - 8000 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(1000.005 AS DECIMAL(38,20)) AS DiscountValue, CAST(1000.005 AS DECIMAL(38,20)) AS DiscountAmount, CAST(100000 - 1000.005 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(15840.0008 AS DECIMAL(38,20)) AS Tax, CAST(114840.0058 AS DECIMAL(38,20)) AS Total,\n  CAST(300 AS DECIMAL(38,20)) AS OfferDiscount, CAST(10 AS DECIMAL(38,20)) AS PaidRent, CAST(NULL AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(NULL AS DECIMAL(38,20)) AS PaidTax, CAST(2500.5 AS DECIMAL(38,20)) AS TransferCredit, CAST(1 AS BIT) AS TransferSettled UNION ALL SELECT 595 AS b, 14 AS RowNo, CAST('2026-11-01' AS DATE) AS PeriodStart, CAST('2026-11-30' AS DATE) AS PeriodEnd,\n  CAST(N'Percentage' AS NVARCHAR(40)) AS DiscountType, CAST(0 AS DECIMAL(38,20)) AS SecurityDeposit, CAST(0.96666666666666666667 AS DECIMAL(38,20)) AS MonthFraction, CAST(100000 AS DECIMAL(38,20)) AS MonthlyRent, CAST(8000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(100000 - 8000 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(1000.005 AS DECIMAL(38,20)) AS DiscountValue, CAST(1000.005 AS DECIMAL(38,20)) AS DiscountAmount, CAST(100000 - 1000.005 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(15840.0008 AS DECIMAL(38,20)) AS Tax, CAST(114840.0058 AS DECIMAL(38,20)) AS Total,\n  CAST(NULL AS DECIMAL(38,20)) AS OfferDiscount, CAST(10 AS DECIMAL(38,20)) AS PaidRent, CAST(NULL AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(NULL AS DECIMAL(38,20)) AS PaidTax, CAST(2500.5 AS DECIMAL(38,20)) AS TransferCredit, CAST(NULL AS BIT) AS TransferSettled"
+    },
+    {
+      "name": "BookingEndRepository.GetBookingKindsAsync: WN_Bookings_GetKinds",
+      "ordered": false,
+      "old": {
+        "sql": "SELECT Id, BookingKind FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id IN ({Ids})"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_GetKinds"
+      },
+      "params": {
+        "Ids": "VarChar(MAX)"
+      },
+      "seed": "UPDATE dbo.WN_Bookings SET BookingKind = N'DayPass' WHERE Id = 844;",
+      "paramSql": "SELECT CAST('845,844,598,592' AS VARCHAR(MAX)) AS Ids UNION ALL SELECT '1' UNION ALL SELECT '-1' UNION ALL SELECT '311,312,313,314,470,546'"
+    },
+    {
+      "name": "BookingRoomEndRepository.GetTargetAsync: WN_Bookings_GetRoomEndTarget",
+      "old": {
+        "sql": "SELECT Id, BookingStatusId, BookingKind, StartOn, EndOn, SecurityDepositMonths\n                FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @b AND IsDeleted = 0"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_GetRoomEndTarget"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT 845 AS b UNION ALL SELECT 844 UNION ALL SELECT 598 UNION ALL SELECT 592 UNION ALL SELECT 314 UNION ALL SELECT -1"
+    },
+    {
+      "name": "BookingRoomEndRepository.GetInvoicesAsync: WN_BookingRoomEnds_GetInvoices",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd, i.GrandTotal, i.PaidTotal, i.ApprovalStatus, i.StatusId, i.SecurityDepositAmount, i.CreatedOn\n                FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)\n                WHERE i.BookingId = @b AND i.BillingPeriodStart IS NOT NULL AND i.BillingPeriodEnd IS NOT NULL\n                  AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0\n                ORDER BY i.BillingPeriodStart, i.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomEnds_GetInvoices"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT 568 AS b UNION ALL SELECT 583 UNION ALL SELECT 548 UNION ALL SELECT 546 UNION ALL SELECT 592 UNION ALL SELECT 598 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "BookingRoomEndRepository.AdjustCombinedRowAsync (row exists: add, take off; missing: add inserts, take off does nothing): WN_BookingSchedule_AdjustCombinedRow",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingSchedule SET\n                    MonthlyRent = MonthlyRent + @s * @MonthlyRent, ServiceCharge = ServiceCharge + @s * @ServiceCharge, RoomRent = RoomRent + @s * @RoomRent,\n                    DiscountAmount = DiscountAmount + @s * @DiscountAmount, RentAfterDiscount = RentAfterDiscount + @s * @RentAfterDiscount, Tax = Tax + @s * @Tax,\n                    SecurityDeposit = CASE WHEN SecurityDeposit IS NULL AND @SecurityDeposit = 0 THEN NULL ELSE ISNULL(SecurityDeposit, 0) + @s * @SecurityDeposit END,\n                    Total = Total + @s * @Total, OfferDiscount = CASE WHEN OfferDiscount IS NULL AND @OfferDiscount = 0 THEN NULL ELSE ISNULL(OfferDiscount, 0) + @s * @OfferDiscount END\n                WHERE BookingId = @b AND RowNo = @RowNo;\n                IF @@ROWCOUNT = 0 AND @s > 0\n                    INSERT INTO dbo.WN_BookingSchedule (BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue,\n                        DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, OfferDiscount)\n                    VALUES (@b, @RowNo, @PeriodStart, @PeriodEnd, @MonthFraction, @MonthlyRent, @ServiceCharge, @RoomRent, @DiscountType, @DiscountValue,\n                        @DiscountAmount, @RentAfterDiscount, @Tax, NULLIF(@SecurityDeposit, 0), @Total, NULL, NULLIF(@OfferDiscount, 0));"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_AdjustCombinedRow"
+      },
+      "params": {
+        "b": "Int",
+        "RowNo": "Int",
+        "s": "Int",
+        "PeriodStart": "Date",
+        "PeriodEnd": "Date",
+        "DiscountType": "NVarChar(40)",
+        "MonthFraction": "Decimal(38,20)",
+        "MonthlyRent": "Decimal(38,20)",
+        "ServiceCharge": "Decimal(38,20)",
+        "RoomRent": "Decimal(38,20)",
+        "DiscountValue": "Decimal(38,20)",
+        "DiscountAmount": "Decimal(38,20)",
+        "RentAfterDiscount": "Decimal(38,20)",
+        "Tax": "Decimal(38,20)",
+        "Total": "Decimal(38,20)",
+        "SecurityDeposit": "Decimal(38,20)",
+        "OfferDiscount": "Decimal(38,20)"
+      },
+      "snapshot": "SELECT BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount,\n  RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled, OfferDiscount\n  FROM dbo.WN_BookingSchedule WHERE BookingId IN (595, 597) ORDER BY BookingId, RowNo",
+      "seed": "UPDATE dbo.WN_BookingSchedule SET OfferDiscount = 500 WHERE BookingId = 595 AND RowNo = 2;",
+      "paramSql": "SELECT 595 AS b, 1 AS RowNo, 1 AS s, CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-31' AS DATE) AS PeriodEnd,\n  CAST(N'Amount' AS NVARCHAR(40)) AS DiscountType, CAST(1 AS DECIMAL(38,20)) AS MonthFraction, CAST(45000.125 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(45000.125 - 3000 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(500 AS DECIMAL(38,20)) AS DiscountValue, CAST(500 AS DECIMAL(38,20)) AS DiscountAmount, CAST(45000.125 - 500 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7200.02 AS DECIMAL(38,20)) AS Tax, CAST(51700.145 AS DECIMAL(38,20)) AS Total, CAST(0 AS DECIMAL(38,20)) AS SecurityDeposit, CAST(0 AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 595 AS b, 1 AS RowNo, -1 AS s, CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-31' AS DATE) AS PeriodEnd,\n  CAST(N'Amount' AS NVARCHAR(40)) AS DiscountType, CAST(1 AS DECIMAL(38,20)) AS MonthFraction, CAST(45000.125 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(45000.125 - 3000 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(500 AS DECIMAL(38,20)) AS DiscountValue, CAST(500 AS DECIMAL(38,20)) AS DiscountAmount, CAST(45000.125 - 500 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7200.02 AS DECIMAL(38,20)) AS Tax, CAST(51700.145 AS DECIMAL(38,20)) AS Total, CAST(25000.5 AS DECIMAL(38,20)) AS SecurityDeposit, CAST(0 AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 595 AS b, 2 AS RowNo, -1 AS s, CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-31' AS DATE) AS PeriodEnd,\n  CAST(N'Amount' AS NVARCHAR(40)) AS DiscountType, CAST(1 AS DECIMAL(38,20)) AS MonthFraction, CAST(45000.125 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(45000.125 - 3000 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(500 AS DECIMAL(38,20)) AS DiscountValue, CAST(500 AS DECIMAL(38,20)) AS DiscountAmount, CAST(45000.125 - 500 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7200.02 AS DECIMAL(38,20)) AS Tax, CAST(51700.145 AS DECIMAL(38,20)) AS Total, CAST(0 AS DECIMAL(38,20)) AS SecurityDeposit, CAST(250.25 AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 595 AS b, 3 AS RowNo, 1 AS s, CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-31' AS DATE) AS PeriodEnd,\n  CAST(N'Amount' AS NVARCHAR(40)) AS DiscountType, CAST(1 AS DECIMAL(38,20)) AS MonthFraction, CAST(45000.125 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(45000.125 - 3000 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(500 AS DECIMAL(38,20)) AS DiscountValue, CAST(500 AS DECIMAL(38,20)) AS DiscountAmount, CAST(45000.125 - 500 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7200.02 AS DECIMAL(38,20)) AS Tax, CAST(51700.145 AS DECIMAL(38,20)) AS Total, CAST(12500 AS DECIMAL(38,20)) AS SecurityDeposit, CAST(100 AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 597 AS b, 1 AS RowNo, 1 AS s, CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-31' AS DATE) AS PeriodEnd,\n  CAST(N'Amount' AS NVARCHAR(40)) AS DiscountType, CAST(1 AS DECIMAL(38,20)) AS MonthFraction, CAST(45000.125 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(45000.125 - 3000 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(500 AS DECIMAL(38,20)) AS DiscountValue, CAST(500 AS DECIMAL(38,20)) AS DiscountAmount, CAST(45000.125 - 500 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7200.02 AS DECIMAL(38,20)) AS Tax, CAST(51700.145 AS DECIMAL(38,20)) AS Total, CAST(0 AS DECIMAL(38,20)) AS SecurityDeposit, CAST(0 AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 597 AS b, 2 AS RowNo, 1 AS s, CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-31' AS DATE) AS PeriodEnd,\n  CAST(N'Amount' AS NVARCHAR(40)) AS DiscountType, CAST(1 AS DECIMAL(38,20)) AS MonthFraction, CAST(45000.125 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(45000.125 - 3000 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(500 AS DECIMAL(38,20)) AS DiscountValue, CAST(500 AS DECIMAL(38,20)) AS DiscountAmount, CAST(45000.125 - 500 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7200.02 AS DECIMAL(38,20)) AS Tax, CAST(51700.145 AS DECIMAL(38,20)) AS Total, CAST(30000 AS DECIMAL(38,20)) AS SecurityDeposit, CAST(400 AS DECIMAL(38,20)) AS OfferDiscount UNION ALL SELECT 597 AS b, 3 AS RowNo, -1 AS s, CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-31' AS DATE) AS PeriodEnd,\n  CAST(N'Amount' AS NVARCHAR(40)) AS DiscountType, CAST(1 AS DECIMAL(38,20)) AS MonthFraction, CAST(45000.125 AS DECIMAL(38,20)) AS MonthlyRent, CAST(3000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(45000.125 - 3000 AS DECIMAL(38,20)) AS RoomRent,\n  CAST(500 AS DECIMAL(38,20)) AS DiscountValue, CAST(500 AS DECIMAL(38,20)) AS DiscountAmount, CAST(45000.125 - 500 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(7200.02 AS DECIMAL(38,20)) AS Tax, CAST(51700.145 AS DECIMAL(38,20)) AS Total, CAST(30000 AS DECIMAL(38,20)) AS SecurityDeposit, CAST(400 AS DECIMAL(38,20)) AS OfferDiscount"
+    },
+    {
+      "name": "BookingRoomEndRepository.OtherLiveRoomSql: WN_BookingDetails_HasOtherLiveRoom",
+      "old": {
+        "sql": "IF EXISTS (SELECT 1 FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid\n                WHERE b.Id = @b AND d.Id <> @d AND d.SpaceId IS NOT NULL AND ISNULL(d.IsDeleted, 0) = 0 AND ISNULL(d.RoomStatus, N'Active') <> N'Ended')\n                SELECT 1 ELSE SELECT 0;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingDetails_HasOtherLiveRoom"
+      },
+      "params": {
+        "b": "Int",
+        "d": "Int"
+      },
+      "seed": "UPDATE d SET SpaceId = (SELECT TOP 1 Id FROM dbo.WN_Spaces ORDER BY Id), RoomStatus = CASE WHEN d.Id % 2 = 0 THEN N'Ended' ELSE NULL END\n  FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (311, 312, 313, 314);\n  UPDATE d SET RoomStatus = N'Ended' FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id = 313;",
+      "paramSql": "SELECT * FROM (SELECT b.Id AS b, d.Id AS d FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (311, 312, 313, 314, 845)) x UNION ALL SELECT -1, -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "BookingRoomEndRepository.ApplyRoomStopAsync (room Ended): WN_BookingDetails_EndRoom",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingDetails SET RoomStatus = N'Ended', RoomEndDate = @EndDate\n                        WHERE Id = @d AND ISNULL(RoomStatus, N'Active') = N'Active'; SELECT @@ROWCOUNT;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingDetails_EndRoom"
+      },
+      "params": {
+        "d": "Int",
+        "EndDate": "Date"
+      },
+      "snapshot": "SELECT Id, RoomStatus, RoomEndDate FROM dbo.WN_BookingDetails WHERE Id IN (SELECT TOP 6 Id FROM dbo.WN_BookingDetails ORDER BY Id DESC) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_BookingDetails' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "seed": "UPDATE dbo.WN_BookingDetails SET RoomStatus = N'Ended' WHERE Id = (SELECT MAX(Id) FROM dbo.WN_BookingDetails);",
+      "paramSql": "SELECT * FROM (SELECT TOP 3 Id AS d, CAST('2026-12-31' AS DATE) AS EndDate FROM dbo.WN_BookingDetails ORDER BY Id DESC) x UNION ALL SELECT -1, '2026-12-31'"
+    },
+    {
+      "name": "BookingRoomEndRepository.ApplyRoomStopAsync (deposit request of the end): WN_SecurityDepositAdjustments_GetByRoomEnd",
+      "old": {
+        "sql": "SELECT TOP 1 Id FROM dbo.WN_SecurityDepositAdjustments WHERE BookingRoomEndId = @e ORDER BY Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_SecurityDepositAdjustments_GetByRoomEnd"
+      },
+      "params": {
+        "e": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Id AS e FROM dbo.WN_BookingRoomEnds ORDER BY Id DESC) x UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "BookingRoomEndRepository.UndoRoomStopAsync (room Active again): WN_BookingDetails_ReopenRoom",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingDetails SET RoomStatus = N'Active', RoomEndDate = NULL WHERE Id = @d"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingDetails_ReopenRoom"
+      },
+      "params": {
+        "d": "Int"
+      },
+      "snapshot": "SELECT Id, RoomStatus, RoomEndDate FROM dbo.WN_BookingDetails WHERE Id IN (SELECT TOP 6 Id FROM dbo.WN_BookingDetails ORDER BY Id DESC) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_BookingDetails' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "seed": "UPDATE dbo.WN_BookingDetails SET RoomStatus = N'Ended', RoomEndDate = '2026-12-31' WHERE Id = (SELECT MAX(Id) FROM dbo.WN_BookingDetails);",
+      "paramSql": "SELECT * FROM (SELECT TOP 3 Id AS d FROM dbo.WN_BookingDetails ORDER BY Id DESC) x UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "BookingRoomEndRepository.EndRoomAssignmentsAsync: WN_BookingAttendants_EndRoom",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingAttendants SET RemovedOn = @EndDate\n                        WHERE BookingDetailId = @d AND (AssignedTo IS NULL OR AssignedTo >= @EndDate);\n                    UPDATE dbo.WN_BookingAttendants SET AssignedTo = DATEADD(day, -1, @EndDate)\n                    WHERE BookingDetailId = @d AND (AssignedTo IS NULL OR AssignedTo >= @EndDate);\n                    UPDATE dbo.WN_AccessStatus SET IsEnabled = 0, RevokedAt = SYSUTCDATETIME() WHERE BookingDetailId = @d;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingAttendants_EndRoom"
+      },
+      "params": {
+        "d": "Int",
+        "EndDate": "Date"
+      },
+      "snapshot": "SELECT Id, BookingDetailId, PersonId, AssignedTo, RemovedOn FROM dbo.WN_BookingAttendants WHERE BookingDetailId IN (490, 491, 592) ORDER BY Id;\n  SELECT BookingDetailId, PersonId, IsEnabled, CASE WHEN RevokedAt IS NULL THEN 0 ELSE 1 END AS Revoked FROM dbo.WN_AccessStatus WHERE BookingDetailId IN (490, 491, 592) ORDER BY BookingDetailId, PersonId;\n  SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_BookingAttendants' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 490 AS d, CAST('2026-12-25' AS DATE) AS EndDate UNION ALL SELECT 491, '2027-03-01' UNION ALL SELECT 592, '2020-01-01' UNION ALL SELECT -1, '2026-12-25'"
+    }
+  ]
+}

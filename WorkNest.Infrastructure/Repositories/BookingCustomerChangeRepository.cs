@@ -121,12 +121,11 @@ namespace WorkNest.Infrastructure.Repositories
             try
             {
                 await using var c = await OpenAsync();
-                await using (var set = new SqlCommand(@"EXEC sys.sp_set_session_context N'AppUserId', @u;
-                    EXEC sys.sp_set_session_context N'AppUserEmail', @e;
-                    EXEC sys.sp_set_session_context N'SourceApp', N'CustomerChange';", c))
+                await using (var set = Proc("dbo.WN_Audit_SetSessionContext", c))
                 {
-                    set.Parameters.Add("@u", SqlDbType.Int).Value = actorId;
-                    set.Parameters.Add("@e", SqlDbType.NVarChar, 256).Value = Db(actorEmail);
+                    set.Parameters.Add("@UserId", SqlDbType.Int).Value = actorId;
+                    set.Parameters.Add("@UserEmail", SqlDbType.NVarChar, 256).Value = Db(actorEmail);
+                    set.Parameters.Add("@SourceApp", SqlDbType.NVarChar, 50).Value = "CustomerChange";
                     await set.ExecuteNonQueryAsync();
                 }
 

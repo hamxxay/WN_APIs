@@ -59,7 +59,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var conn = CreateConnection();
             await conn.OpenAsync();
-            await using var cmd = new SqlCommand("SELECT ISNULL(SecurityDepositMonths, 0) FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @id", conn);
+            await using var cmd = new SqlCommand("dbo.WN_Bookings_GetSecurityDepositMonths", conn) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("@id", bookingId);
             var v = await cmd.ExecuteScalarAsync();
             return v == null || v is DBNull ? 0 : Convert.ToInt32(v);
@@ -376,11 +376,8 @@ namespace WorkNest.Infrastructure.Repositories
             var ids = spaceIds.Distinct().ToList();
             var set = new HashSet<int>();
             if (ids.Count == 0) return set;
-            await using var cmd = new SqlCommand(@"SELECT s.Id FROM dbo.WN_Spaces s WITH (NOLOCK)
-                LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
-                WHERE s.Id IN (" + string.Join(",", ids) + @")
-                  AND (ISNULL(st.Name, '') LIKE '%Meeting%' OR ISNULL(st.Name, '') LIKE '%Conference%'
-                       OR ISNULL(s.Name, '') LIKE '%Meeting%' OR ISNULL(s.Name, '') LIKE '%Conference%')", conn);
+            await using var cmd = new SqlCommand("dbo.WN_Spaces_GetMeetingRoomIds", conn) { CommandType = CommandType.StoredProcedure };
+            cmd.Parameters.Add("@Ids", SqlDbType.VarChar, -1).Value = string.Join(",", ids);
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync()) set.Add(r.GetInt32(0));
             return set;
@@ -394,94 +391,25 @@ namespace WorkNest.Infrastructure.Repositories
             return (await MeetingRoomIdsAsync(conn, new[] { spaceId })).Contains(spaceId);
         }
     
-        private static volatile bool _requestTableThere;
-        private static DateTime _requestTableCheckedAt = DateTime.MinValue;
-
-        /// <summary>dbo.WN_SpaceTransferRequests exists (checked once a minute until it is there).</summary>
-        private async Task<bool> RequestTableExistsAsync(SqlConnection conn)
-        {
-            if (_requestTableThere) return true;
-            if ((DateTime.UtcNow - _requestTableCheckedAt).TotalSeconds < 60) return false;
-            _requestTableCheckedAt = DateTime.UtcNow;
-            await using var cmd = new SqlCommand("SELECT CASE WHEN OBJECT_ID(N'dbo.WN_SpaceTransferRequests', N'U') IS NOT NULL THEN 1 ELSE 0 END", conn);
-            _requestTableThere = Convert.ToInt32(await cmd.ExecuteScalarAsync()) == 1;
-            return _requestTableThere;
-        }
-
         public async Task<TransferHistoryPageDto> ListTransferHistoryAsync(string? search, DateTime? from, DateTime? to, int page, int pageSize, IReadOnlyCollection<int>? locationIds)
         {
             var res = new TransferHistoryPageDto { Page = page, PageSize = pageSize };
             if (locationIds != null && locationIds.Count == 0) return res;
             await using var conn = CreateConnection();
             await conn.OpenAsync();
-            bool hasReq = await RequestTableExistsAsync(conn);
-
-            var where = new List<string>();
-            if (locationIds != null) where.Add("t.LocationId IN (" + string.Join(",", locationIds.Select(x => x.ToString(System.Globalization.CultureInfo.InvariantCulture))) + ")");
-            if (from != null) where.Add("t.EffectiveDate >= @from");
-            if (to != null) where.Add("t.EffectiveDate <= @to");
+            // count, then the page (dbo.WN_BookingTransfers_GetHistory); location ids are ints from the caller's claims
+            await using var cmd = new SqlCommand("dbo.WN_BookingTransfers_GetHistory", conn) { CommandType = CommandType.StoredProcedure };
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = locationIds == null ? DBNull.Value : string.Join(",", locationIds.Select(x => x.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            cmd.Parameters.Add("@from", SqlDbType.Date).Value = from == null ? DBNull.Value : from.Value.Date;
+            cmd.Parameters.Add("@to", SqlDbType.Date).Value = to == null ? DBNull.Value : to.Value.Date;
             string? term = string.IsNullOrWhiteSpace(search) ? null : search.Trim();
-            if (term != null)
-                where.Add(@"(cust.CustomerName LIKE @like OR ob.CustomerCode LIKE @like OR os.Name LIKE @like OR ns.Name LIKE @like
-                             OR CAST(t.OldBookingId AS varchar(20)) = @term OR CAST(t.NewBookingId AS varchar(20)) = @term)");
-            string whereSql = where.Count > 0 ? " WHERE " + string.Join(" AND ", where) : "";
-
-            string reqCols = hasReq
-                ? "r.Id AS RequestId, ru.Name AS RequestedByName, du.Name AS ApprovedByName, r.DecidedAt, r.OldPerSeatPrice, r.PerSeatPrice AS NewPerSeatPrice, r.OldDeposit, r.NewDeposit, r.PrepaidMode,"
-                : "CAST(NULL AS int) AS RequestId, CAST(NULL AS nvarchar(200)) AS RequestedByName, CAST(NULL AS nvarchar(200)) AS ApprovedByName, CAST(NULL AS datetime2) AS DecidedAt, CAST(NULL AS decimal(18,2)) AS OldPerSeatPrice, CAST(NULL AS decimal(18,2)) AS NewPerSeatPrice, CAST(NULL AS decimal(18,2)) AS OldDeposit, CAST(NULL AS decimal(18,2)) AS NewDeposit, CAST(NULL AS varchar(20)) AS PrepaidMode,";
-            string reqJoin = hasReq
-                ? @"LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId
-                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById
-                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById"
-                : "";
-
-            string fromSql = @"
-                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)
-                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId
-                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId
-                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId
-                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId
-                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId
-                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId
-                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById
-                " + reqJoin + @"
-                OUTER APPLY (
-                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName
-                    FROM dbo.WN_Customers cu WITH (NOLOCK)
-                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId
-                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id
-                ) cust" + whereSql;
-
-            void Bind(SqlCommand c)
-            {
-                if (from != null) c.Parameters.AddWithValue("@from", from.Value.Date);
-                if (to != null) c.Parameters.AddWithValue("@to", to.Value.Date);
-                if (term != null)
-                {
-                    c.Parameters.AddWithValue("@like", "%" + term.Replace("[", "[[]").Replace("%", "[%]").Replace("_", "[_]") + "%");
-                    c.Parameters.AddWithValue("@term", term.TrimStart('#'));
-                }
-            }
-
-            await using (var cnt = new SqlCommand("SELECT COUNT(*) " + fromSql, conn))
-            {
-                Bind(cnt);
-                res.Total = Convert.ToInt32(await cnt.ExecuteScalarAsync());
-            }
-
-            string sql = @"SELECT t.Id, t.EffectiveDate, t.CreatedOn, t.OldBookingId, t.NewBookingId, cust.CustomerName, ob.CustomerCode,
-                       t.LocationId, l.Name AS LocationName, os.Name AS OldSpaceName, ns.Name AS NewSpaceName,
-                       t.OldMonthlyRate, t.NewMonthlyRate, t.Adjustment, t.SettlementOutcome, t.SettlementInvoiceId,
-                       inv.InvoiceNumber AS SettlementInvoiceNumber, inv.GrandTotal AS SettlementInvoiceAmount,
-                       t.TransferFee, t.Notes, iu.Name AS InitiatedByName, t.InitiatedByEmail, nb.TransferCreditBalance AS CreditBalance,
-                       " + reqCols + @" 0 AS _x " + fromSql + @"
-                ORDER BY t.EffectiveDate DESC, t.Id DESC
-                OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY";
-            await using var cmd = new SqlCommand(sql, conn);
-            Bind(cmd);
-            cmd.Parameters.AddWithValue("@skip", (page - 1) * pageSize);
-            cmd.Parameters.AddWithValue("@take", pageSize);
+            cmd.Parameters.Add("@like", SqlDbType.NVarChar, 4000).Value = term == null ? DBNull.Value : "%" + term.Replace("[", "[[]").Replace("%", "[%]").Replace("_", "[_]") + "%";
+            cmd.Parameters.Add("@term", SqlDbType.NVarChar, 4000).Value = term == null ? DBNull.Value : term.TrimStart('#');
+            cmd.Parameters.Add("@skip", SqlDbType.Int).Value = (page - 1) * pageSize;
+            cmd.Parameters.Add("@take", SqlDbType.Int).Value = pageSize;
             await using var r = await cmd.ExecuteReaderAsync();
+            if (await r.ReadAsync()) res.Total = Convert.ToInt32(r[0]);
+            await r.NextResultAsync();
             string? S(string c) => r[c] is DBNull ? null : Convert.ToString(r[c]);
             decimal? D(string c) => r[c] is DBNull ? null : Convert.ToDecimal(r[c]);
             int? I(string c) => r[c] is DBNull ? null : Convert.ToInt32(r[c]);
@@ -954,25 +882,6 @@ namespace WorkNest.Infrastructure.Repositories
     
         // ---- Space transfer requests (dbo.WN_SpaceTransferRequests) ---------------------------------------------------------
 
-        private const string RequestSelect = @"
-            SELECT a.Id, a.BookingId, a.NewSpaceId, a.EffectiveDate, a.LocationId AS ReqLocationId, a.PlanJson, a.PerSeatPrice, a.OldPerSeatPrice,
-                   a.NewDeposit, a.OldDeposit, a.PrepaidMode, a.DepositDecreaseMode, a.TransferFee, a.Note, a.Status,
-                   a.RequestedById, ru.Name AS RequestedByName, a.RequestedAt, du.Name AS DecidedByName, a.DecidedAt, a.DecisionNote, a.NewBookingId,
-                   os.Name AS OldSpaceName, os.LocationId AS SpaceLocationId, ns.Name AS NewSpaceName, l.Name AS LocationName, cust.CustomerName
-            FROM dbo.WN_SpaceTransferRequests a WITH (NOLOCK)
-            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = a.BookingId
-            LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = b.SpaceId
-            LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = a.NewSpaceId
-            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ISNULL(a.LocationId, os.LocationId)
-            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = a.RequestedById
-            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = a.DecidedById
-            OUTER APPLY (
-                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName
-                FROM dbo.WN_Customers cu WITH (NOLOCK)
-                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId
-                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id
-            ) cust";
-
         private static decimal Dec0(SqlDataReader r, string c) => r[c] is DBNull ? 0m : Convert.ToDecimal(r[c]);
 
         private static TransferRequestRecord MapRequest(SqlDataReader r) => new()
@@ -1004,16 +913,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var conn = CreateConnection();
             await conn.OpenAsync();
-            await using var cmd = new SqlCommand(@"
-                IF EXISTS (SELECT 1 FROM dbo.WN_SpaceTransferRequests WITH (UPDLOCK, HOLDLOCK) WHERE BookingId = @b AND Status = 'Pending')
-                    SELECT CAST(NULL AS INT);
-                ELSE
-                BEGIN
-                    INSERT INTO dbo.WN_SpaceTransferRequests (BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice,
-                        NewDeposit, OldDeposit, PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById)
-                    VALUES (@b, @s, @d, @loc, @json, @p, @op, @nd, @od, @pm, @dm, @fee, @note, 'Pending', @by);
-                    SELECT CAST(SCOPE_IDENTITY() AS INT);
-                END", conn);
+            await using var cmd = new SqlCommand("dbo.WN_SpaceTransferRequests_Insert", conn) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("@b", bookingId);
             cmd.Parameters.AddWithValue("@s", newSpaceId);
             cmd.Parameters.AddWithValue("@d", effectiveDate.Date);
@@ -1036,7 +936,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var conn = CreateConnection();
             await conn.OpenAsync();
-            await using var cmd = new SqlCommand(RequestSelect + " WHERE a.Id = @id", conn);
+            await using var cmd = new SqlCommand("dbo.WN_SpaceTransferRequests_GetById", conn) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("@id", id);
             await using var r = await cmd.ExecuteReaderAsync();
             return await r.ReadAsync() ? MapRequest(r) : null;
@@ -1047,16 +947,13 @@ namespace WorkNest.Infrastructure.Repositories
         {
             var list = new List<TransferRequestDto>();
             if (locationIds != null && locationIds.Count == 0) return list;
-            var where = new List<string>();
-            if (pendingOnly) where.Add("a.Status = 'Pending'");
-            if (requestedById != null) where.Add("a.RequestedById = @req");
-            if (locationIds != null) where.Add("ISNULL(a.LocationId, os.LocationId) IN (" + string.Join(",", locationIds.Select(x => x.ToString(System.Globalization.CultureInfo.InvariantCulture))) + ")");
-            string sql = RequestSelect + (where.Count > 0 ? " WHERE " + string.Join(" AND ", where) : "")
-                + " ORDER BY CASE WHEN a.Status = 'Pending' THEN 0 ELSE 1 END, a.RequestedAt DESC";
             await using var conn = CreateConnection();
             await conn.OpenAsync();
-            await using var cmd = new SqlCommand(sql, conn);
-            if (requestedById != null) cmd.Parameters.AddWithValue("@req", requestedById.Value);
+            await using var cmd = new SqlCommand("dbo.WN_SpaceTransferRequests_GetList", conn) { CommandType = CommandType.StoredProcedure };
+            cmd.Parameters.Add("@PendingOnly", SqlDbType.Bit).Value = pendingOnly;
+            cmd.Parameters.Add("@RequestedById", SqlDbType.Int).Value = (object?)requestedById ?? DBNull.Value;
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = locationIds == null
+                ? DBNull.Value : string.Join(",", locationIds.Select(x => x.ToString(System.Globalization.CultureInfo.InvariantCulture)));
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync()) list.Add(MapRequest(r).Dto);
             return list;
@@ -1066,9 +963,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var conn = CreateConnection();
             await conn.OpenAsync();
-            await using var cmd = new SqlCommand(@"UPDATE dbo.WN_SpaceTransferRequests
-                SET Status = 'SentBack', DecidedById = @by, DecidedAt = SYSUTCDATETIME(), DecisionNote = @note
-                WHERE Id = @id AND Status = 'Pending'", conn);
+            await using var cmd = new SqlCommand("dbo.WN_SpaceTransferRequests_SendBack", conn) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("@id", id);
             cmd.Parameters.AddWithValue("@by", (object?)decidedById ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@note", note);
@@ -1079,10 +974,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var conn = CreateConnection();
             await conn.OpenAsync();
-            await using var cmd = new SqlCommand(@"UPDATE dbo.WN_SpaceTransferRequests
-                SET PlanJson = @json, PerSeatPrice = @p, NewDeposit = @nd, PrepaidMode = @pm, DepositDecreaseMode = @dm,
-                    DecidedById = ISNULL(DecidedById, @by), DecidedAt = ISNULL(DecidedAt, SYSUTCDATETIME()), DecisionNote = ISNULL(@note, DecisionNote)
-                WHERE Id = @id AND Status = 'Approved'", conn);
+            await using var cmd = new SqlCommand("dbo.WN_SpaceTransferRequests_FinalizeApproval", conn) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("@id", id);
             cmd.Parameters.AddWithValue("@json", planJson);
             cmd.Parameters.AddWithValue("@p", plan.PerSeatPrice);

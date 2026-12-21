@@ -1,0 +1,124 @@
+// SQLMOVE_03 (Database/Optimization/SQLMOVE_03_customers_agreements.sql): customer, attendant and agreement reads.
+// old = the SQL text DbRepository.cs sends today; new = the procedure. Id lists the C# interpolated ({string.Join(",", ids)})
+// are written the same way ({AgreementIds}). Inputs from real SAC400 rows; values are never printed.
+{
+  "cases": [
+    // ---- Customers --------------------------------------------------------------------------------------------------------------
+    {
+      "name": "GetCustomerAgreementsDbAsync: WN_Agreements_GetByCustomer",
+      "old": { "sql": "\n                SELECT a.Id, a.QuotationId, q.QuotationNumber, a.BookingId, a.Status, a.SentDate, a.SignedDate,\n                       a.SignedPdfUploadedAt, CAST(CASE WHEN a.SignedPdfPath IS NULL OR a.SignedPdfPath = '' THEN 0 ELSE 1 END AS BIT) AS HasSignedCopy,\n                       a.FeeAmount, a.SecurityDeposit, a.CustomerName, a.CompanyName,\n                       COALESCE(NULLIF(s.Name, ''), s.Code) AS SpaceName\n                  FROM dbo.WN_Agreements a WITH (NOLOCK)\n                  JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = a.QuotationId\n                  LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId\n                 WHERE q.CustomerId = @CustomerId\n                 ORDER BY a.Id DESC;" },
+      "new": { "proc": "dbo.WN_Agreements_GetByCustomer" },
+      "params": { "CustomerId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 q.CustomerId FROM dbo.WN_Agreements a JOIN dbo.WN_Quotations q ON q.Id = a.QuotationId WHERE q.CustomerId IS NOT NULL GROUP BY q.CustomerId ORDER BY COUNT(*) DESC, q.CustomerId) a UNION ALL SELECT -1",
+      "ordered": true
+    },
+    {
+      "name": "GetMyInvoicesDbAsync: WN_Invoices_GetMine",
+      "old": { "sql": "\n                SELECT i.Id, i.PublicId, i.InvoiceNumber, i.BookingId, i.LocationId, i.InvoiceTypeId,\n                       i.IssuedOn, i.DueOn,\n                       COALESCE(i.BillingPeriodStart, b.StartOn) AS PeriodStart,\n                       COALESCE(i.BillingPeriodEnd, b.EndOn) AS PeriodEnd,\n                       ISNULL(i.SubTotal, 0) AS SubTotal,\n                       ISNULL(i.DiscountTotal, 0) AS DiscountTotal,\n                       ISNULL(i.RoomRentExclTax, 0) AS RoomRentExclTax,\n                       ISNULL(i.ServiceCharges, 0) AS ServiceCharges,\n                       ISNULL(i.TaxTotal, 0) AS TaxTotal,\n                       ISNULL(i.GrandTotal, 0) AS GrandTotal, ISNULL(i.WHTAmount, 0) AS WHTAmount, ISNULL(i.PaidTotal, 0) AS PaidTotal,\n                       ISNULL(i.CurrencyCode, 'PKR') AS CurrencyCode,\n                       CAST(ISNULL(i.StatusId, 0) AS INT) AS StatusId, LTRIM(RTRIM(os.Description)) AS StatusDescription,\n                       CAST(b.BookingStatusId AS INT) AS BookingStatusId, bs.Code AS BookingStatusCode, bs.Label AS BookingStatusLabel,\n                       COALESCE(NULLIF(s.Name, ''), s.Code) AS SpaceName, s.Code AS SpaceCode, l.Name AS LocationName,\n                       otd.AppliedDiscountAmount AS OneTimeDiscountAmount,\n                       otdLine.Description AS OneTimeDiscountDescription\n                  FROM dbo.WN_Invoices i WITH (NOLOCK)\n                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId\n                  JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = ISNULL(i.UserId, b.UserId)\n                  LEFT JOIN dbo.OrderStatus os WITH (NOLOCK) ON os.Id = i.StatusId\n                  LEFT JOIN dbo.WN_BookingStatuses bs WITH (NOLOCK) ON bs.Id = b.BookingStatusId\n                  LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n                  LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = COALESCE(i.LocationId, s.LocationId)\n                  OUTER APPLY (\n                      SELECT SUM(x.AppliedDiscountAmount) AS AppliedDiscountAmount\n                      FROM dbo.WN_OneTimeDiscounts x WITH (NOLOCK)\n                      WHERE x.AppliedInvoiceId = i.Id AND x.Status = 'Applied'\n                  ) otd\n                  OUTER APPLY (\n                      SELECT TOP 1 il.Description\n                      FROM dbo.WN_InvoiceLines il WITH (NOLOCK)\n                      WHERE il.InvoiceId = i.Id AND il.UnitPrice < 0\n                      ORDER BY il.Id DESC\n                  ) otdLine\n                 WHERE u.Email = @Email\n                   AND (b.Id IS NULL OR ISNULL(b.IsDeleted, 0) = 0)\n                   AND ISNULL(i.StatusId, 0) <> 40\n                   AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus <> 'PendingApproval')\n                 ORDER BY i.Id DESC;" },
+      "new": { "proc": "dbo.WN_Invoices_GetMine" },
+      "params": { "Email": "NVarChar(256)" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 u.Email FROM dbo.WN_Invoices i LEFT JOIN dbo.WN_Bookings b ON b.Id = i.BookingId JOIN dbo.WN_Users u ON u.Id = ISNULL(i.UserId, b.UserId) WHERE u.Email IS NOT NULL GROUP BY u.Email ORDER BY COUNT(*) DESC, u.Email) a UNION ALL SELECT N'not-a-user@example.invalid'",
+      "ordered": true
+    },
+    {
+      "name": "GetCustomerByGuidAsync (NTN / SECP): WN_Customers_GetTaxIds",
+      "old": { "sql": "SELECT NTN, SecpRegistrationNo FROM dbo.WN_Customers WITH (NOLOCK) WHERE Id = @Id;" },
+      "new": { "proc": "dbo.WN_Customers_GetTaxIds" },
+      "params": { "Id": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 15 Id FROM dbo.WN_Customers ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 5 Id FROM dbo.WN_Customers WHERE NTN IS NOT NULL ORDER BY Id) b UNION ALL SELECT -1"
+    },
+
+    // ---- Attendants -------------------------------------------------------------------------------------------------------------
+    {
+      "name": "GetCustomerAttendantsDbAsync: WN_CustomerAttendants_GetActiveByCustomer",
+      "old": { "sql": "\n                SELECT ca.Id AS CustomerAttendantId, p.PersonId, p.PersonGuid, p.Name, p.Email, p.Phone, p.IdType, p.IdNumber, ca.CustomerId, ca.IsActive, ca.CreatedAt\n                FROM dbo.WN_CustomerAttendants ca WITH (NOLOCK)\n                JOIN dbo.WN_Persons p WITH (NOLOCK) ON p.PersonId = ca.PersonId\n                WHERE ca.CustomerId = @CustomerId AND ca.IsActive = 1\n                ORDER BY p.Name ASC;" },
+      "new": { "proc": "dbo.WN_CustomerAttendants_GetActiveByCustomer" },
+      "params": { "CustomerId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 CustomerId FROM dbo.WN_CustomerAttendants GROUP BY CustomerId ORDER BY COUNT(*) DESC, CustomerId) a UNION ALL SELECT -1",
+      "ordered": true,
+      "orderKeys": [ "Name" ]
+    },
+    {
+      "name": "GetBookingAttendantsDbAsync: WN_BookingAttendants_GetCurrent",
+      "old": { "sql": "\n                SELECT \n                    ba.Id,\n                    ba.BookingDetailId,\n                    ba.PersonId,\n                    p.PersonGuid,\n                    ba.CustomerId,\n                    p.Name,\n                    p.Email,\n                    p.Phone,\n                    p.IdType,\n                    p.IdNumber,\n                    ba.AssignedFrom,\n                    ba.AssignedTo,\n                    ISNULL(acc.IsEnabled, 1) AS IsEnabled,\n                    ba.IsOverCapacity,\n                    ba.ExcessSeatCount,\n                    ba.SurchargeApplied,\n                    hpm.MachineID AS MachineId,\n                    (SELECT COUNT(1) FROM dbo.WN_HIK_PendingOps po WITH (NOLOCK) WHERE po.employee_no = hpm.MachineID) AS HikPendingOps\n                FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)\n                JOIN dbo.WN_Persons p WITH (NOLOCK) ON p.PersonId = ba.PersonId\n                LEFT JOIN dbo.WN_AccessStatus acc WITH (NOLOCK) ON acc.BookingDetailId = ba.BookingDetailId AND acc.PersonId = ba.PersonId\n                LEFT JOIN dbo.WN_HIK_PersonMap hpm WITH (NOLOCK) ON hpm.PersonId = ba.PersonId\n                WHERE ba.BookingDetailId = @BookingDetailId AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))\n                ORDER BY p.Name ASC;" },
+      "new": { "proc": "dbo.WN_BookingAttendants_GetCurrent" },
+      "params": { "BookingDetailId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 BookingDetailId FROM dbo.WN_BookingAttendants GROUP BY BookingDetailId ORDER BY COUNT(*) DESC, BookingDetailId) a UNION ALL SELECT -1",
+      "ordered": true,
+      "orderKeys": [ "Name" ]
+    },
+    {
+      "name": "GetActiveAttendantAssignmentCandidatesDbAsync: WN_BookingAttendants_FindCandidates (each value alone, all, none)",
+      "old": { "sql": "\n                SELECT\n                    p.PersonId, p.PersonGuid, p.Name, p.Email, p.Phone, p.IdType, p.IdNumber,\n                    ba.BookingDetailId,\n                    ISNULL(bd.SpaceName, '') AS SpaceName,\n                    ISNULL(acc.IsEnabled, 1) AS IsEnabled\n                FROM dbo.WN_Persons p WITH (NOLOCK)\n                JOIN dbo.WN_BookingAttendants ba WITH (NOLOCK) ON ba.PersonId = p.PersonId\n                LEFT JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = ba.BookingDetailId\n                LEFT JOIN dbo.WN_AccessStatus acc WITH (NOLOCK) ON acc.BookingDetailId = ba.BookingDetailId AND acc.PersonId = ba.PersonId\n                WHERE (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))\n                  AND (\n                        (@Email <> '' AND LOWER(LTRIM(RTRIM(p.Email))) = @Email)\n                     OR (@IdNumber <> '' AND UPPER(REPLACE(REPLACE(p.IdNumber, '-', ''), ' ', '')) = @IdNumber)\n                     OR (@Phone <> '' AND REPLACE(REPLACE(REPLACE(p.Phone, '-', ''), ' ', ''), '+', '') LIKE '%' + @Phone)\n                     OR (@Name <> '' AND LOWER(LTRIM(RTRIM(p.Name))) = @Name)\n                  );" },
+      "new": { "proc": "dbo.WN_BookingAttendants_FindCandidates" },
+      "params": { "Email": "NVarChar(MAX)", "IdNumber": "NVarChar(MAX)", "Phone": "NVarChar(MAX)", "Name": "NVarChar(MAX)" },
+      "paramSets": [ { "Email": "", "IdNumber": "", "Phone": "", "Name": "" }, { "Email": "nobody@example.invalid", "IdNumber": "0000000000000", "Phone": "0000000", "Name": "no such person" } ],
+      "paramSql": "SELECT * FROM (SELECT TOP 6 CAST(LOWER(LTRIM(RTRIM(p.Email))) AS NVARCHAR(MAX)) AS Email, CAST(N'' AS NVARCHAR(MAX)) AS IdNumber, CAST(N'' AS NVARCHAR(MAX)) AS Phone, CAST(N'' AS NVARCHAR(MAX)) AS Name FROM dbo.WN_Persons p JOIN dbo.WN_BookingAttendants ba ON ba.PersonId = p.PersonId WHERE p.Email IS NOT NULL ORDER BY ba.Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 6 N'' AS e, UPPER(REPLACE(REPLACE(p.IdNumber, '-', ''), ' ', '')) AS i, N'' AS ph, N'' AS n FROM dbo.WN_Persons p JOIN dbo.WN_BookingAttendants ba ON ba.PersonId = p.PersonId WHERE p.IdNumber IS NOT NULL ORDER BY ba.Id DESC) b UNION ALL SELECT * FROM (SELECT TOP 6 N'' AS e, N'' AS i, RIGHT(REPLACE(REPLACE(REPLACE(p.Phone, '-', ''), ' ', ''), '+', ''), 10) AS ph, N'' AS n FROM dbo.WN_Persons p JOIN dbo.WN_BookingAttendants ba ON ba.PersonId = p.PersonId WHERE p.Phone IS NOT NULL ORDER BY ba.Id DESC) c UNION ALL SELECT * FROM (SELECT TOP 6 LOWER(LTRIM(RTRIM(ISNULL(p.Email, N'')))) AS e, UPPER(REPLACE(REPLACE(ISNULL(p.IdNumber, N''), '-', ''), ' ', '')) AS i, N'' AS ph, LOWER(LTRIM(RTRIM(p.Name))) AS n FROM dbo.WN_Persons p JOIN dbo.WN_BookingAttendants ba ON ba.PersonId = p.PersonId WHERE p.Name IS NOT NULL ORDER BY ba.Id) d"
+    },
+
+    // ---- Agreements -------------------------------------------------------------------------------------------------------------
+    {
+      "name": "GetAgreementLocationsDbAsync: WN_Agreements_GetLocations",
+      "old": { "sql": "\n                SELECT a.Id, COALESCE(sb.LocationId, sq.LocationId) AS LocationId\n                  FROM dbo.WN_Agreements a WITH (NOLOCK)\n                  LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = a.QuotationId\n                  LEFT JOIN dbo.WN_Spaces sq WITH (NOLOCK) ON sq.Id = q.SpaceId\n                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = a.BookingId\n                  LEFT JOIN dbo.WN_Spaces sb WITH (NOLOCK) ON sb.Id = b.SpaceId;" },
+      "new": { "proc": "dbo.WN_Agreements_GetLocations" },
+      "paramSets": [ {} ]
+    },
+    {
+      "name": "GetAgreementsAwaitingSignatureDbAsync: WN_Agreements_GetAwaitingSignature (all, one, none)",
+      "old": { "sql": "\n                SELECT a.Id AS AgreementId, a.QuotationId, q.QuotationNumber, q.Version, a.Status, a.SentDate,\n                       COALESCE(NULLIF(LTRIM(RTRIM(a.CustomerName)), ''), NULLIF(LTRIM(RTRIM(a.CompanyName)), ''),\n                                NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', ISNULL(cu.LastName, '')))), '')) AS CustomerName,\n                       cu.Email AS CustomerEmail,\n                       COALESCE(NULLIF(s.Name, ''), s.Code) AS SpaceName,\n                       ISNULL(rem.ReminderCount, 0) AS ReminderCount, rem.LastReminderAt\n                  FROM dbo.WN_Agreements a WITH (NOLOCK)\n                  JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = a.QuotationId\n                  LEFT JOIN dbo.WN_Customers cu WITH (NOLOCK) ON cu.Id = q.CustomerId\n                  LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId\n                 OUTER APPLY (SELECT COUNT(1) AS ReminderCount, MAX(qa.CreatedDate) AS LastReminderAt\n                                FROM dbo.WN_QuotationActivities qa WITH (NOLOCK)\n                               WHERE qa.QuotationId = a.QuotationId\n                                 AND qa.ActivityType = 'AgreementReminder'\n                                 AND qa.CreatedDate >= a.SentDate) rem\n                 WHERE a.Status IN ('AgreementSent', 'EmailFailed', 'EmailHeld', 'EmailDiscarded')\n                   AND a.BookingId IS NULL\n                   AND (a.SignedPdfPath IS NULL OR a.SignedPdfPath = '')\n                   AND a.SentDate IS NOT NULL\n                   AND ISNULL(q.Status, '') NOT IN ('Declined', 'Rejected', 'Cancelled', 'Expired', 'Signed', 'Converted')\n                   AND NOT EXISTS (SELECT 1 FROM dbo.WN_Agreements a2 WITH (NOLOCK)\n                                    WHERE a2.QuotationId = a.QuotationId AND a2.Id > a.Id)\n                   AND (@AgreementId IS NULL OR a.Id = @AgreementId)\n                 ORDER BY a.SentDate, a.Id;" },
+      "new": { "proc": "dbo.WN_Agreements_GetAwaitingSignature" },
+      "params": { "AgreementId": "Int" },
+      "paramSets": [ { "AgreementId": null }, { "AgreementId": -1 } ],
+      "paramSql": "SELECT TOP 20 Id AS AgreementId FROM dbo.WN_Agreements ORDER BY Id DESC",
+      "ordered": true
+    },
+    {
+      "name": "GetAgreementReminderStatsDbAsync: WN_Agreements_GetReminderStats",
+      "old": { "sql": "\n                SELECT a.Id, COUNT(qa.Id) AS ReminderCount, MAX(qa.CreatedDate) AS LastReminderAt\n                  FROM dbo.WN_Agreements a WITH (NOLOCK)\n                  JOIN dbo.WN_QuotationActivities qa WITH (NOLOCK)\n                    ON qa.QuotationId = a.QuotationId\n                   AND qa.ActivityType = 'AgreementReminder'\n                   AND qa.CreatedDate >= a.SentDate\n                 WHERE a.Id IN ({AgreementIds})\n                 GROUP BY a.Id;" },
+      "new": { "proc": "dbo.WN_Agreements_GetReminderStats" },
+      "params": { "AgreementIds": "VarChar(MAX)" },
+      "paramSets": [ { "AgreementIds": "999999999" } ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Agreements) AS AgreementIds UNION ALL SELECT * FROM (SELECT TOP 10 CAST(Id AS VARCHAR(MAX)) AS AgreementIds FROM dbo.WN_Agreements ORDER BY Id DESC) x"
+    },
+    {
+      "name": "GetAgreementESignatureDbAsync: WN_AgreementESignatures_GetLatest",
+      "old": { "sql": "\n                    SELECT TOP 1 Id, AgreementId, SignerName, SignerEmail, SignedAt, IpAddress, UserAgent, DocumentSha256, SignatureImage, CreatedOn\n                      FROM dbo.WN_AgreementESignatures WITH (NOLOCK)\n                     WHERE AgreementId = @AgreementId\n                     ORDER BY Id DESC;" },
+      "new": { "proc": "dbo.WN_AgreementESignatures_GetLatest" },
+      "params": { "AgreementId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 Id AS AgreementId FROM dbo.WN_Agreements ORDER BY Id DESC) a UNION SELECT AgreementId FROM dbo.WN_AgreementESignatures UNION SELECT -1",
+      "maxSets": 40
+    },
+    {
+      "name": "GetAgreementESignatureStatsDbAsync: WN_AgreementESignatures_GetStats",
+      "old": { "sql": "\n                    SELECT e.AgreementId, e.SignerName, e.SignedAt\n                      FROM (SELECT AgreementId, SignerName, SignedAt,\n                                   ROW_NUMBER() OVER (PARTITION BY AgreementId ORDER BY Id DESC) AS rn\n                              FROM dbo.WN_AgreementESignatures WITH (NOLOCK)\n                             WHERE AgreementId IN ({AgreementIds})) e\n                     WHERE e.rn = 1;" },
+      "new": { "proc": "dbo.WN_AgreementESignatures_GetStats" },
+      "params": { "AgreementIds": "VarChar(MAX)" },
+      "paramSets": [ { "AgreementIds": "999999999" } ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Agreements) AS AgreementIds"
+    },
+    {
+      "name": "GetAgreementProviderSignatureDbAsync: WN_AgreementProviderSignatures_GetByAgreement",
+      "old": { "sql": "\n                    SELECT TOP 1 Id, AgreementId, SignedByUserId, SignerName, SignedAt, IpAddress, SignatureImage, CreatedOn\n                      FROM dbo.WN_AgreementProviderSignatures WITH (NOLOCK)\n                     WHERE AgreementId = @AgreementId;" },
+      "new": { "proc": "dbo.WN_AgreementProviderSignatures_GetByAgreement" },
+      "params": { "AgreementId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 Id AS AgreementId FROM dbo.WN_Agreements ORDER BY Id DESC) a UNION SELECT AgreementId FROM dbo.WN_AgreementProviderSignatures UNION SELECT -1",
+      "maxSets": 40
+    },
+    {
+      "name": "GetAgreementProviderSignatureStatsDbAsync: WN_AgreementProviderSignatures_GetStats",
+      "old": { "sql": "\n                    SELECT AgreementId, SignerName, SignedAt\n                      FROM dbo.WN_AgreementProviderSignatures WITH (NOLOCK)\n                     WHERE AgreementId IN ({AgreementIds});" },
+      "new": { "proc": "dbo.WN_AgreementProviderSignatures_GetStats" },
+      "params": { "AgreementIds": "VarChar(MAX)" },
+      "paramSets": [ { "AgreementIds": "999999999" } ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Agreements) AS AgreementIds"
+    },
+    {
+      "name": "GetActiveLeaseTemplateByNameDbAsync: WN_LeaseTemplates_GetActive",
+      "old": { "sql": "\n                SELECT TOP 1 \n                    t.Id,\n                    t.Name,\n                    t.ContentHtml,\n                    t.IsActive,\n                    t.CreatedAt,\n                    t.CreatedBy,\n                    ISNULL(u.Name, u.Email) AS CreatedByName\n                FROM dbo.WN_LeaseTemplates t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = t.CreatedBy\n                WHERE t.Name = @Name AND t.IsActive = 1\n                ORDER BY t.Id DESC;" },
+      "new": { "proc": "dbo.WN_LeaseTemplates_GetActive" },
+      "params": { "Name": "NVarChar(MAX)" },
+      "paramSets": [ { "Name": "StandardLeaseAgreement" }, { "Name": "NoSuchTemplate" } ],
+      "paramSql": "SELECT DISTINCT Name FROM dbo.WN_LeaseTemplates"
+    }
+  ]
+}

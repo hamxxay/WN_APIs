@@ -32,6 +32,8 @@ namespace WorkNest.Infrastructure.Repositories
             return c;
         }
 
+        private static SqlCommand Proc(string name, SqlConnection c, SqlTransaction? tx = null) => new(name, c, tx) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
+
         public async Task<bool> IsSetUpAsync(CancellationToken ct = default)
         {
             if (_setUp) return true;
@@ -51,7 +53,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var c = await OpenAsync(ct);
             await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
-            await using (var upd = new SqlCommand("UPDATE dbo.WN_Quotations SET DiscountMode = @M WHERE Id = @Id", c, tx) { CommandTimeout = CommandTimeoutSeconds })
+            await using (var upd = Proc("dbo.WN_Quotations_SetDiscountMode", c, tx))
             {
                 upd.Parameters.Add("@M", SqlDbType.NVarChar, 10).Value = discountMode;
                 upd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
@@ -60,10 +62,7 @@ namespace WorkNest.Infrastructure.Repositories
             foreach (var room in rooms)
             {
                 int roomId;
-                await using (var ins = new SqlCommand(@"INSERT INTO dbo.WN_QuotationRooms (QuotationId, SortOrder, SpaceId, OfferingTypeId, Seats, PerSeatPrice, MonthlyPrice,
-                        MaxDiscountPercent, DiscountType, DiscountValue, SecurityDeposit)
-                    OUTPUT INSERTED.Id
-                    VALUES (@Q, @Sort, @Space, @Off, @Seats, @PSP, @MP, @Cap, @DT, @DV, @SD)", c, tx) { CommandTimeout = CommandTimeoutSeconds })
+                await using (var ins = Proc("dbo.WN_QuotationRooms_Insert", c, tx))   // returns the new room's id
                 {
                     ins.Parameters.Add("@Q", SqlDbType.Int).Value = quotationId;
                     ins.Parameters.Add("@Sort", SqlDbType.Int).Value = room.SortOrder;
@@ -86,11 +85,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<IReadOnlyList<QuotationRoomDto>> GetAsync(int quotationId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand(@"SELECT r.Id, r.SortOrder, r.SpaceId, s.Name, s.Code, r.OfferingTypeId, r.Seats, r.PerSeatPrice, r.MonthlyPrice,
-                    r.MaxDiscountPercent, r.DiscountType, r.DiscountValue, r.SecurityDeposit
-                FROM dbo.WN_QuotationRooms r WITH (NOLOCK)
-                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = r.SpaceId
-                WHERE r.QuotationId = @Id ORDER BY r.SortOrder", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_QuotationRooms_GetByQuotation", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             var list = new List<QuotationRoomDto>();
             await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -110,11 +105,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<IReadOnlyDictionary<int, IReadOnlyList<StoredScheduleRow>>> GetRowsAsync(int quotationId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand(@"SELECT s.QuotationRoomId, s.RowNo, s.PeriodStart, s.PeriodEnd, s.MonthFraction, s.MonthlyRent, s.ServiceCharge, s.RoomRent,
-                    s.DiscountType, s.DiscountValue, s.DiscountAmount, s.OfferDiscount, s.RentAfterDiscount, s.Tax, s.SecurityDeposit, s.Total
-                FROM dbo.WN_QuotationRoomSchedule s WITH (NOLOCK)
-                JOIN dbo.WN_QuotationRooms r WITH (NOLOCK) ON r.Id = s.QuotationRoomId
-                WHERE r.QuotationId = @Id ORDER BY s.QuotationRoomId, s.RowNo", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_QuotationRoomSchedule_GetByQuotation", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             var map = new Dictionary<int, List<StoredScheduleRow>>();
             await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -141,7 +132,7 @@ namespace WorkNest.Infrastructure.Repositories
             // first, because a batch that names a missing column fails to compile (Msg 207) whatever CASE guards it.
             if (!await IsSetUpAsync(ct)) return null;
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand("SELECT DiscountMode FROM dbo.WN_Quotations WITH (NOLOCK) WHERE Id = @Id", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_Quotations_GetDiscountMode", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             var v = await cmd.ExecuteScalarAsync(ct);
             return v == null || v is DBNull ? null : (string)v;
@@ -154,8 +145,7 @@ namespace WorkNest.Infrastructure.Repositories
             foreach (var room in rooms)
             {
                 int roomId;
-                await using (var upd = new SqlCommand(@"UPDATE dbo.WN_QuotationRooms SET DiscountType = @DT, DiscountValue = @DV, SecurityDeposit = @SD
-                    OUTPUT INSERTED.Id WHERE QuotationId = @Q AND SpaceId = @Space", c, tx) { CommandTimeout = CommandTimeoutSeconds })
+                await using (var upd = Proc("dbo.WN_QuotationRooms_SetDiscountBySpace", c, tx))   // returns the room's id, or no row
                 {
                     upd.Parameters.Add("@DT", SqlDbType.NVarChar, 20).Value = (object?)room.DiscountType ?? DBNull.Value;
                     upd.Parameters.Add("@DV", SqlDbType.Decimal).Value = (object?)room.DiscountValue ?? DBNull.Value;
@@ -166,7 +156,7 @@ namespace WorkNest.Infrastructure.Repositories
                     if (id == null || id is DBNull) throw new InvalidOperationException($"Space {room.SpaceId} is not a room of quotation {quotationId}.");
                     roomId = Convert.ToInt32(id);
                 }
-                await using (var del = new SqlCommand("DELETE FROM dbo.WN_QuotationRoomSchedule WHERE QuotationRoomId = @R", c, tx) { CommandTimeout = CommandTimeoutSeconds })
+                await using (var del = Proc("dbo.WN_QuotationRoomSchedule_DeleteByRoom", c, tx))
                 {
                     del.Parameters.Add("@R", SqlDbType.Int).Value = roomId;
                     await del.ExecuteNonQueryAsync(ct);
@@ -180,9 +170,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             foreach (var r in rows)
             {
-                await using var ins = new SqlCommand(@"INSERT INTO dbo.WN_QuotationRoomSchedule (QuotationRoomId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent,
-                        ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total)
-                    VALUES (@R, @RowNo, @PS, @PE, @F, @MR, @SC, @RR, @DT, @DV, @DA, @OD, @RAD, @Tax, @SD, @Tot)", c, tx) { CommandTimeout = CommandTimeoutSeconds };
+                await using var ins = Proc("dbo.WN_QuotationRoomSchedule_Insert", c, tx);
                 ins.Parameters.Add("@R", SqlDbType.Int).Value = roomId;
                 ins.Parameters.Add("@RowNo", SqlDbType.Int).Value = r.RowNo;
                 ins.Parameters.Add("@PS", SqlDbType.Date).Value = r.PeriodStart.Date;

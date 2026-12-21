@@ -215,10 +215,8 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var c = new SqlConnection(_connectionString);
             await c.OpenAsync();
-            var names = codes.Select((_, i) => $"@c{i}").ToList();
-            await using var cmd = new SqlCommand(
-                $"SELECT CAST(Id AS INT) FROM dbo.WN_BookingStatuses WITH (NOLOCK) WHERE Code IN ({string.Join(", ", names)});", c) { CommandTimeout = 30 };
-            for (var i = 0; i < codes.Count; i++) cmd.Parameters.Add(names[i], SqlDbType.NVarChar, 50).Value = codes[i];
+            await using var cmd = new SqlCommand("dbo.WN_BookingStatuses_GetIdsByCodes", c) { CommandType = CommandType.StoredProcedure, CommandTimeout = 30 };
+            cmd.Parameters.Add("@Codes", SqlDbType.NVarChar, -1).Value = System.Text.Json.JsonSerializer.Serialize(codes);
             var ids = new List<int>();
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync()) ids.Add(r.GetInt32(0));

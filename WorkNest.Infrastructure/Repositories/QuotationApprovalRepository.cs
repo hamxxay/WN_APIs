@@ -9,7 +9,7 @@ namespace WorkNest.Infrastructure.Repositories
 {
     /// <summary>
     /// Quotation discount approval (script QAPR_01_quotation_approval): seven columns on dbo.WN_Quotations and dbo.WN_QuotationHistory,
-    /// plain SQL. <see cref="IsSetUpAsync"/> asks the catalog once (a yes is kept, a no is re-checked every minute), so every quotation
+    /// dbo.WN_Quotations_* procedures (SQLMOVE_24). <see cref="IsSetUpAsync"/> asks the catalog once (a yes is kept, a no is re-checked every minute), so every quotation
     /// path keeps its old behaviour on a server where the script has not run.
     /// </summary>
     public sealed class QuotationApprovalRepository : IQuotationApprovalRepository
@@ -33,6 +33,8 @@ namespace WorkNest.Infrastructure.Repositories
             await c.OpenAsync(ct);
             return c;
         }
+
+        private static SqlCommand Proc(string name, SqlConnection c, SqlTransaction? tx = null) => new(name, c, tx) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
 
         private static DateTime? Utc(object? v) => v is DateTime d ? DateTime.SpecifyKind(d, DateTimeKind.Utc) : null;
         private static string? Str(object? v) => v is null or DBNull ? null : v.ToString();
@@ -58,16 +60,7 @@ namespace WorkNest.Infrastructure.Repositories
             return ok;
         }
 
-        private const string InfoSelect = @"SELECT q.Id, q.DiscountReason, q.ApprovalStatus, q.ApprovalManagerUserId, mu.Name AS ManagerName,
-                q.ApprovalSubmittedAt, q.ApprovalDecidedAt, q.ApprovalDecidedByUserId, q.ApprovalNote, q.LastReminderAt, q.CreatedById,
-                cu.Name AS ExecutiveName, s.LocationId,
-                (SELECT TOP 1 h.ByUserId FROM dbo.WN_QuotationHistory h WITH (NOLOCK)
-                   WHERE h.QuotationId = q.Id AND h.Action IN ('submitted', 'resubmitted') ORDER BY h.Id DESC) AS SubmittedByUserId
-            FROM dbo.WN_Quotations q WITH (NOLOCK)
-            LEFT JOIN dbo.WN_Users mu WITH (NOLOCK) ON mu.Id = q.ApprovalManagerUserId
-            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = q.CreatedById
-            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId";
-
+        // The approval state of a quotation: dbo.WN_Quotations_GetApprovalInfo / _ListApprovals / _GetDueApprovalReminders return these columns.
         private static QuotationApprovalInfo MapInfo(SqlDataReader r) => new()
         {
             QuotationId = r.GetInt32(r.GetOrdinal("Id")),
@@ -89,7 +82,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<QuotationApprovalInfo?> GetInfoAsync(int quotationId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand(InfoSelect + " WHERE q.Id = @Id", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_Quotations_GetApprovalInfo", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             await using var r = await cmd.ExecuteReaderAsync(ct);
             return await r.ReadAsync(ct) ? MapInfo(r) : null;
@@ -98,7 +91,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task SetDiscountReasonAsync(int quotationId, string? reason, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand("UPDATE dbo.WN_Quotations SET DiscountReason = @R WHERE Id = @Id", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_Quotations_SetDiscountReason", c);
             cmd.Parameters.Add("@R", SqlDbType.NVarChar, 1000).Value = (object?)reason ?? DBNull.Value;
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             await cmd.ExecuteNonQueryAsync(ct);
@@ -107,8 +100,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<bool> MarkNotSubmittedAsync(int quotationId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand("UPDATE dbo.WN_Quotations SET ApprovalStatus = 'NotSubmitted' WHERE Id = @Id AND ApprovalStatus IS NULL", c)
-                { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_Quotations_MarkApprovalNotSubmitted", c);   // returns the rows changed
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             return await cmd.ExecuteNonQueryAsync(ct) > 0;
         }
@@ -116,9 +108,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<bool> SubmitAsync(int quotationId, int managerUserId, DateTime nowUtc, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand(@"UPDATE dbo.WN_Quotations SET ApprovalStatus = 'PendingManager', ApprovalManagerUserId = @M,
-                    ApprovalSubmittedAt = @Now, ApprovalDecidedAt = NULL, ApprovalDecidedByUserId = NULL, ApprovalNote = NULL, LastReminderAt = NULL
-                WHERE Id = @Id AND ISNULL(ApprovalStatus, '') <> 'PendingManager'", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_Quotations_SubmitForApproval", c);   // returns the rows changed
             cmd.Parameters.Add("@M", SqlDbType.Int).Value = managerUserId;
             cmd.Parameters.Add("@Now", SqlDbType.DateTime2).Value = nowUtc;
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
@@ -128,9 +118,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<bool> DecideAsync(int quotationId, string status, int decidedByUserId, string? note, DateTime nowUtc, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand(@"UPDATE dbo.WN_Quotations SET ApprovalStatus = @S, ApprovalDecidedAt = @Now,
-                    ApprovalDecidedByUserId = @By, ApprovalNote = @Note
-                WHERE Id = @Id AND ApprovalStatus = 'PendingManager'", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_Quotations_DecideApproval", c);   // returns the rows changed
             cmd.Parameters.Add("@S", SqlDbType.VarChar, 20).Value = status;
             cmd.Parameters.Add("@Now", SqlDbType.DateTime2).Value = nowUtc;
             cmd.Parameters.Add("@By", SqlDbType.Int).Value = decidedByUserId;
@@ -142,8 +130,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task AddHistoryAsync(QuotationHistoryWrite e, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand(@"INSERT INTO dbo.WN_QuotationHistory (QuotationId, At, ByUserId, ByName, Action, FromDiscount, ToDiscount, Note)
-                VALUES (@Q, @At, @By, @ByName, @Action, @From, @To, @Note)", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_QuotationHistory_Insert", c);
             cmd.Parameters.Add("@Q", SqlDbType.Int).Value = e.QuotationId;
             cmd.Parameters.Add("@At", SqlDbType.DateTime2).Value = e.At ?? DateTime.UtcNow;
             cmd.Parameters.Add("@By", SqlDbType.Int).Value = (object?)e.ByUserId ?? DBNull.Value;
@@ -161,8 +148,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             var list = new List<QuotationHistoryEntryDto>();
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand(@"SELECT At, ByName, Action, FromDiscount, ToDiscount, Note FROM dbo.WN_QuotationHistory WITH (NOLOCK)
-                WHERE QuotationId = @Q ORDER BY At, Id", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_QuotationHistory_GetByQuotation", c);
             cmd.Parameters.Add("@Q", SqlDbType.Int).Value = quotationId;
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
@@ -176,24 +162,25 @@ namespace WorkNest.Infrastructure.Repositories
 
         public async Task<IReadOnlyList<QuotationApprovalInfo>> ListAsync(int? managerUserId, bool pendingOnly, IReadOnlyCollection<int>? locationIds, CancellationToken ct = default)
         {
-            var where = new List<string> { "q.ApprovalStatus IS NOT NULL", "q.ApprovalStatus <> 'NotSubmitted'" };   // not sent to a manager yet: not in their lists
-            if (pendingOnly) where.Add("q.ApprovalStatus = 'PendingManager'");
-            if (managerUserId.HasValue) where.Add("q.ApprovalManagerUserId = @M");
-            // location ids are ints from the caller's claims, never text
-            if (locationIds != null) where.Add(locationIds.Count == 0 ? "1 = 0" : $"s.LocationId IN ({string.Join(",", locationIds)})");
-            return await QueryAsync(" WHERE " + string.Join(" AND ", where) + " ORDER BY ISNULL(q.ApprovalSubmittedAt, q.CreatedDate) DESC",
-                cmd => { if (managerUserId.HasValue) cmd.Parameters.Add("@M", SqlDbType.Int).Value = managerUserId.Value; }, ct);
+            // not sent to a manager yet: not in their lists (dbo.WN_Quotations_ListApprovals)
+            // location ids are ints from the caller's claims, never text: NULL = every location, an empty list = none
+            return await QueryAsync("dbo.WN_Quotations_ListApprovals", cmd =>
+            {
+                cmd.Parameters.Add("@M", SqlDbType.Int).Value = managerUserId.HasValue ? managerUserId.Value : DBNull.Value;
+                cmd.Parameters.Add("@PendingOnly", SqlDbType.Bit).Value = pendingOnly;
+                cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = locationIds == null ? DBNull.Value : locationIds.Count == 0 ? "-1" : string.Join(",", locationIds.Distinct());
+            }, ct);
         }
 
         public Task<IReadOnlyList<QuotationApprovalInfo>> GetDueRemindersAsync(DateTime cutoffUtc, CancellationToken ct = default) =>
-            QueryAsync(" WHERE q.ApprovalStatus = 'PendingManager' AND ISNULL(q.LastReminderAt, q.ApprovalSubmittedAt) <= @Cut ORDER BY q.ApprovalSubmittedAt",
+            QueryAsync("dbo.WN_Quotations_GetDueApprovalReminders",
                 cmd => cmd.Parameters.Add("@Cut", SqlDbType.DateTime2).Value = cutoffUtc, ct);
 
-        private async Task<IReadOnlyList<QuotationApprovalInfo>> QueryAsync(string tail, Action<SqlCommand> parameters, CancellationToken ct)
+        private async Task<IReadOnlyList<QuotationApprovalInfo>> QueryAsync(string procedure, Action<SqlCommand> parameters, CancellationToken ct)
         {
             var list = new List<QuotationApprovalInfo>();
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand(InfoSelect + tail, c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc(procedure, c);
             parameters(cmd);
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct)) list.Add(MapInfo(r));
@@ -203,7 +190,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task MarkRemindedAsync(int quotationId, DateTime nowUtc, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand("UPDATE dbo.WN_Quotations SET LastReminderAt = @Now WHERE Id = @Id", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_Quotations_MarkApprovalReminded", c);
             cmd.Parameters.Add("@Now", SqlDbType.DateTime2).Value = nowUtc;
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             await cmd.ExecuteNonQueryAsync(ct);
@@ -212,8 +199,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task CopyReasonToNewVersionAsync(int sourceQuotationId, int newQuotationId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand(@"UPDATE n SET n.DiscountReason = q.DiscountReason
-                FROM dbo.WN_Quotations n JOIN dbo.WN_Quotations q ON q.Id = @Src WHERE n.Id = @New", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_Quotations_CopyDiscountReason", c);
             cmd.Parameters.Add("@Src", SqlDbType.Int).Value = sourceQuotationId;
             cmd.Parameters.Add("@New", SqlDbType.Int).Value = newQuotationId;
             await cmd.ExecuteNonQueryAsync(ct);
@@ -223,8 +209,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var c = await OpenAsync(ct);
             await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
-            await using (var cmd = new SqlCommand(@"UPDATE dbo.WN_Quotations SET DiscountType = @T, DiscountPercentage = @P, DiscountAmount = @A,
-                    TotalAmount = @Total, SecurityDeposit = @Dep, UpdatedDate = SYSUTCDATETIME(), UpdatedById = @By WHERE Id = @Id", c, tx) { CommandTimeout = CommandTimeoutSeconds })
+            await using (var cmd = Proc("dbo.WN_Quotations_UpdateDiscount", c, tx))
             {
                 cmd.Parameters.Add("@T", SqlDbType.NVarChar, 20).Value = u.DiscountType;
                 AddMoney(cmd, "@P", u.DiscountPercentage, 5, 2);
@@ -236,8 +221,7 @@ namespace WorkNest.Infrastructure.Repositories
                 await cmd.ExecuteNonQueryAsync(ct);
             }
             // the deposit line of the quotation follows the deposit (a quotation without one has no such line)
-            await using (var cmd = new SqlCommand(@"UPDATE dbo.WN_QuotationDetails SET Amount = @Dep, UnitPrice = ROUND(@Dep / NULLIF(Quantity, 0), 2)
-                WHERE QuotationId = @Id AND FeeType = 'SecurityDeposit'", c, tx) { CommandTimeout = CommandTimeoutSeconds })
+            await using (var cmd = Proc("dbo.WN_QuotationDetails_SetDepositAmount", c, tx))
             {
                 AddMoney(cmd, "@Dep", u.SecurityDeposit);
                 cmd.Parameters.Add("@Id", SqlDbType.Int).Value = u.QuotationId;

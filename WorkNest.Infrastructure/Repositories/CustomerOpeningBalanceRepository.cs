@@ -32,6 +32,7 @@ namespace WorkNest.Infrastructure.Repositories
         }
 
         private static SqlCommand Cmd(string sql, SqlConnection c) => new(sql, c) { CommandTimeout = CommandTimeoutSeconds };
+        private static SqlCommand Proc(string name, SqlConnection c) => new(name, c) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
 
         private static Exception Map(SqlException ex) => ex.Number switch
         {
@@ -74,17 +75,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var c = await OpenAsync(ct);
             // Default location: the customer's latest booking (by code or user account), else their user account's location.
-            await using var cmd = Cmd(@"
-                SELECT cu.Id, cu.Code, cu.UserId,
-                       COALESCE((SELECT TOP 1 s.LocationId
-                                   FROM dbo.WN_Bookings b WITH (NOLOCK)
-                                   JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                                  WHERE (b.CustomerCode = cu.Code OR (cu.UserId IS NOT NULL AND b.UserId = cu.UserId))
-                                    AND ISNULL(b.IsDeleted, 0) = 0
-                                  ORDER BY b.Id DESC),
-                                (SELECT u.LocationId FROM dbo.WN_Users u WITH (NOLOCK) WHERE u.Id = cu.UserId)) AS DefaultLocationId
-                  FROM dbo.WN_Customers cu WITH (NOLOCK)
-                 WHERE cu.Id = @id", c);
+            await using var cmd = Proc("dbo.WN_CustomerOpening_GetCustomer", c);
             cmd.Parameters.Add("@id", SqlDbType.Int).Value = customerId;
             await using var r = await cmd.ExecuteReaderAsync(ct);
             if (!await r.ReadAsync(ct)) return null;
@@ -94,11 +85,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<List<OpeningLocationDto>> GetLocationsAsync(CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd(@"
-                SELECT l.Id, CAST(l.Name AS NVARCHAR(200)) AS Name, l.CompanyId
-                  FROM dbo.WN_Locations l WITH (NOLOCK)
-                 WHERE l.CompanyId IS NOT NULL AND l.BranchId IS NOT NULL AND ISNULL(l.IsActive, 1) = 1
-                 ORDER BY l.Name", c);
+            await using var cmd = Proc("dbo.WN_CustomerOpening_GetLocations", c);
             await using var r = await cmd.ExecuteReaderAsync(ct);
             var list = new List<OpeningLocationDto>();
             while (await r.ReadAsync(ct))
@@ -111,28 +98,7 @@ namespace WorkNest.Infrastructure.Repositories
             try
             {
                 await using var c = await OpenAsync(ct);
-                await using var cmd = Cmd(@"
-                    DECLARE @CancelledId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);
-                    SELECT e.Id, e.EntryDate, e.Description, e.EntryType, e.Amount, e.LocationId, CAST(l.Name AS NVARCHAR(200)) AS LocationName,
-                           e.InvoiceId, i.InvoiceNumber, LTRIM(RTRIM(os.Description)) AS InvoiceStatus,
-                           ISNULL(i.GrandTotal, 0) AS InvoiceGrandTotal, ISNULL(i.PaidTotal, 0) AS InvoicePaidTotal,
-                           CAST(CASE WHEN i.Id IS NOT NULL AND ISNULL(i.StatusId, 0) IN (5, 40, @CancelledId) THEN 1 ELSE 0 END AS BIT) AS InvoiceCancelled,
-                           CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_FeeReceipts fr WITH (NOLOCK) WHERE fr.InvoiceIdGUID = i.PublicId AND fr.Status = 1)
-                                     THEN 1 ELSE 0 END AS BIT) AS InvoiceHasActiveReceipts,
-                           (SELECT STRING_AGG(CAST(fr.Code AS NVARCHAR(MAX)), N', ') WITHIN GROUP (ORDER BY fr.Id)
-                              FROM dbo.WN_FeeReceipts fr WITH (NOLOCK)
-                             WHERE fr.Id IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(ISNULL(e.FeeReceiptIds, ''), ','))) AS ReceiptCodes,
-                           e.CashAccountId, LTRIM(RTRIM(a.Description)) AS CashAccountName,
-                           cb.Name AS CreatedBy, e.CreatedOn, e.ReversedOn, rb.Name AS ReversedBy, e.ReversalVoucherId
-                      FROM dbo.WN_CustomerOpeningEntries e WITH (NOLOCK)
-                      LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = e.LocationId
-                      LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = e.InvoiceId
-                      LEFT JOIN dbo.OrderStatus os WITH (NOLOCK) ON os.Id = i.StatusId
-                      LEFT JOIN dbo.AccountsCOA a WITH (NOLOCK) ON a.Id = e.CashAccountId
-                      LEFT JOIN dbo.WN_Users cb WITH (NOLOCK) ON cb.Id = e.CreatedById
-                      LEFT JOIN dbo.WN_Users rb WITH (NOLOCK) ON rb.Id = e.ReversedById
-                     WHERE e.CustomerId = @id
-                     ORDER BY e.EntryDate, e.Id", c);
+                await using var cmd = Proc("dbo.WN_CustomerOpeningEntries_GetByCustomer", c);
                 cmd.Parameters.Add("@id", SqlDbType.Int).Value = customerId;
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 var list = new List<OpeningEntryRecord>();
@@ -175,16 +141,7 @@ namespace WorkNest.Infrastructure.Repositories
             {
                 await using var c = await OpenAsync(ct);
                 // Same set as dbo.WN_CustomerOpeningEntries_Post applies a receipt to.
-                await using var cmd = Cmd(@"
-                    DECLARE @CancelledId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);
-                    SELECT i.Id AS InvoiceId, i.InvoiceNumber, e.EntryDate, e.Id AS EntryId,
-                           ROUND(i.GrandTotal, 2) - ROUND(i.PaidTotal, 2) AS Balance
-                      FROM dbo.WN_CustomerOpeningEntries e WITH (NOLOCK)
-                      JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = e.InvoiceId
-                     WHERE e.CustomerId = @id AND e.ReversedOn IS NULL AND e.EntryType IN ('ServiceFee', 'Security')
-                       AND ISNULL(i.StatusId, 0) NOT IN (5, 40, @CancelledId)
-                       AND ROUND(i.GrandTotal, 2) - ROUND(i.PaidTotal, 2) > 0
-                     ORDER BY e.EntryDate, e.Id", c);
+                await using var cmd = Proc("dbo.WN_CustomerOpeningEntries_GetOpenInvoices", c);
                 cmd.Parameters.Add("@id", SqlDbType.Int).Value = customerId;
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 var list = new List<OpenOpeningInvoice>();
@@ -200,11 +157,11 @@ namespace WorkNest.Infrastructure.Repositories
 
         private static async Task SetAuditContextAsync(SqlConnection c, int userId, string? email, CancellationToken ct)
         {
-            await using var set = Cmd(@"EXEC sys.sp_set_session_context N'AppUserId', @u;
-                EXEC sys.sp_set_session_context N'AppUserEmail', @e;
-                EXEC sys.sp_set_session_context N'SourceApp', N'OpeningBalance';", c);
-            set.Parameters.Add("@u", SqlDbType.Int).Value = userId;
-            set.Parameters.Add("@e", SqlDbType.NVarChar, 256).Value = (object?)email ?? DBNull.Value;
+            await using var set = Cmd("dbo.WN_Audit_SetSessionContext", c);
+            set.CommandType = CommandType.StoredProcedure;
+            set.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
+            set.Parameters.Add("@UserEmail", SqlDbType.NVarChar, 256).Value = (object?)email ?? DBNull.Value;
+            set.Parameters.Add("@SourceApp", SqlDbType.NVarChar, 50).Value = "OpeningBalance";
             await set.ExecuteNonQueryAsync(ct);
         }
 

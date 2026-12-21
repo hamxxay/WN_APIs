@@ -1,0 +1,325 @@
+// SQLMOVE_20 (Database/Optimization/SQLMOVE_20_hik_fallbacks.sql): DbRepository.cs door-device (HIK) statements that had a
+// "WN_HIK_Devices.LocationId installed or not" fallback, and the challans of a booked space, compared in their installed form.
+// old = the SQL the C# sends today on a database with every feature script (cut out of DbRepository.cs), new = the procedure.
+// Seed (rolled back): machine 2 has no location, cards 1-8 (WN_HIK_Employees view) get expiry dates.
+{
+  "cases": [
+    {
+      "name": "DbRepository.GetHikDevicesAsync (every machine): WN_HIK_Devices_GetList",
+      "ordered": true,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "SELECT \n                            d.Id AS id, \n                            d.Device_Name AS name, \n                            g.Name AS grp, \n                            d.Code AS code, \n                            d.Location AS location, \n                            d.Online AS online, \n                            d.Last_seen AS last_seen,\n                            d.LocationId AS location_id, wl.Name AS location_name\n                        FROM dbo.WN_HIK_Devices d WITH (NOLOCK)\n                        LEFT JOIN dbo.WN_HIK_Groups g WITH (NOLOCK) ON g.Id = d.Group_id\n                        LEFT JOIN dbo.WN_Locations wl WITH (NOLOCK) ON wl.Id = d.LocationId\n                        WHERE 1 = 1 ORDER BY d.Device_Name"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Devices_GetList"
+      },
+      "params": {
+        "Location": "NVarChar(4000)",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(NULL AS NVARCHAR(4000)) AS Location, CAST(NULL AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "name": "DbRepository.GetHikDevicesAsync (locations): WN_HIK_Devices_GetList",
+      "ordered": true,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "SELECT \n                            d.Id AS id, \n                            d.Device_Name AS name, \n                            g.Name AS grp, \n                            d.Code AS code, \n                            d.Location AS location, \n                            d.Online AS online, \n                            d.Last_seen AS last_seen,\n                            d.LocationId AS location_id, wl.Name AS location_name\n                        FROM dbo.WN_HIK_Devices d WITH (NOLOCK)\n                        LEFT JOIN dbo.WN_HIK_Groups g WITH (NOLOCK) ON g.Id = d.Group_id\n                        LEFT JOIN dbo.WN_Locations wl WITH (NOLOCK) ON wl.Id = d.LocationId\n                        WHERE 1 = 1 AND (d.LocationId IS NULL OR d.LocationId IN ({Locs})) ORDER BY d.Device_Name"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Devices_GetList"
+      },
+      "params": {
+        "Location": "NVarChar(4000)",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(NULL AS NVARCHAR(4000)) AS Location, CAST('1' AS VARCHAR(MAX)) AS Locs UNION ALL SELECT NULL, CAST('4' AS VARCHAR(MAX)) UNION ALL SELECT NULL, CAST('1,4' AS VARCHAR(MAX)) UNION ALL SELECT NULL, CAST('-1' AS VARCHAR(MAX))"
+    },
+    {
+      "name": "DbRepository.GetHikDevicesAsync (place name): WN_HIK_Devices_GetList",
+      "ordered": true,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "SELECT \n                            d.Id AS id, \n                            d.Device_Name AS name, \n                            g.Name AS grp, \n                            d.Code AS code, \n                            d.Location AS location, \n                            d.Online AS online, \n                            d.Last_seen AS last_seen,\n                            d.LocationId AS location_id, wl.Name AS location_name\n                        FROM dbo.WN_HIK_Devices d WITH (NOLOCK)\n                        LEFT JOIN dbo.WN_HIK_Groups g WITH (NOLOCK) ON g.Id = d.Group_id\n                        LEFT JOIN dbo.WN_Locations wl WITH (NOLOCK) ON wl.Id = d.LocationId\n                        WHERE 1 = 1 AND d.Location = @Location ORDER BY d.Device_Name"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Devices_GetList"
+      },
+      "params": {
+        "Location": "NVarChar(4000)",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 CAST(Location AS NVARCHAR(4000)) AS Location, CAST(NULL AS VARCHAR(MAX)) AS Locs FROM dbo.WN_HIK_Devices WHERE Location IS NOT NULL GROUP BY Location ORDER BY COUNT(*) DESC) x UNION ALL SELECT N'no such place', NULL"
+    },
+    {
+      "name": "DbRepository.GetHikDevicesAsync (place name and locations): WN_HIK_Devices_GetList",
+      "ordered": true,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "SELECT \n                            d.Id AS id, \n                            d.Device_Name AS name, \n                            g.Name AS grp, \n                            d.Code AS code, \n                            d.Location AS location, \n                            d.Online AS online, \n                            d.Last_seen AS last_seen,\n                            d.LocationId AS location_id, wl.Name AS location_name\n                        FROM dbo.WN_HIK_Devices d WITH (NOLOCK)\n                        LEFT JOIN dbo.WN_HIK_Groups g WITH (NOLOCK) ON g.Id = d.Group_id\n                        LEFT JOIN dbo.WN_Locations wl WITH (NOLOCK) ON wl.Id = d.LocationId\n                        WHERE 1 = 1 AND (d.LocationId IS NULL OR d.LocationId IN ({Locs})) AND d.Location = @Location ORDER BY d.Device_Name"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Devices_GetList"
+      },
+      "params": {
+        "Location": "NVarChar(4000)",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 3 CAST(Location AS NVARCHAR(4000)) AS Location, CAST('4' AS VARCHAR(MAX)) AS Locs FROM dbo.WN_HIK_Devices WHERE Location IS NOT NULL GROUP BY Location ORDER BY COUNT(*) DESC) x UNION ALL SELECT * FROM (SELECT TOP 3 CAST(Location AS NVARCHAR(4000)) AS Location, CAST('1' AS VARCHAR(MAX)) AS Locs FROM dbo.WN_HIK_Devices WHERE Location IS NOT NULL GROUP BY Location ORDER BY COUNT(*) DESC) y"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": true,
+      "name": "DbRepository.SetHikDeviceLocationDbAsync: WN_HIK_Devices_SetLocation (row count read)",
+      "old": {
+        "sql": "UPDATE dbo.WN_HIK_Devices SET LocationId = @Loc WHERE Id = @Id;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Devices_SetLocation"
+      },
+      "params": {
+        "Id": "Int",
+        "Loc": "Int"
+      },
+      "snapshot": "SELECT Id, LocationId FROM dbo.WN_HIK_Devices WHERE Id IN (1, 2, 6) ORDER BY Id",
+      "paramSql": "SELECT 1 AS Id, 4 AS Loc UNION ALL SELECT 2, CAST(NULL AS INT) UNION ALL SELECT 6, 1 UNION ALL SELECT -1, 1"
+    },
+    {
+      "name": "DbRepository.GetHikAttendantContextsDbAsync: WN_HIK_AttendantContexts_Get",
+      "ordered": false,
+      "old": {
+        "sql": "\n                SELECT\n                    p.PersonId,\n                    ba.BookingDetailId,\n                    p.Name,\n                    p.Email,\n                    p.IdType,\n                    p.IdNumber,\n                    bd.StartDateTime,\n                    bd.EndDateTime,\n                    bd.SpaceCode,\n                    bd.SpaceName,\n                    bd.SpaceCategory,\n                    spt.SpaceTypeName,\n                    spt.SpaceTypeCategory,\n                    bd.BookingGuid,\n                    ISNULL(acc.IsEnabled, 1) AS IsEnabled,\n                    hpm.MachineID AS EmployeeNo,\n                    CASE WHEN EXISTS (\n                        SELECT 1 FROM dbo.WN_HIK_BookingAccessSuspensions sus WITH (NOLOCK)\n                        JOIN dbo.WN_Bookings bk WITH (NOLOCK) ON bk.Id = sus.BookingId\n                        WHERE bk.IdGUID = bd.BookingGuid AND sus.ResolvedAt IS NULL\n                          AND (sus.OverrideUntil IS NULL OR sus.OverrideUntil < CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))\n                    ) THEN 1 ELSE 0 END AS IsSuspended\n                FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)\n                JOIN dbo.WN_Persons p WITH (NOLOCK) ON p.PersonId = ba.PersonId\n                JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = ba.BookingDetailId\n                LEFT JOIN dbo.WN_AccessStatus acc WITH (NOLOCK) ON acc.BookingDetailId = ba.BookingDetailId AND acc.PersonId = ba.PersonId\n                LEFT JOIN dbo.WN_HIK_PersonMap hpm WITH (NOLOCK) ON hpm.PersonId = ba.PersonId\n                -- The booked space's type (a shared space has no room machine: enrolment uses the entrance machines). A room of a multi-room booking uses its own detail's space.\n                OUTER APPLY (SELECT TOP 1 st.Name AS SpaceTypeName, sc.Label AS SpaceTypeCategory\n                             FROM dbo.WN_Bookings b WITH (NOLOCK)\n                             JOIN dbo.WN_Spaces sp WITH (NOLOCK) ON sp.Id = COALESCE(bd.SpaceId, b.SpaceId)\n                             JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = sp.SpaceTypeId\n                             LEFT JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n                             WHERE b.IdGUID = bd.BookingGuid) spt\n                WHERE (@BookingDetailId IS NULL OR ba.BookingDetailId = @BookingDetailId)\n                  AND (@PersonId IS NULL OR ba.PersonId = @PersonId)\n                  AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE));"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_AttendantContexts_Get"
+      },
+      "params": {
+        "BookingDetailId": "Int",
+        "PersonId": "Int"
+      },
+      "paramSql": "SELECT CAST(NULL AS INT) AS BookingDetailId, CAST(NULL AS INT) AS PersonId UNION ALL SELECT 490, NULL UNION ALL SELECT 491, NULL UNION ALL SELECT 592, NULL UNION ALL SELECT NULL, 29 UNION ALL SELECT NULL, 30 UNION ALL SELECT 490, 29 UNION ALL SELECT -1, NULL"
+    },
+    {
+      "name": "DbRepository.GetHikAccessOverviewDbAsync (every location): WN_HIK_GetAccessOverview",
+      "ordered": false,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "\n                DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);\n                SELECT\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Devices hd WITH (NOLOCK) WHERE 1 = 1) AS Devices,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Devices hd WITH (NOLOCK) WHERE hd.Online = 1) AS DevicesOnline,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_PendingOps po WITH (NOLOCK) JOIN dbo.WN_HIK_Devices hd WITH (NOLOCK) ON hd.Id = po.device_id WHERE 1 = 1) AS PendingOps,\n                    (SELECT COUNT(DISTINCT po.device_id) FROM dbo.WN_HIK_PendingOps po WITH (NOLOCK) JOIN dbo.WN_HIK_Devices hd WITH (NOLOCK) ON hd.Id = po.device_id WHERE 1 = 1) AS PendingOpsDevices;\n\n                SELECT\n                    s.Id AS SuspensionId, s.BookingId, s.Reason, s.SuspendedAt, s.OverrideUntil,\n                    bd.BookingDetailId, bd.SpaceName, bd.SpaceCode, bd.SpaceCount, bd.BookingEnd,\n                    COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email, bd.CustomerEmail) AS Customer,\n                    ppl.EnrolledPeople,\n                    ovr.CreatedByEmail AS OverrideByEmail, ovr.Reason AS OverrideReason\n                FROM dbo.WN_HIK_BookingAccessSuspensions s WITH (NOLOCK)\n                JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = s.BookingId\n                CROSS APPLY (SELECT MIN(d.Id) AS BookingDetailId, MIN(d.SpaceName) AS SpaceName, MIN(d.SpaceCode) AS SpaceCode,\n                                    COUNT(*) AS SpaceCount, MAX(d.EndDateTime) AS BookingEnd,\n                                    MIN(d.CustomerCode) AS CustomerCode, MIN(d.CustomerEmail) AS CustomerEmail\n                               FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n                              WHERE d.BookingGuid = b.IdGUID AND d.IsDeleted = 0) bd\n                OUTER APPLY (SELECT TOP 1 Company, FirstName, LastName, Email FROM dbo.WN_Customers WITH (NOLOCK)\n                             WHERE Code = bd.CustomerCode OR Email = bd.CustomerEmail) cu\n                OUTER APPLY (SELECT COUNT(DISTINCT ba.PersonId) AS EnrolledPeople\n                               FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)\n                               JOIN dbo.WN_BookingDetails d2 WITH (NOLOCK) ON d2.Id = ba.BookingDetailId AND d2.IsDeleted = 0\n                               JOIN dbo.WN_HIK_PersonMap hpm WITH (NOLOCK) ON hpm.PersonId = ba.PersonId\n                              WHERE d2.BookingGuid = b.IdGUID\n                                AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= @Today)) ppl\n                OUTER APPLY (SELECT TOP 1 o.CreatedByEmail, o.Reason FROM dbo.WN_HIK_BookingAccessOverrides o WITH (NOLOCK)\n                              WHERE o.SuspensionId = s.Id ORDER BY o.Id DESC) ovr\n                WHERE s.ResolvedAt IS NULL\n                  AND ISNULL(b.IsDeleted, 0) = 0\n                  AND b.BookingStatusId NOT IN (3, 4, 6, 86) -- rejected / old cancelled / no show / cancelled\n                  AND bd.BookingDetailId IS NOT NULL\n                  AND bd.BookingEnd >= @Today   -- booking still running\n                  \n                ORDER BY CASE WHEN s.OverrideUntil >= @Today THEN 1 ELSE 0 END, ppl.EnrolledPeople DESC, s.SuspendedAt DESC;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_GetAccessOverview"
+      },
+      "params": {
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(NULL AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "name": "DbRepository.GetHikAccessOverviewDbAsync (locations): WN_HIK_GetAccessOverview",
+      "ordered": false,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "\n                DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);\n                SELECT\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Devices hd WITH (NOLOCK) WHERE 1 = 1 AND (hd.LocationId IS NULL OR hd.LocationId IN ({Locs}))) AS Devices,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Devices hd WITH (NOLOCK) WHERE hd.Online = 1 AND (hd.LocationId IS NULL OR hd.LocationId IN ({Locs}))) AS DevicesOnline,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_PendingOps po WITH (NOLOCK) JOIN dbo.WN_HIK_Devices hd WITH (NOLOCK) ON hd.Id = po.device_id WHERE 1 = 1 AND (hd.LocationId IS NULL OR hd.LocationId IN ({Locs}))) AS PendingOps,\n                    (SELECT COUNT(DISTINCT po.device_id) FROM dbo.WN_HIK_PendingOps po WITH (NOLOCK) JOIN dbo.WN_HIK_Devices hd WITH (NOLOCK) ON hd.Id = po.device_id WHERE 1 = 1 AND (hd.LocationId IS NULL OR hd.LocationId IN ({Locs}))) AS PendingOpsDevices;\n\n                SELECT\n                    s.Id AS SuspensionId, s.BookingId, s.Reason, s.SuspendedAt, s.OverrideUntil,\n                    bd.BookingDetailId, bd.SpaceName, bd.SpaceCode, bd.SpaceCount, bd.BookingEnd,\n                    COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email, bd.CustomerEmail) AS Customer,\n                    ppl.EnrolledPeople,\n                    ovr.CreatedByEmail AS OverrideByEmail, ovr.Reason AS OverrideReason\n                FROM dbo.WN_HIK_BookingAccessSuspensions s WITH (NOLOCK)\n                JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = s.BookingId\n                CROSS APPLY (SELECT MIN(d.Id) AS BookingDetailId, MIN(d.SpaceName) AS SpaceName, MIN(d.SpaceCode) AS SpaceCode,\n                                    COUNT(*) AS SpaceCount, MAX(d.EndDateTime) AS BookingEnd,\n                                    MIN(d.CustomerCode) AS CustomerCode, MIN(d.CustomerEmail) AS CustomerEmail\n                               FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n                              WHERE d.BookingGuid = b.IdGUID AND d.IsDeleted = 0) bd\n                OUTER APPLY (SELECT TOP 1 Company, FirstName, LastName, Email FROM dbo.WN_Customers WITH (NOLOCK)\n                             WHERE Code = bd.CustomerCode OR Email = bd.CustomerEmail) cu\n                OUTER APPLY (SELECT COUNT(DISTINCT ba.PersonId) AS EnrolledPeople\n                               FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)\n                               JOIN dbo.WN_BookingDetails d2 WITH (NOLOCK) ON d2.Id = ba.BookingDetailId AND d2.IsDeleted = 0\n                               JOIN dbo.WN_HIK_PersonMap hpm WITH (NOLOCK) ON hpm.PersonId = ba.PersonId\n                              WHERE d2.BookingGuid = b.IdGUID\n                                AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= @Today)) ppl\n                OUTER APPLY (SELECT TOP 1 o.CreatedByEmail, o.Reason FROM dbo.WN_HIK_BookingAccessOverrides o WITH (NOLOCK)\n                              WHERE o.SuspensionId = s.Id ORDER BY o.Id DESC) ovr\n                WHERE s.ResolvedAt IS NULL\n                  AND ISNULL(b.IsDeleted, 0) = 0\n                  AND b.BookingStatusId NOT IN (3, 4, 6, 86) -- rejected / old cancelled / no show / cancelled\n                  AND bd.BookingDetailId IS NOT NULL\n                  AND bd.BookingEnd >= @Today   -- booking still running\n                  AND EXISTS (SELECT 1 FROM dbo.WN_Spaces sp WITH (NOLOCK) WHERE sp.Id = b.SpaceId AND sp.LocationId IN ({Locs}))\n                ORDER BY CASE WHEN s.OverrideUntil >= @Today THEN 1 ELSE 0 END, ppl.EnrolledPeople DESC, s.SuspendedAt DESC;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_GetAccessOverview"
+      },
+      "params": {
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST('1' AS VARCHAR(MAX)) AS Locs UNION ALL SELECT CAST('4' AS VARCHAR(MAX)) UNION ALL SELECT CAST('1,4' AS VARCHAR(MAX)) UNION ALL SELECT CAST('-1' AS VARCHAR(MAX))"
+    },
+    {
+      "name": "DbRepository.GetHikAccessStatsDbAsync (every location): WN_HIK_GetAccessStats",
+      "ordered": true,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "\n                DECLARE @Today DATETIME2(0) = CAST(CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE) AS DATETIME2(0));\n                DECLARE @Tomorrow DATETIME2(0) = DATEADD(day, 1, @Today);\n                DECLARE @Yesterday DATETIME2(0) = DATEADD(day, -1, @Today);\n                SELECT\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Devices hd WITH (NOLOCK) WHERE 1 = 1) AS devices,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Devices hd WITH (NOLOCK) WHERE hd.Online = 1) AS devicesOnline,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Employees em WITH (NOLOCK) WHERE em.status = 'active') AS activeMembers,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Employees em WITH (NOLOCK) WHERE em.status = 'expired') AS expiredMembers,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Employees em WITH (NOLOCK) WHERE em.kind = 'card') AS cards,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_AccessGrants WITH (NOLOCK) WHERE sync_state IN ('pending', 'error', 'removing')) AS pendingSync,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Events WITH (NOLOCK) WHERE event_time >= @Today AND event_time < @Tomorrow) AS todayScans,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Events WITH (NOLOCK) WHERE event_time >= @Yesterday AND event_time < @Today) AS yesterdayScans,\n                    (SELECT COUNT(DISTINCT employee_no) FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                        WHERE event_time >= @Today AND event_time < @Tomorrow AND employee_no IS NOT NULL AND employee_no <> '') AS uniqueToday,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Events e WITH (NOLOCK)\n                        LEFT JOIN dbo.WN_HIK_EventCategories ec WITH (NOLOCK) ON ec.Code = e.access_event\n                        WHERE e.event_time >= @Today AND e.event_time < @Tomorrow\n                          AND COALESCE(CAST(ec.Is_denied AS INT), CASE WHEN e.access_event IN (9, 23, 39, 76, 112) THEN 1 ELSE 0 END) = 1) AS deniedToday;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_GetAccessStats"
+      },
+      "params": {
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(NULL AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "name": "DbRepository.GetHikAccessStatsDbAsync (locations): WN_HIK_GetAccessStats",
+      "ordered": true,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "\n                DECLARE @Today DATETIME2(0) = CAST(CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE) AS DATETIME2(0));\n                DECLARE @Tomorrow DATETIME2(0) = DATEADD(day, 1, @Today);\n                DECLARE @Yesterday DATETIME2(0) = DATEADD(day, -1, @Today);\n                SELECT\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Devices hd WITH (NOLOCK) WHERE 1 = 1 AND (hd.LocationId IS NULL OR hd.LocationId IN ({Locs}))) AS devices,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Devices hd WITH (NOLOCK) WHERE hd.Online = 1 AND (hd.LocationId IS NULL OR hd.LocationId IN ({Locs}))) AS devicesOnline,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Employees em WITH (NOLOCK) WHERE em.status = 'active' AND EXISTS (SELECT 1 FROM dbo.WN_HIK_AccessGrants gx WITH (NOLOCK) WHERE gx.employee_id = em.id AND gx.device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs}))))) AS activeMembers,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Employees em WITH (NOLOCK) WHERE em.status = 'expired' AND EXISTS (SELECT 1 FROM dbo.WN_HIK_AccessGrants gx WITH (NOLOCK) WHERE gx.employee_id = em.id AND gx.device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs}))))) AS expiredMembers,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Employees em WITH (NOLOCK) WHERE em.kind = 'card' AND EXISTS (SELECT 1 FROM dbo.WN_HIK_AccessGrants gx WITH (NOLOCK) WHERE gx.employee_id = em.id AND gx.device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs}))))) AS cards,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_AccessGrants WITH (NOLOCK) WHERE sync_state IN ('pending', 'error', 'removing') AND device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs})))) AS pendingSync,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Events WITH (NOLOCK) WHERE event_time >= @Today AND event_time < @Tomorrow AND device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs})))) AS todayScans,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Events WITH (NOLOCK) WHERE event_time >= @Yesterday AND event_time < @Today AND device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs})))) AS yesterdayScans,\n                    (SELECT COUNT(DISTINCT employee_no) FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                        WHERE event_time >= @Today AND event_time < @Tomorrow AND employee_no IS NOT NULL AND employee_no <> '' AND device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs})))) AS uniqueToday,\n                    (SELECT COUNT(*) FROM dbo.WN_HIK_Events e WITH (NOLOCK)\n                        LEFT JOIN dbo.WN_HIK_EventCategories ec WITH (NOLOCK) ON ec.Code = e.access_event\n                        WHERE e.event_time >= @Today AND e.event_time < @Tomorrow AND e.device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs})))\n                          AND COALESCE(CAST(ec.Is_denied AS INT), CASE WHEN e.access_event IN (9, 23, 39, 76, 112) THEN 1 ELSE 0 END) = 1) AS deniedToday;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_GetAccessStats"
+      },
+      "params": {
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST('1' AS VARCHAR(MAX)) AS Locs UNION ALL SELECT CAST('4' AS VARCHAR(MAX)) UNION ALL SELECT CAST('1,4' AS VARCHAR(MAX)) UNION ALL SELECT CAST('-1' AS VARCHAR(MAX))"
+    },
+    {
+      "name": "DbRepository.GetHikAccessEventsDbAsync (every location): WN_HIK_Events_GetList",
+      "ordered": true,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "\n                SELECT TOP (@Limit)\n                    e.id,\n                    e.device_id,\n                    e.device_name,\n                    e.employee_no,\n                    e.name,\n                    e.card_no,\n                    e.access_event,\n                    e.event_time,\n                    COALESCE(ec.Label, e.access_event_details) AS label,\n                    COALESCE(CAST(ec.Is_denied AS INT), CASE WHEN e.access_event IN (9, 23, 39, 76, 112) THEN 1 ELSE 0 END) AS is_denied\n                FROM dbo.WN_HIK_Events e WITH (NOLOCK)\n                LEFT JOIN dbo.WN_HIK_EventCategories ec WITH (NOLOCK) ON ec.Code = e.access_event\n                WHERE (@From IS NULL OR e.event_time >= @From)\n                  AND (@To IS NULL OR e.event_time < @To)\n                  AND (@DeviceId IS NULL OR e.device_id = @DeviceId)\n                  AND ((@Emp IS NULL AND @Name IS NULL)\n                       OR (@Emp IS NOT NULL AND e.employee_no = @Emp)\n                       OR (@Emp IS NULL AND e.name = @Name))\n                ORDER BY e.event_time DESC, e.id DESC;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Events_GetList"
+      },
+      "params": {
+        "Limit": "Int",
+        "From": "DateTime2",
+        "To": "DateTime2",
+        "DeviceId": "Int",
+        "Emp": "NVarChar(32)",
+        "Name": "NVarChar(128)",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT 50 AS Limit, CAST(NULL AS DATETIME2) AS [From], CAST(NULL AS DATETIME2) AS [To], CAST(NULL AS INT) AS DeviceId, CAST(NULL AS NVARCHAR(32)) AS Emp, CAST(NULL AS NVARCHAR(128)) AS Name, CAST(NULL AS VARCHAR(MAX)) AS Locs\n     UNION ALL SELECT 500, CAST('2026-12-19' AS DATETIME2), CAST('2026-12-21' AS DATETIME2), NULL, NULL, NULL, NULL\n     UNION ALL SELECT * FROM (SELECT TOP 2 200 AS Limit, CAST(NULL AS DATETIME2) AS [From], CAST(NULL AS DATETIME2) AS [To], device_id AS DeviceId, CAST(NULL AS NVARCHAR(32)) AS Emp, CAST(NULL AS NVARCHAR(128)) AS Name, CAST(NULL AS VARCHAR(MAX)) AS Locs FROM dbo.WN_HIK_Events GROUP BY device_id ORDER BY COUNT(*) DESC) d\n     UNION ALL SELECT * FROM (SELECT TOP 2 100 AS Limit, CAST(NULL AS DATETIME2) AS [From], CAST(NULL AS DATETIME2) AS [To], CAST(NULL AS INT) AS DeviceId, CAST(employee_no AS NVARCHAR(32)) AS Emp, CAST(NULL AS NVARCHAR(128)) AS Name, CAST(NULL AS VARCHAR(MAX)) AS Locs FROM dbo.WN_HIK_Events WHERE NULLIF(employee_no, '') IS NOT NULL GROUP BY employee_no ORDER BY COUNT(*) DESC) e\n     UNION ALL SELECT * FROM (SELECT TOP 2 100 AS Limit, CAST(NULL AS DATETIME2) AS [From], CAST(NULL AS DATETIME2) AS [To], CAST(NULL AS INT) AS DeviceId, CAST(NULL AS NVARCHAR(32)) AS Emp, CAST(name AS NVARCHAR(128)) AS Name, CAST(NULL AS VARCHAR(MAX)) AS Locs FROM dbo.WN_HIK_Events WHERE NULLIF(name, '') IS NOT NULL GROUP BY name ORDER BY COUNT(*) DESC) n"
+    },
+    {
+      "name": "DbRepository.GetHikAccessEventsDbAsync (locations): WN_HIK_Events_GetList",
+      "ordered": true,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "\n                SELECT TOP (@Limit)\n                    e.id,\n                    e.device_id,\n                    e.device_name,\n                    e.employee_no,\n                    e.name,\n                    e.card_no,\n                    e.access_event,\n                    e.event_time,\n                    COALESCE(ec.Label, e.access_event_details) AS label,\n                    COALESCE(CAST(ec.Is_denied AS INT), CASE WHEN e.access_event IN (9, 23, 39, 76, 112) THEN 1 ELSE 0 END) AS is_denied\n                FROM dbo.WN_HIK_Events e WITH (NOLOCK)\n                LEFT JOIN dbo.WN_HIK_EventCategories ec WITH (NOLOCK) ON ec.Code = e.access_event\n                WHERE (@From IS NULL OR e.event_time >= @From)\n                  AND (@To IS NULL OR e.event_time < @To)\n                  AND (@DeviceId IS NULL OR e.device_id = @DeviceId) AND e.device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs})))\n                  AND ((@Emp IS NULL AND @Name IS NULL)\n                       OR (@Emp IS NOT NULL AND e.employee_no = @Emp)\n                       OR (@Emp IS NULL AND e.name = @Name))\n                ORDER BY e.event_time DESC, e.id DESC;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Events_GetList"
+      },
+      "params": {
+        "Limit": "Int",
+        "From": "DateTime2",
+        "To": "DateTime2",
+        "DeviceId": "Int",
+        "Emp": "NVarChar(32)",
+        "Name": "NVarChar(128)",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT 300 AS Limit, CAST(NULL AS DATETIME2) AS [From], CAST(NULL AS DATETIME2) AS [To], CAST(NULL AS INT) AS DeviceId, CAST(NULL AS NVARCHAR(32)) AS Emp, CAST(NULL AS NVARCHAR(128)) AS Name, CAST('1' AS VARCHAR(MAX)) AS Locs\n     UNION ALL SELECT 300, NULL, NULL, NULL, NULL, NULL, CAST('4' AS VARCHAR(MAX)) UNION ALL SELECT 300, CAST('2026-12-19' AS DATETIME2), CAST('2026-12-21' AS DATETIME2), NULL, NULL, NULL, CAST('1,4' AS VARCHAR(MAX)) UNION ALL SELECT 50, NULL, NULL, NULL, NULL, NULL, CAST('-1' AS VARCHAR(MAX))\n     UNION ALL SELECT 100, NULL, NULL, 2, NULL, NULL, CAST('4' AS VARCHAR(MAX))"
+    },
+    {
+      "name": "DbRepository.GetHikExpiringDbAsync (every location): WN_HIK_GetExpiring",
+      "ordered": false,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "\n                SELECT e.employee_no, e.name, e.valid_end, d.Device_Name AS device\n                FROM dbo.WN_HIK_Employees e WITH (NOLOCK)\n                JOIN dbo.WN_HIK_AccessGrants g WITH (NOLOCK) ON g.employee_id = e.id\n                JOIN dbo.WN_HIK_Devices d WITH (NOLOCK) ON d.Id = g.device_id\n                WHERE e.valid_end IS NOT NULL AND e.valid_end <= DATEADD(day, @Days, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0)))\n                ORDER BY e.valid_end ASC;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_GetExpiring"
+      },
+      "params": {
+        "Days": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT 30 AS Days, CAST(NULL AS VARCHAR(MAX)) AS Locs UNION ALL SELECT 0, NULL UNION ALL SELECT 2, NULL"
+    },
+    {
+      "name": "DbRepository.GetHikExpiringDbAsync (locations): WN_HIK_GetExpiring",
+      "ordered": false,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "\n                SELECT e.employee_no, e.name, e.valid_end, d.Device_Name AS device\n                FROM dbo.WN_HIK_Employees e WITH (NOLOCK)\n                JOIN dbo.WN_HIK_AccessGrants g WITH (NOLOCK) ON g.employee_id = e.id\n                JOIN dbo.WN_HIK_Devices d WITH (NOLOCK) ON d.Id = g.device_id\n                WHERE e.valid_end IS NOT NULL AND e.valid_end <= DATEADD(day, @Days, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0))) AND (d.LocationId IS NULL OR d.LocationId IN ({Locs}))\n                ORDER BY e.valid_end ASC;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_GetExpiring"
+      },
+      "params": {
+        "Days": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT 30 AS Days, CAST('1' AS VARCHAR(MAX)) AS Locs UNION ALL SELECT 30, CAST('4' AS VARCHAR(MAX)) UNION ALL SELECT 30, CAST('-1' AS VARCHAR(MAX)) UNION ALL SELECT 3, CAST('1,4' AS VARCHAR(MAX))"
+    },
+    {
+      "name": "DbRepository.GetHikAccessAnalyticsDbAsync (every location): WN_HIK_GetAccessAnalytics",
+      "ordered": false,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "\n                SELECT DATEPART(hour, event_time) AS hr, COUNT(*) AS cnt\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE event_time >= @From AND event_time < @To\n                GROUP BY DATEPART(hour, event_time);\n\n                SELECT device_name AS name, COUNT(*) AS cnt\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE event_time >= @From AND event_time < @To AND device_name IS NOT NULL\n                GROUP BY device_name\n                ORDER BY cnt DESC;\n\n                SELECT TOP 10 employee_no, name, COUNT(*) AS cnt\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE event_time >= @From AND event_time < @To\n                  AND ((employee_no IS NOT NULL AND employee_no <> '') OR (name IS NOT NULL AND name <> ''))\n                GROUP BY employee_no, name\n                ORDER BY cnt DESC;\n\n                SELECT\n                    COUNT(*) AS total,\n                    COUNT(DISTINCT NULLIF(e.employee_no, '')) AS uniquePeople,\n                    SUM(CASE WHEN COALESCE(CAST(ec.Is_denied AS INT), CASE WHEN e.access_event IN (9, 23, 39, 76, 112) THEN 1 ELSE 0 END) = 1 THEN 1 ELSE 0 END) AS denied,\n                    SUM(CASE WHEN e.access_event IN (38, 39) THEN 1 ELSE 0 END) AS fingerprint,\n                    SUM(CASE WHEN e.access_event IN (75, 76, 104) THEN 1 ELSE 0 END) AS face,\n                    SUM(CASE WHEN e.access_event NOT IN (38, 39, 75, 76, 104) AND NULLIF(e.card_no, '') IS NOT NULL THEN 1 ELSE 0 END) AS card,\n                    SUM(CASE WHEN NULLIF(e.card_no, '') IS NULL AND (e.access_event BETWEEN 21 AND 26 OR e.access_event = 31) THEN 1 ELSE 0 END) AS door\n                FROM dbo.WN_HIK_Events e WITH (NOLOCK)\n                LEFT JOIN dbo.WN_HIK_EventCategories ec WITH (NOLOCK) ON ec.Code = e.access_event\n                WHERE e.event_time >= @From AND e.event_time < @To;\n\n                SELECT CAST(event_time AS DATE) AS d, COUNT(*) AS cnt\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE event_time >= @From AND event_time < @To\n                GROUP BY CAST(event_time AS DATE)\n                ORDER BY d;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_GetAccessAnalytics"
+      },
+      "params": {
+        "From": "DateTime2",
+        "To": "DateTime2",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST('2026-12-01' AS DATETIME2) AS [From], CAST('2026-12-22' AS DATETIME2) AS [To], CAST(NULL AS VARCHAR(MAX)) AS Locs UNION ALL SELECT CAST('2026-01-01' AS DATETIME2), CAST('2027-01-01' AS DATETIME2), NULL UNION ALL SELECT CAST('2030-01-01' AS DATETIME2), CAST('2030-02-01' AS DATETIME2), NULL"
+    },
+    {
+      "name": "DbRepository.GetHikAccessAnalyticsDbAsync (locations): WN_HIK_GetAccessAnalytics",
+      "ordered": false,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "\n                SELECT DATEPART(hour, event_time) AS hr, COUNT(*) AS cnt\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE event_time >= @From AND event_time < @To AND device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs})))\n                GROUP BY DATEPART(hour, event_time);\n\n                SELECT device_name AS name, COUNT(*) AS cnt\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE event_time >= @From AND event_time < @To AND device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs}))) AND device_name IS NOT NULL\n                GROUP BY device_name\n                ORDER BY cnt DESC;\n\n                SELECT TOP 10 employee_no, name, COUNT(*) AS cnt\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE event_time >= @From AND event_time < @To AND device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs})))\n                  AND ((employee_no IS NOT NULL AND employee_no <> '') OR (name IS NOT NULL AND name <> ''))\n                GROUP BY employee_no, name\n                ORDER BY cnt DESC;\n\n                SELECT\n                    COUNT(*) AS total,\n                    COUNT(DISTINCT NULLIF(e.employee_no, '')) AS uniquePeople,\n                    SUM(CASE WHEN COALESCE(CAST(ec.Is_denied AS INT), CASE WHEN e.access_event IN (9, 23, 39, 76, 112) THEN 1 ELSE 0 END) = 1 THEN 1 ELSE 0 END) AS denied,\n                    SUM(CASE WHEN e.access_event IN (38, 39) THEN 1 ELSE 0 END) AS fingerprint,\n                    SUM(CASE WHEN e.access_event IN (75, 76, 104) THEN 1 ELSE 0 END) AS face,\n                    SUM(CASE WHEN e.access_event NOT IN (38, 39, 75, 76, 104) AND NULLIF(e.card_no, '') IS NOT NULL THEN 1 ELSE 0 END) AS card,\n                    SUM(CASE WHEN NULLIF(e.card_no, '') IS NULL AND (e.access_event BETWEEN 21 AND 26 OR e.access_event = 31) THEN 1 ELSE 0 END) AS door\n                FROM dbo.WN_HIK_Events e WITH (NOLOCK)\n                LEFT JOIN dbo.WN_HIK_EventCategories ec WITH (NOLOCK) ON ec.Code = e.access_event\n                WHERE e.event_time >= @From AND e.event_time < @To AND e.device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs})));\n\n                SELECT CAST(event_time AS DATE) AS d, COUNT(*) AS cnt\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE event_time >= @From AND event_time < @To AND device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs})))\n                GROUP BY CAST(event_time AS DATE)\n                ORDER BY d;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_GetAccessAnalytics"
+      },
+      "params": {
+        "From": "DateTime2",
+        "To": "DateTime2",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST('2026-12-01' AS DATETIME2) AS [From], CAST('2026-12-22' AS DATETIME2) AS [To], CAST('1' AS VARCHAR(MAX)) AS Locs UNION ALL SELECT CAST('2026-12-19' AS DATETIME2), CAST('2026-12-22' AS DATETIME2), CAST('4' AS VARCHAR(MAX)) UNION ALL SELECT CAST('2026-01-01' AS DATETIME2), CAST('2027-01-01' AS DATETIME2), CAST('1,4' AS VARCHAR(MAX)) UNION ALL SELECT CAST('2026-12-01' AS DATETIME2), CAST('2026-12-22' AS DATETIME2), CAST('-1' AS VARCHAR(MAX))"
+    },
+    {
+      "name": "DbRepository.GetHikUserAnalyticsDbAsync (every location): WN_HIK_GetUserAnalytics",
+      "ordered": false,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "\n                SELECT\n                    COALESCE(u.employee_no, emp.employee_no) AS employee_no,\n                    COALESCE(u.name, emp.name) AS name,\n                    emp.card_no, emp.status, emp.valid_end, u.room\n                FROM (SELECT 1 AS x) one\n                OUTER APPLY (SELECT TOP 1 employee_no, name, room FROM dbo.WN_HIK_Users WITH (NOLOCK) WHERE ((@Emp IS NOT NULL AND employee_no = @Emp) OR (@Emp IS NULL AND name = @Name))) u\n                OUTER APPLY (SELECT TOP 1 employee_no, name, card_no, status, valid_end\n                             FROM dbo.WN_HIK_Employees WITH (NOLOCK) WHERE ((@Emp IS NOT NULL AND employee_no = @Emp) OR (@Emp IS NULL AND name = @Name))\n                             ORDER BY valid_end DESC) emp;\n\n                SELECT device_name AS name, COUNT(*) AS cnt\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE ((@Emp IS NOT NULL AND employee_no = @Emp) OR (@Emp IS NULL AND name = @Name)) AND event_time >= @From AND event_time < @To AND device_name IS NOT NULL\n                GROUP BY device_name\n                ORDER BY cnt DESC;\n\n                SELECT DATEPART(hour, event_time) AS hr, COUNT(*) AS cnt\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE ((@Emp IS NOT NULL AND employee_no = @Emp) OR (@Emp IS NULL AND name = @Name)) AND event_time >= @From AND event_time < @To\n                GROUP BY DATEPART(hour, event_time);\n\n                SELECT COUNT(*) AS total, MIN(event_time) AS firstScan, MAX(event_time) AS lastScan,\n                       MAX(NULLIF(card_no, '')) AS cardNo\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE ((@Emp IS NOT NULL AND employee_no = @Emp) OR (@Emp IS NULL AND name = @Name)) AND event_time >= @From AND event_time < @To;\n\n                SELECT COUNT(*) AS total\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE ((@Emp IS NOT NULL AND employee_no = @Emp) OR (@Emp IS NULL AND name = @Name));"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_GetUserAnalytics"
+      },
+      "params": {
+        "Emp": "NVarChar(32)",
+        "Name": "NVarChar(128)",
+        "From": "DateTime2",
+        "To": "DateTime2",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 3 CAST(employee_no AS NVARCHAR(32)) AS Emp, CAST(NULL AS NVARCHAR(128)) AS Name, CAST('2026-12-01' AS DATETIME2) AS [From], CAST('2026-12-22' AS DATETIME2) AS [To], CAST(NULL AS VARCHAR(MAX)) AS Locs\n    FROM dbo.WN_HIK_Events WHERE NULLIF(employee_no, '') IS NOT NULL GROUP BY employee_no ORDER BY COUNT(*) DESC) a\n  UNION ALL SELECT * FROM (SELECT TOP 2 CAST(NULL AS NVARCHAR(32)) AS Emp, CAST(name AS NVARCHAR(128)) AS Name, CAST('2026-01-01' AS DATETIME2) AS [From], CAST('2027-01-01' AS DATETIME2) AS [To], CAST(NULL AS VARCHAR(MAX)) AS Locs\n    FROM dbo.WN_HIK_Events WHERE NULLIF(name, '') IS NOT NULL GROUP BY name ORDER BY COUNT(*) DESC) b\n  UNION ALL SELECT N'no-such-emp', NULL, CAST('2026-01-01' AS DATETIME2), CAST('2027-01-01' AS DATETIME2), CAST(NULL AS VARCHAR(MAX))"
+    },
+    {
+      "name": "DbRepository.GetHikUserAnalyticsDbAsync (locations): WN_HIK_GetUserAnalytics",
+      "ordered": false,
+      "seed": "UPDATE dbo.WN_HIK_Devices SET LocationId = NULL WHERE Id = 2;\n  UPDATE dbo.WN_HIK_Cards SET Valid_end = DATEADD(day, Id - 3, CAST('2026-12-21T10:00:00' AS DATETIME2(0))) WHERE Id <= 8;",
+      "old": {
+        "sql": "\n                SELECT\n                    COALESCE(u.employee_no, emp.employee_no) AS employee_no,\n                    COALESCE(u.name, emp.name) AS name,\n                    emp.card_no, emp.status, emp.valid_end, u.room\n                FROM (SELECT 1 AS x) one\n                OUTER APPLY (SELECT TOP 1 employee_no, name, room FROM dbo.WN_HIK_Users WITH (NOLOCK) WHERE ((@Emp IS NOT NULL AND employee_no = @Emp) OR (@Emp IS NULL AND name = @Name))) u\n                OUTER APPLY (SELECT TOP 1 employee_no, name, card_no, status, valid_end\n                             FROM dbo.WN_HIK_Employees WITH (NOLOCK) WHERE ((@Emp IS NOT NULL AND employee_no = @Emp) OR (@Emp IS NULL AND name = @Name))\n                             ORDER BY valid_end DESC) emp;\n\n                SELECT device_name AS name, COUNT(*) AS cnt\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE ((@Emp IS NOT NULL AND employee_no = @Emp) OR (@Emp IS NULL AND name = @Name)) AND device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs}))) AND event_time >= @From AND event_time < @To AND device_name IS NOT NULL\n                GROUP BY device_name\n                ORDER BY cnt DESC;\n\n                SELECT DATEPART(hour, event_time) AS hr, COUNT(*) AS cnt\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE ((@Emp IS NOT NULL AND employee_no = @Emp) OR (@Emp IS NULL AND name = @Name)) AND device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs}))) AND event_time >= @From AND event_time < @To\n                GROUP BY DATEPART(hour, event_time);\n\n                SELECT COUNT(*) AS total, MIN(event_time) AS firstScan, MAX(event_time) AS lastScan,\n                       MAX(NULLIF(card_no, '')) AS cardNo\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE ((@Emp IS NOT NULL AND employee_no = @Emp) OR (@Emp IS NULL AND name = @Name)) AND device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs}))) AND event_time >= @From AND event_time < @To;\n\n                SELECT COUNT(*) AS total\n                FROM dbo.WN_HIK_Events WITH (NOLOCK)\n                WHERE ((@Emp IS NOT NULL AND employee_no = @Emp) OR (@Emp IS NULL AND name = @Name)) AND device_id IN (SELECT hdx.Id FROM dbo.WN_HIK_Devices hdx WITH (NOLOCK) WHERE 1 = 1 AND (hdx.LocationId IS NULL OR hdx.LocationId IN ({Locs})));"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_GetUserAnalytics"
+      },
+      "params": {
+        "Emp": "NVarChar(32)",
+        "Name": "NVarChar(128)",
+        "From": "DateTime2",
+        "To": "DateTime2",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 3 CAST(employee_no AS NVARCHAR(32)) AS Emp, CAST(NULL AS NVARCHAR(128)) AS Name, CAST('2026-12-01' AS DATETIME2) AS [From], CAST('2026-12-22' AS DATETIME2) AS [To], CAST('1' AS VARCHAR(MAX)) AS Locs\n    FROM dbo.WN_HIK_Events WHERE NULLIF(employee_no, '') IS NOT NULL GROUP BY employee_no ORDER BY COUNT(*) DESC) a\n  UNION ALL SELECT * FROM (SELECT TOP 2 CAST(NULL AS NVARCHAR(32)) AS Emp, CAST(name AS NVARCHAR(128)) AS Name, CAST('2026-01-01' AS DATETIME2) AS [From], CAST('2027-01-01' AS DATETIME2) AS [To], CAST('1' AS VARCHAR(MAX)) AS Locs\n    FROM dbo.WN_HIK_Events WHERE NULLIF(name, '') IS NOT NULL GROUP BY name ORDER BY COUNT(*) DESC) b\n  UNION ALL SELECT N'no-such-emp', NULL, CAST('2026-01-01' AS DATETIME2), CAST('2027-01-01' AS DATETIME2), CAST('1' AS VARCHAR(MAX)) UNION ALL SELECT * FROM (SELECT TOP 3 CAST(employee_no AS NVARCHAR(32)) AS Emp, CAST(NULL AS NVARCHAR(128)) AS Name, CAST('2026-12-01' AS DATETIME2) AS [From], CAST('2026-12-22' AS DATETIME2) AS [To], CAST('4' AS VARCHAR(MAX)) AS Locs\n    FROM dbo.WN_HIK_Events WHERE NULLIF(employee_no, '') IS NOT NULL GROUP BY employee_no ORDER BY COUNT(*) DESC) a\n  UNION ALL SELECT * FROM (SELECT TOP 2 CAST(NULL AS NVARCHAR(32)) AS Emp, CAST(name AS NVARCHAR(128)) AS Name, CAST('2026-01-01' AS DATETIME2) AS [From], CAST('2027-01-01' AS DATETIME2) AS [To], CAST('4' AS VARCHAR(MAX)) AS Locs\n    FROM dbo.WN_HIK_Events WHERE NULLIF(name, '') IS NOT NULL GROUP BY name ORDER BY COUNT(*) DESC) b\n  UNION ALL SELECT N'no-such-emp', NULL, CAST('2026-01-01' AS DATETIME2), CAST('2027-01-01' AS DATETIME2), CAST('4' AS VARCHAR(MAX)) UNION ALL SELECT * FROM (SELECT TOP 3 CAST(employee_no AS NVARCHAR(32)) AS Emp, CAST(NULL AS NVARCHAR(128)) AS Name, CAST('2026-12-01' AS DATETIME2) AS [From], CAST('2026-12-22' AS DATETIME2) AS [To], CAST('-1' AS VARCHAR(MAX)) AS Locs\n    FROM dbo.WN_HIK_Events WHERE NULLIF(employee_no, '') IS NOT NULL GROUP BY employee_no ORDER BY COUNT(*) DESC) a\n  UNION ALL SELECT * FROM (SELECT TOP 2 CAST(NULL AS NVARCHAR(32)) AS Emp, CAST(name AS NVARCHAR(128)) AS Name, CAST('2026-01-01' AS DATETIME2) AS [From], CAST('2027-01-01' AS DATETIME2) AS [To], CAST('-1' AS VARCHAR(MAX)) AS Locs\n    FROM dbo.WN_HIK_Events WHERE NULLIF(name, '') IS NOT NULL GROUP BY name ORDER BY COUNT(*) DESC) b\n  UNION ALL SELECT N'no-such-emp', NULL, CAST('2026-01-01' AS DATETIME2), CAST('2027-01-01' AS DATETIME2), CAST('-1' AS VARCHAR(MAX))"
+    },
+    {
+      "name": "DbRepository.GetBookingChallansByBookingDetailDbAsync: WN_Bookings_GetChallansByDetail",
+      "ordered": true,
+      "old": {
+        "sql": "\n                DECLARE @BookingId INT = (\n                    SELECT TOP 1 b.Id\n                    FROM dbo.WN_BookingDetails bd WITH (NOLOCK)\n                    JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid\n                    WHERE bd.Id = @BookingDetailId);\n\n                SELECT b.Id AS BookingId, b.ChallanNumber, b.ValidityDate\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                WHERE b.Id = @BookingId;\n\n                SELECT i.Id, i.InvoiceNumber, i.InvoiceTypeId, i.IssuedOn, i.DueOn,\n                       i.BillingPeriodStart, i.BillingPeriodEnd,\n                       ISNULL(i.GrandTotal, 0) AS GrandTotal, ISNULL(i.PaidTotal, 0) AS PaidTotal, i.StatusId\n                FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)\n                WHERE i.BookingId = @BookingId AND ISNULL(i.StatusId, 0) <> 5\n                  AND ISNULL(i.StatusId, 0) <> 40\n                  AND ISNULL(i.StatusId, 0) NOT IN (SELECT Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) IN ('Cancelled', 'Delete', 'Deleted'))\n                ORDER BY i.IssuedOn DESC, i.Id DESC;\n\n                SELECT c.Id, c.ChallanNumber, c.IssuedOn, c.ValidUntil, c.StatusId AS ChallanStatusId,\n                       (SELECT bk.ValidityDate FROM dbo.WN_Bookings bk WITH (NOLOCK) WHERE bk.Id = c.BookingId) AS BookingValidityDate,\n                       v.CurrentCycleAmount, v.TotalContractAmount, v.TotalPaidAmount, v.BalanceLeft,\n                       p.StatusId AS PaymentStatusId, p.Amount AS VoucherAmount\n                FROM dbo.WN_Challans c WITH (NOLOCK)\n                LEFT JOIN dbo.WN_vw_BookingSummary v WITH (NOLOCK) ON v.BookingId = c.BookingId\n                OUTER APPLY (SELECT TOP 1 pay.StatusId, pay.Amount\n                             FROM dbo.WN_Payments pay WITH (NOLOCK)\n                             WHERE pay.TransactionRef = c.ChallanNumber -- the challan's own voucher only\n                             ORDER BY pay.Id DESC) p\n                WHERE c.BookingId = @BookingId\n                ORDER BY c.CreatedOn DESC, c.Id DESC;"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_GetChallansByDetail"
+      },
+      "params": {
+        "BookingDetailId": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 8 bd.Id AS BookingDetailId FROM dbo.WN_BookingDetails bd ORDER BY bd.Id DESC) x UNION ALL SELECT 178 UNION ALL SELECT 177 UNION ALL SELECT 490 UNION ALL SELECT 592 UNION ALL SELECT 197 UNION ALL SELECT -1"
+    }
+  ]
+}

@@ -1,0 +1,299 @@
+// SQLMOVE_22 (Database/Optimization/SQLMOVE_22_rent_schedule_fallbacks.sql): RentScheduleBookingRepository.cs and RentScheduleInvoicing.cs
+// statements that had "installed or not" fallbacks (TRF_02, OFFER_02, CMB_02, DP_01), compared in their installed form.
+// old = cut out of the C#; new = the procedure. Writes compare the booking rows they touch; each side is rolled back.
+{
+  "cases": [
+    {
+      "name": "RentScheduleBookingRepository.GetInvoicedPeriodsAsync: WN_BookingSchedule_GetInvoicedPeriods",
+      "ordered": true,
+      "old": {
+        "sql": "\n                DECLARE @Cancelled TINYINT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);\n                SELECT i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd, COALESCE(ib.Rent, i.SubTotal) AS SubTotal, COALESCE(ib.Discount, i.DiscountTotal) AS DiscountTotal, COALESCE(ib.Tax, i.TaxTotal) AS TaxTotal,\n                       COALESCE(ib.ServiceCharge, ISNULL(i.ServiceCharges, 0)) AS ServiceCharges,\n                       CASE WHEN ib.Id IS NULL THEN ISNULL(i.SecurityDepositAmount, 0) ELSE 0 END AS SecurityDepositAmount, COALESCE(ib.Total, i.GrandTotal) AS GrandTotal\n                FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)\n                LEFT JOIN dbo.WN_InvoiceBookings ib WITH (NOLOCK) ON ib.InvoiceId = i.Id AND ib.BookingId = i.BookingId\n                WHERE i.BookingId = @b AND i.BillingPeriodStart IS NOT NULL AND i.BillingPeriodEnd IS NOT NULL\n                  AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) <> 40\n                  AND (ISNULL(i.StatusId, 0) NOT IN (5, 86, @Cancelled)\n                       OR EXISTS (SELECT 1 FROM dbo.WN_CustomInvoices ci WITH (NOLOCK) WHERE ci.ReplacedInvoiceId = i.Id))\n                ORDER BY i.BillingPeriodStart, i.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_GetInvoicedPeriods"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT 568 AS b UNION ALL SELECT 583 UNION ALL SELECT 548 UNION ALL SELECT 546 UNION ALL SELECT 592 UNION ALL SELECT 598 UNION ALL SELECT 844 UNION ALL SELECT 845 UNION ALL SELECT -1"
+    },
+    {
+      "name": "RentScheduleBookingRepository.GetRowsAsync: WN_BookingSchedule_GetRows",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT s.RowNo, s.PeriodStart, s.PeriodEnd, s.MonthFraction, s.MonthlyRent, s.ServiceCharge, s.RoomRent, s.DiscountType,\n                       s.DiscountValue, s.DiscountAmount, s.RentAfterDiscount, s.Tax, s.SecurityDeposit, s.Total, i.Id AS LiveInvoiceId, i.InvoiceNumber\n                       , s.PaidRent, s.PaidServiceCharge, s.PaidTax, s.TransferCredit, s.TransferSettled\n                       , s.OfferDiscount\n                FROM dbo.WN_BookingSchedule s WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = s.InvoiceId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)\n                WHERE s.BookingId = @b ORDER BY s.RowNo"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_GetRows"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT 592 AS b UNION ALL SELECT 594 UNION ALL SELECT 595 UNION ALL SELECT 596 UNION ALL SELECT 598 UNION ALL SELECT 844 UNION ALL SELECT 845 UNION ALL SELECT 597"
+    },
+    {
+      "name": "RentScheduleBookingRepository.FindLiveInvoiceForPeriodAsync: WN_Invoices_FindLiveForPeriod",
+      "old": {
+        "sql": "SELECT TOP 1 i.Id FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)\n                WHERE i.BookingId = @b AND CAST(i.BillingPeriodStart AS DATE) = @s AND CAST(i.BillingPeriodEnd AS DATE) = @e\n                  AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)\n                ORDER BY i.Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_FindLiveForPeriod"
+      },
+      "params": {
+        "b": "Int",
+        "s": "Date",
+        "e": "Date"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 12 BookingId AS b, CAST(BillingPeriodStart AS DATE) AS s, CAST(BillingPeriodEnd AS DATE) AS e FROM dbo.WN_Invoices\n      WHERE BookingId IS NOT NULL AND BillingPeriodStart IS NOT NULL ORDER BY Id DESC) x\n      UNION ALL SELECT * FROM (SELECT TOP 4 BookingId AS b, CAST(BillingPeriodStart AS DATE) AS s, CAST(BillingPeriodEnd AS DATE) AS e FROM dbo.WN_Invoices WHERE StatusId IN (5, 40, 86) AND BillingPeriodStart IS NOT NULL ORDER BY Id DESC) y\n      UNION ALL SELECT 592, '2026-01-01', '2026-01-31'"
+    },
+    {
+      "name": "RentScheduleInvoicing.FindInvoiceForPeriodAsync: WN_Invoices_FindLiveForPeriod",
+      "old": {
+        "sql": "SELECT TOP 1 i.Id FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)\n                WHERE i.BookingId = @b AND CAST(i.BillingPeriodStart AS DATE) = @s AND CAST(i.BillingPeriodEnd AS DATE) = @e\n                  AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)\n                ORDER BY i.Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_FindLiveForPeriod"
+      },
+      "params": {
+        "b": "Int",
+        "s": "Date",
+        "e": "Date"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 12 BookingId AS b, CAST(BillingPeriodStart AS DATE) AS s, CAST(BillingPeriodEnd AS DATE) AS e FROM dbo.WN_Invoices\n      WHERE BookingId IS NOT NULL AND BillingPeriodStart IS NOT NULL ORDER BY Id DESC) x\n      UNION ALL SELECT * FROM (SELECT TOP 4 BookingId AS b, CAST(BillingPeriodStart AS DATE) AS s, CAST(BillingPeriodEnd AS DATE) AS e FROM dbo.WN_Invoices WHERE StatusId IN (5, 40, 86) AND BillingPeriodStart IS NOT NULL ORDER BY Id DESC) y\n      UNION ALL SELECT 592, '2026-01-01', '2026-01-31'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "RentScheduleBookingRepository.SaveRowsAsync (row exists: open, invoiced, transfer-settled): WN_BookingSchedule_SaveRow",
+      "old": {
+        "sql": "\n                UPDATE s SET DiscountType = @DiscountType, DiscountValue = @DiscountValue, DiscountAmount = @DiscountAmount,\n                             RentAfterDiscount = @RentAfterDiscount, Tax = @Tax, SecurityDeposit = @SecurityDeposit, Total = @Total, InvoiceId = NULL\n                FROM dbo.WN_BookingSchedule s\n                WHERE s.BookingId = @BookingId AND s.RowNo = @RowNo\n                  AND ISNULL(s.TransferSettled, 0) = 0\n                  AND (s.InvoiceId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = s.InvoiceId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)));\n                IF @@ROWCOUNT = 0 AND NOT EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule WHERE BookingId = @BookingId AND RowNo = @RowNo)\n                    INSERT INTO dbo.WN_BookingSchedule (BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent,\n                        DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId\n                        , PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled, OfferDiscount)\n                    VALUES (@BookingId, @RowNo, @PeriodStart, @PeriodEnd, @MonthFraction, @MonthlyRent, @ServiceCharge, @RoomRent,\n                        @DiscountType, @DiscountValue, @DiscountAmount, @RentAfterDiscount, @Tax, @SecurityDeposit, @Total, @InvoiceId\n                        , @PaidRent, @PaidServiceCharge, @PaidTax, @TransferCredit, @TransferSettled, @OfferDiscount);"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_SaveRow"
+      },
+      "params": {
+        "BookingId": "Int",
+        "RowNo": "Int",
+        "PeriodStart": "Date",
+        "PeriodEnd": "Date",
+        "MonthFraction": "Decimal(38,20)",
+        "MonthlyRent": "Decimal(38,20)",
+        "ServiceCharge": "Decimal(38,20)",
+        "RoomRent": "Decimal(38,20)",
+        "DiscountType": "NVarChar(20)",
+        "DiscountValue": "Decimal(38,20)",
+        "DiscountAmount": "Decimal(38,20)",
+        "RentAfterDiscount": "Decimal(38,20)",
+        "Tax": "Decimal(38,20)",
+        "SecurityDeposit": "Decimal(38,20)",
+        "Total": "Decimal(38,20)",
+        "InvoiceId": "Int",
+        "OfferDiscount": "Decimal(38,20)",
+        "PaidRent": "Decimal(38,20)",
+        "PaidServiceCharge": "Decimal(38,20)",
+        "PaidTax": "Decimal(38,20)",
+        "TransferCredit": "Decimal(38,20)",
+        "TransferSettled": "Bit"
+      },
+      "snapshot": "SELECT BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount,\n  RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled, OfferDiscount\n  FROM dbo.WN_BookingSchedule WHERE BookingId IN (592, 594, 595, 598) ORDER BY BookingId, RowNo",
+      "paramSql": "SELECT BookingId, RowNo, PeriodStart, PeriodEnd, CAST(MonthFraction AS DECIMAL(38,20)) AS MonthFraction, CAST(MonthlyRent AS DECIMAL(38,20)) AS MonthlyRent,\n  CAST(ServiceCharge AS DECIMAL(38,20)) AS ServiceCharge, CAST(RoomRent AS DECIMAL(38,20)) AS RoomRent, CAST(N'Percentage' AS NVARCHAR(20)) AS DiscountType, CAST(12.5 AS DECIMAL(38,20)) AS DiscountValue,\n  CAST(MonthlyRent * 0.125 AS DECIMAL(38,20)) AS DiscountAmount, CAST(MonthlyRent * 0.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(Tax + 0.004 AS DECIMAL(38,20)) AS Tax, CAST(SecurityDeposit AS DECIMAL(38,20)) AS SecurityDeposit,\n  CAST(Total - MonthlyRent * 0.125 AS DECIMAL(38,20)) AS Total, CAST(NULL AS INT) AS InvoiceId, CAST(OfferDiscount AS DECIMAL(38,20)) AS OfferDiscount, CAST(PaidRent AS DECIMAL(38,20)) AS PaidRent,\n  CAST(PaidServiceCharge AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(PaidTax AS DECIMAL(38,20)) AS PaidTax, CAST(TransferCredit AS DECIMAL(38,20)) AS TransferCredit, TransferSettled\n  FROM dbo.WN_BookingSchedule WHERE BookingId = 595 AND RowNo = 1 UNION ALL SELECT BookingId, RowNo, PeriodStart, PeriodEnd, CAST(MonthFraction AS DECIMAL(38,20)) AS MonthFraction, CAST(MonthlyRent AS DECIMAL(38,20)) AS MonthlyRent,\n  CAST(ServiceCharge AS DECIMAL(38,20)) AS ServiceCharge, CAST(RoomRent AS DECIMAL(38,20)) AS RoomRent, CAST(N'Percentage' AS NVARCHAR(20)) AS DiscountType, CAST(12.5 AS DECIMAL(38,20)) AS DiscountValue,\n  CAST(MonthlyRent * 0.125 AS DECIMAL(38,20)) AS DiscountAmount, CAST(MonthlyRent * 0.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(Tax + 0.004 AS DECIMAL(38,20)) AS Tax, CAST(SecurityDeposit AS DECIMAL(38,20)) AS SecurityDeposit,\n  CAST(Total - MonthlyRent * 0.125 AS DECIMAL(38,20)) AS Total, CAST(NULL AS INT) AS InvoiceId, CAST(OfferDiscount AS DECIMAL(38,20)) AS OfferDiscount, CAST(PaidRent AS DECIMAL(38,20)) AS PaidRent,\n  CAST(PaidServiceCharge AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(PaidTax AS DECIMAL(38,20)) AS PaidTax, CAST(TransferCredit AS DECIMAL(38,20)) AS TransferCredit, TransferSettled\n  FROM dbo.WN_BookingSchedule WHERE BookingId = 595 AND RowNo = 13 UNION ALL SELECT BookingId, RowNo, PeriodStart, PeriodEnd, CAST(MonthFraction AS DECIMAL(38,20)) AS MonthFraction, CAST(MonthlyRent AS DECIMAL(38,20)) AS MonthlyRent,\n  CAST(ServiceCharge AS DECIMAL(38,20)) AS ServiceCharge, CAST(RoomRent AS DECIMAL(38,20)) AS RoomRent, CAST(N'Percentage' AS NVARCHAR(20)) AS DiscountType, CAST(12.5 AS DECIMAL(38,20)) AS DiscountValue,\n  CAST(MonthlyRent * 0.125 AS DECIMAL(38,20)) AS DiscountAmount, CAST(MonthlyRent * 0.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(Tax + 0.004 AS DECIMAL(38,20)) AS Tax, CAST(SecurityDeposit AS DECIMAL(38,20)) AS SecurityDeposit,\n  CAST(Total - MonthlyRent * 0.125 AS DECIMAL(38,20)) AS Total, CAST(NULL AS INT) AS InvoiceId, CAST(OfferDiscount AS DECIMAL(38,20)) AS OfferDiscount, CAST(PaidRent AS DECIMAL(38,20)) AS PaidRent,\n  CAST(PaidServiceCharge AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(PaidTax AS DECIMAL(38,20)) AS PaidTax, CAST(TransferCredit AS DECIMAL(38,20)) AS TransferCredit, TransferSettled\n  FROM dbo.WN_BookingSchedule WHERE BookingId = 598 AND RowNo = 1 UNION ALL SELECT BookingId, RowNo, PeriodStart, PeriodEnd, CAST(MonthFraction AS DECIMAL(38,20)) AS MonthFraction, CAST(MonthlyRent AS DECIMAL(38,20)) AS MonthlyRent,\n  CAST(ServiceCharge AS DECIMAL(38,20)) AS ServiceCharge, CAST(RoomRent AS DECIMAL(38,20)) AS RoomRent, CAST(N'Percentage' AS NVARCHAR(20)) AS DiscountType, CAST(12.5 AS DECIMAL(38,20)) AS DiscountValue,\n  CAST(MonthlyRent * 0.125 AS DECIMAL(38,20)) AS DiscountAmount, CAST(MonthlyRent * 0.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(Tax + 0.004 AS DECIMAL(38,20)) AS Tax, CAST(SecurityDeposit AS DECIMAL(38,20)) AS SecurityDeposit,\n  CAST(Total - MonthlyRent * 0.125 AS DECIMAL(38,20)) AS Total, CAST(NULL AS INT) AS InvoiceId, CAST(OfferDiscount AS DECIMAL(38,20)) AS OfferDiscount, CAST(PaidRent AS DECIMAL(38,20)) AS PaidRent,\n  CAST(PaidServiceCharge AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(PaidTax AS DECIMAL(38,20)) AS PaidTax, CAST(TransferCredit AS DECIMAL(38,20)) AS TransferCredit, TransferSettled\n  FROM dbo.WN_BookingSchedule WHERE BookingId = 592 AND RowNo = 1 UNION ALL SELECT BookingId, RowNo, PeriodStart, PeriodEnd, CAST(MonthFraction AS DECIMAL(38,20)) AS MonthFraction, CAST(MonthlyRent AS DECIMAL(38,20)) AS MonthlyRent,\n  CAST(ServiceCharge AS DECIMAL(38,20)) AS ServiceCharge, CAST(RoomRent AS DECIMAL(38,20)) AS RoomRent, CAST(N'Percentage' AS NVARCHAR(20)) AS DiscountType, CAST(12.5 AS DECIMAL(38,20)) AS DiscountValue,\n  CAST(MonthlyRent * 0.125 AS DECIMAL(38,20)) AS DiscountAmount, CAST(MonthlyRent * 0.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(Tax + 0.004 AS DECIMAL(38,20)) AS Tax, CAST(SecurityDeposit AS DECIMAL(38,20)) AS SecurityDeposit,\n  CAST(Total - MonthlyRent * 0.125 AS DECIMAL(38,20)) AS Total, CAST(NULL AS INT) AS InvoiceId, CAST(OfferDiscount AS DECIMAL(38,20)) AS OfferDiscount, CAST(PaidRent AS DECIMAL(38,20)) AS PaidRent,\n  CAST(PaidServiceCharge AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(PaidTax AS DECIMAL(38,20)) AS PaidTax, CAST(TransferCredit AS DECIMAL(38,20)) AS TransferCredit, TransferSettled\n  FROM dbo.WN_BookingSchedule WHERE BookingId = 594 AND RowNo = 2 UNION ALL SELECT * FROM (SELECT BookingId, RowNo, PeriodStart, PeriodEnd, CAST(MonthFraction AS DECIMAL(38,20)) AS MonthFraction, CAST(MonthlyRent AS DECIMAL(38,20)) AS MonthlyRent,\n  CAST(ServiceCharge AS DECIMAL(38,20)) AS ServiceCharge, CAST(RoomRent AS DECIMAL(38,20)) AS RoomRent, CAST(N'Percentage' AS NVARCHAR(20)) AS DiscountType, CAST(12.5 AS DECIMAL(38,20)) AS DiscountValue,\n  CAST(MonthlyRent * 0.125 AS DECIMAL(38,20)) AS DiscountAmount, CAST(MonthlyRent * 0.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(Tax + 0.004 AS DECIMAL(38,20)) AS Tax, CAST(SecurityDeposit AS DECIMAL(38,20)) AS SecurityDeposit,\n  CAST(Total - MonthlyRent * 0.125 AS DECIMAL(38,20)) AS Total, CAST(NULL AS INT) AS InvoiceId, CAST(OfferDiscount AS DECIMAL(38,20)) AS OfferDiscount, CAST(PaidRent AS DECIMAL(38,20)) AS PaidRent,\n  CAST(PaidServiceCharge AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(PaidTax AS DECIMAL(38,20)) AS PaidTax, CAST(TransferCredit AS DECIMAL(38,20)) AS TransferCredit, TransferSettled\n  FROM dbo.WN_BookingSchedule WHERE (BookingId = 592 AND TransferSettled = 1)) t UNION ALL SELECT * FROM (SELECT BookingId, RowNo, PeriodStart, PeriodEnd, CAST(MonthFraction AS DECIMAL(38,20)) AS MonthFraction, CAST(MonthlyRent AS DECIMAL(38,20)) AS MonthlyRent,\n  CAST(ServiceCharge AS DECIMAL(38,20)) AS ServiceCharge, CAST(RoomRent AS DECIMAL(38,20)) AS RoomRent, CAST(N'Percentage' AS NVARCHAR(20)) AS DiscountType, CAST(12.5 AS DECIMAL(38,20)) AS DiscountValue,\n  CAST(MonthlyRent * 0.125 AS DECIMAL(38,20)) AS DiscountAmount, CAST(MonthlyRent * 0.875 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(Tax + 0.004 AS DECIMAL(38,20)) AS Tax, CAST(SecurityDeposit AS DECIMAL(38,20)) AS SecurityDeposit,\n  CAST(Total - MonthlyRent * 0.125 AS DECIMAL(38,20)) AS Total, CAST(NULL AS INT) AS InvoiceId, CAST(OfferDiscount AS DECIMAL(38,20)) AS OfferDiscount, CAST(PaidRent AS DECIMAL(38,20)) AS PaidRent,\n  CAST(PaidServiceCharge AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(PaidTax AS DECIMAL(38,20)) AS PaidTax, CAST(TransferCredit AS DECIMAL(38,20)) AS TransferCredit, TransferSettled\n  FROM dbo.WN_BookingSchedule WHERE (BookingId = 598 AND InvoiceId IS NOT NULL)) t"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "RentScheduleBookingRepository.SaveRowsAsync (row is new): WN_BookingSchedule_SaveRow",
+      "old": {
+        "sql": "\n                UPDATE s SET DiscountType = @DiscountType, DiscountValue = @DiscountValue, DiscountAmount = @DiscountAmount,\n                             RentAfterDiscount = @RentAfterDiscount, Tax = @Tax, SecurityDeposit = @SecurityDeposit, Total = @Total, InvoiceId = NULL\n                FROM dbo.WN_BookingSchedule s\n                WHERE s.BookingId = @BookingId AND s.RowNo = @RowNo\n                  AND ISNULL(s.TransferSettled, 0) = 0\n                  AND (s.InvoiceId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = s.InvoiceId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)));\n                IF @@ROWCOUNT = 0 AND NOT EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule WHERE BookingId = @BookingId AND RowNo = @RowNo)\n                    INSERT INTO dbo.WN_BookingSchedule (BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent,\n                        DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId\n                        , PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled, OfferDiscount)\n                    VALUES (@BookingId, @RowNo, @PeriodStart, @PeriodEnd, @MonthFraction, @MonthlyRent, @ServiceCharge, @RoomRent,\n                        @DiscountType, @DiscountValue, @DiscountAmount, @RentAfterDiscount, @Tax, @SecurityDeposit, @Total, @InvoiceId\n                        , @PaidRent, @PaidServiceCharge, @PaidTax, @TransferCredit, @TransferSettled, @OfferDiscount);"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_SaveRow"
+      },
+      "params": {
+        "BookingId": "Int",
+        "RowNo": "Int",
+        "PeriodStart": "Date",
+        "PeriodEnd": "Date",
+        "MonthFraction": "Decimal(38,20)",
+        "MonthlyRent": "Decimal(38,20)",
+        "ServiceCharge": "Decimal(38,20)",
+        "RoomRent": "Decimal(38,20)",
+        "DiscountType": "NVarChar(20)",
+        "DiscountValue": "Decimal(38,20)",
+        "DiscountAmount": "Decimal(38,20)",
+        "RentAfterDiscount": "Decimal(38,20)",
+        "Tax": "Decimal(38,20)",
+        "SecurityDeposit": "Decimal(38,20)",
+        "Total": "Decimal(38,20)",
+        "InvoiceId": "Int",
+        "OfferDiscount": "Decimal(38,20)",
+        "PaidRent": "Decimal(38,20)",
+        "PaidServiceCharge": "Decimal(38,20)",
+        "PaidTax": "Decimal(38,20)",
+        "TransferCredit": "Decimal(38,20)",
+        "TransferSettled": "Bit"
+      },
+      "snapshot": "SELECT BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount,\n  RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled, OfferDiscount\n  FROM dbo.WN_BookingSchedule WHERE BookingId IN (597, 595) ORDER BY BookingId, RowNo",
+      "paramSql": "SELECT 597 AS BookingId, 1 AS RowNo, CAST('2027-01-01' AS DATE) AS PeriodStart, CAST('2027-01-31' AS DATE) AS PeriodEnd,\n  CAST(0.48387096774193548387 AS DECIMAL(38,20)) AS MonthFraction, CAST(100000 AS DECIMAL(38,20)) AS MonthlyRent, CAST(8000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(92000 AS DECIMAL(38,20)) AS RoomRent, CAST(N'Amount' AS NVARCHAR(20)) AS DiscountType,\n  CAST(1000.005 AS DECIMAL(38,20)) AS DiscountValue, CAST(1000.005 AS DECIMAL(38,20)) AS DiscountAmount, CAST(98999.995 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(15840.0008 AS DECIMAL(38,20)) AS Tax, CAST(NULL AS DECIMAL(38,20)) AS SecurityDeposit,\n  CAST(114840.0058 AS DECIMAL(38,20)) AS Total, CAST(NULL AS INT) AS InvoiceId, CAST(NULL AS DECIMAL(38,20)) AS OfferDiscount, CAST(NULL AS DECIMAL(38,20)) AS PaidRent, CAST(NULL AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(NULL AS DECIMAL(38,20)) AS PaidTax,\n  CAST(NULL AS DECIMAL(38,20)) AS TransferCredit, CAST(NULL AS BIT) AS TransferSettled UNION ALL SELECT 597 AS BookingId, 2 AS RowNo, CAST('2027-01-01' AS DATE) AS PeriodStart, CAST('2027-01-31' AS DATE) AS PeriodEnd,\n  CAST(0.48387096774193548387 AS DECIMAL(38,20)) AS MonthFraction, CAST(100000 AS DECIMAL(38,20)) AS MonthlyRent, CAST(8000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(92000 AS DECIMAL(38,20)) AS RoomRent, CAST(N'Amount' AS NVARCHAR(20)) AS DiscountType,\n  CAST(1000.005 AS DECIMAL(38,20)) AS DiscountValue, CAST(1000.005 AS DECIMAL(38,20)) AS DiscountAmount, CAST(98999.995 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(15840.0008 AS DECIMAL(38,20)) AS Tax, CAST(200000.125 AS DECIMAL(38,20)) AS SecurityDeposit,\n  CAST(114840.0058 AS DECIMAL(38,20)) AS Total, CAST(NULL AS INT) AS InvoiceId, CAST(500 AS DECIMAL(38,20)) AS OfferDiscount, CAST(NULL AS DECIMAL(38,20)) AS PaidRent, CAST(NULL AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(NULL AS DECIMAL(38,20)) AS PaidTax,\n  CAST(NULL AS DECIMAL(38,20)) AS TransferCredit, CAST(1 AS BIT) AS TransferSettled UNION ALL SELECT 595 AS BookingId, 14 AS RowNo, CAST('2027-01-01' AS DATE) AS PeriodStart, CAST('2027-01-31' AS DATE) AS PeriodEnd,\n  CAST(0.48387096774193548387 AS DECIMAL(38,20)) AS MonthFraction, CAST(100000 AS DECIMAL(38,20)) AS MonthlyRent, CAST(8000 AS DECIMAL(38,20)) AS ServiceCharge, CAST(92000 AS DECIMAL(38,20)) AS RoomRent, CAST(N'Amount' AS NVARCHAR(20)) AS DiscountType,\n  CAST(1000.005 AS DECIMAL(38,20)) AS DiscountValue, CAST(1000.005 AS DECIMAL(38,20)) AS DiscountAmount, CAST(98999.995 AS DECIMAL(38,20)) AS RentAfterDiscount, CAST(15840.0008 AS DECIMAL(38,20)) AS Tax, CAST(0 AS DECIMAL(38,20)) AS SecurityDeposit,\n  CAST(114840.0058 AS DECIMAL(38,20)) AS Total, CAST(NULL AS INT) AS InvoiceId, CAST(NULL AS DECIMAL(38,20)) AS OfferDiscount, CAST(NULL AS DECIMAL(38,20)) AS PaidRent, CAST(NULL AS DECIMAL(38,20)) AS PaidServiceCharge, CAST(NULL AS DECIMAL(38,20)) AS PaidTax,\n  CAST(NULL AS DECIMAL(38,20)) AS TransferCredit, CAST(NULL AS BIT) AS TransferSettled"
+    },
+    {
+      "name": "RentScheduleBookingRepository.QuotationHasOfferRowsAsync: WN_QuotationSchedule_HasOfferRows",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_QuotationSchedule WITH (NOLOCK) WHERE QuotationId = @q AND OfferDiscount > 0) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationSchedule_HasOfferRows"
+      },
+      "params": {
+        "q": "Int"
+      },
+      "seed": "UPDATE dbo.WN_QuotationSchedule SET OfferDiscount = 750 WHERE QuotationId = 291 AND RowNo = 2;",
+      "paramSql": "SELECT 529 AS q UNION ALL SELECT 291 UNION ALL SELECT 290 UNION ALL SELECT 289 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "RentScheduleBookingRepository.RemoveOfferFromBookingRowsAsync: WN_BookingSchedule_RemoveOfferRow",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingSchedule SET DiscountAmount = @DA, RentAfterDiscount = @RAD, OfferDiscount = NULL,\n                        SecurityDeposit = @SD, Total = @Tot WHERE BookingId = @b AND RowNo = @n"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_RemoveOfferRow"
+      },
+      "params": {
+        "b": "Int",
+        "n": "Int",
+        "DA": "Decimal(38,20)",
+        "RAD": "Decimal(38,20)",
+        "SD": "Decimal(38,20)",
+        "Tot": "Decimal(38,20)"
+      },
+      "snapshot": "SELECT BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount,\n  RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled, OfferDiscount\n  FROM dbo.WN_BookingSchedule WHERE BookingId IN (595, 844) ORDER BY BookingId, RowNo",
+      "seed": "UPDATE dbo.WN_BookingSchedule SET OfferDiscount = 500 WHERE BookingId = 595 AND RowNo IN (1, 2);",
+      "paramSql": "SELECT 595 AS b, 1 AS n, CAST(1000.005 AS DECIMAL(38,20)) AS DA, CAST(98999.995 AS DECIMAL(38,20)) AS RAD, CAST(50000.125 AS DECIMAL(38,20)) AS SD, CAST(164839.99 AS DECIMAL(38,20)) AS Tot\n      UNION ALL SELECT 595, 2, CAST(0 AS DECIMAL(38,20)), CAST(100000 AS DECIMAL(38,20)), CAST(NULL AS DECIMAL(38,20)), CAST(116000 AS DECIMAL(38,20)) UNION ALL SELECT 844, 3, CAST(10 AS DECIMAL(38,20)), CAST(20 AS DECIMAL(38,20)), CAST(NULL AS DECIMAL(38,20)), CAST(30 AS DECIMAL(38,20)) UNION ALL SELECT -1, 1, CAST(1 AS DECIMAL(38,20)), CAST(1 AS DECIMAL(38,20)), CAST(1 AS DECIMAL(38,20)), CAST(1 AS DECIMAL(38,20))"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "RentScheduleBookingRepository.CopyQuotationScheduleToBookingAsync: WN_BookingSchedule_CopyFromQuotation",
+      "old": {
+        "sql": "\n                IF EXISTS (SELECT 1 FROM dbo.WN_QuotationSchedule WITH (NOLOCK) WHERE QuotationId = @q)\n                   AND NOT EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule WITH (NOLOCK) WHERE BookingId = @b)\n                BEGIN\n                    INSERT INTO dbo.WN_BookingSchedule (BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent,\n                        DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, OfferDiscount)\n                    SELECT @b, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent,\n                        DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, NULL, OfferDiscount\n                    FROM dbo.WN_QuotationSchedule WHERE QuotationId = @q ORDER BY RowNo;\n                    SELECT @@ROWCOUNT;\n                END\n                ELSE SELECT 0;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_CopyFromQuotation"
+      },
+      "params": {
+        "q": "Int",
+        "b": "Int"
+      },
+      "snapshot": "SELECT BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount,\n  RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId, PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled, OfferDiscount\n  FROM dbo.WN_BookingSchedule WHERE BookingId IN (597, 593, 592) ORDER BY BookingId, RowNo",
+      "seed": "UPDATE dbo.WN_QuotationSchedule SET OfferDiscount = 750 WHERE QuotationId = 291 AND RowNo = 2;",
+      "paramSql": "SELECT 529 AS q, 597 AS b UNION ALL SELECT 291, 593 UNION ALL SELECT 291, 592 UNION ALL SELECT -1, 597"
+    },
+    {
+      "name": "RentScheduleBookingRepository.ListBookingsAsync (no filter): WN_BookingSchedule_ListBookings",
+      "ordered": true,
+      "old": {
+        "sql": "\n                SELECT TOP 500 b.Id, cust.CustomerName, b.CustomerCode, sp.Name AS SpaceName, st.Name AS SpaceTypeName, sp.LocationId, l.Name AS LocationName,\n                       b.StartOn, b.EndOn, LTRIM(RTRIM(os.Description)) AS StatusName,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule bs WITH (NOLOCK) WHERE bs.BookingId = b.Id) THEN 1 ELSE 0 END AS HasSchedule,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingScheduleChanges ch WITH (NOLOCK) WHERE ch.BookingId = b.Id AND ch.Status = 'Pending') THEN 1 ELSE 0 END AS HasPending\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                JOIN dbo.WN_Spaces sp WITH (NOLOCK) ON sp.Id = b.SpaceId\n                LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = sp.SpaceTypeId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = sp.LocationId\n                LEFT JOIN dbo.OrderStatus os WITH (NOLOCK) ON os.Id = b.BookingStatusId\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                    ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust\n                WHERE ISNULL(b.IsDeleted, 0) = 0 AND b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND ISNULL(LTRIM(RTRIM(os.Description)), '') NOT IN ('Rejected', 'Cancelled') AND ISNULL(st.Name, '') NOT LIKE '%Meeting%' AND ISNULL(st.Name, '') NOT LIKE '%Conference%' AND ISNULL(sp.Name, '') NOT LIKE '%Meeting%' AND ISNULL(sp.Name, '') NOT LIKE '%Conference%' AND ISNULL(b.BookingKind, N'') <> N'DayPass'\n                ORDER BY CASE WHEN CAST(b.EndOn AS DATE) >= CAST(GETDATE() AS DATE) THEN 0 ELSE 1 END, b.StartOn DESC, b.Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_ListBookings"
+      },
+      "params": {
+        "q": "NVarChar(120)",
+        "id": "VarChar(12)",
+        "Locs": "VarChar(MAX)",
+        "ActiveOnly": "Bit"
+      },
+      "paramSql": "SELECT CAST(NULL AS NVARCHAR(120)) AS q, CAST(NULL AS VARCHAR(12)) AS id,\n  CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST(0 AS BIT) AS ActiveOnly"
+    },
+    {
+      "name": "RentScheduleBookingRepository.ListBookingsAsync (active only): WN_BookingSchedule_ListBookings",
+      "ordered": true,
+      "old": {
+        "sql": "\n                SELECT TOP 500 b.Id, cust.CustomerName, b.CustomerCode, sp.Name AS SpaceName, st.Name AS SpaceTypeName, sp.LocationId, l.Name AS LocationName,\n                       b.StartOn, b.EndOn, LTRIM(RTRIM(os.Description)) AS StatusName,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule bs WITH (NOLOCK) WHERE bs.BookingId = b.Id) THEN 1 ELSE 0 END AS HasSchedule,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingScheduleChanges ch WITH (NOLOCK) WHERE ch.BookingId = b.Id AND ch.Status = 'Pending') THEN 1 ELSE 0 END AS HasPending\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                JOIN dbo.WN_Spaces sp WITH (NOLOCK) ON sp.Id = b.SpaceId\n                LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = sp.SpaceTypeId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = sp.LocationId\n                LEFT JOIN dbo.OrderStatus os WITH (NOLOCK) ON os.Id = b.BookingStatusId\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                    ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust\n                WHERE ISNULL(b.IsDeleted, 0) = 0 AND b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND ISNULL(LTRIM(RTRIM(os.Description)), '') NOT IN ('Rejected', 'Cancelled') AND ISNULL(st.Name, '') NOT LIKE '%Meeting%' AND ISNULL(st.Name, '') NOT LIKE '%Conference%' AND ISNULL(sp.Name, '') NOT LIKE '%Meeting%' AND ISNULL(sp.Name, '') NOT LIKE '%Conference%' AND CAST(b.EndOn AS DATE) >= CAST(GETDATE() AS DATE) AND ISNULL(b.BookingKind, N'') <> N'DayPass'\n                ORDER BY CASE WHEN CAST(b.EndOn AS DATE) >= CAST(GETDATE() AS DATE) THEN 0 ELSE 1 END, b.StartOn DESC, b.Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_ListBookings"
+      },
+      "params": {
+        "q": "NVarChar(120)",
+        "id": "VarChar(12)",
+        "Locs": "VarChar(MAX)",
+        "ActiveOnly": "Bit"
+      },
+      "paramSql": "SELECT CAST(NULL AS NVARCHAR(120)) AS q, CAST(NULL AS VARCHAR(12)) AS id,\n  CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST(1 AS BIT) AS ActiveOnly"
+    },
+    {
+      "name": "RentScheduleBookingRepository.ListBookingsAsync (locations): WN_BookingSchedule_ListBookings",
+      "ordered": true,
+      "old": {
+        "sql": "\n                SELECT TOP 500 b.Id, cust.CustomerName, b.CustomerCode, sp.Name AS SpaceName, st.Name AS SpaceTypeName, sp.LocationId, l.Name AS LocationName,\n                       b.StartOn, b.EndOn, LTRIM(RTRIM(os.Description)) AS StatusName,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule bs WITH (NOLOCK) WHERE bs.BookingId = b.Id) THEN 1 ELSE 0 END AS HasSchedule,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingScheduleChanges ch WITH (NOLOCK) WHERE ch.BookingId = b.Id AND ch.Status = 'Pending') THEN 1 ELSE 0 END AS HasPending\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                JOIN dbo.WN_Spaces sp WITH (NOLOCK) ON sp.Id = b.SpaceId\n                LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = sp.SpaceTypeId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = sp.LocationId\n                LEFT JOIN dbo.OrderStatus os WITH (NOLOCK) ON os.Id = b.BookingStatusId\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                    ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust\n                WHERE ISNULL(b.IsDeleted, 0) = 0 AND b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND ISNULL(LTRIM(RTRIM(os.Description)), '') NOT IN ('Rejected', 'Cancelled') AND ISNULL(st.Name, '') NOT LIKE '%Meeting%' AND ISNULL(st.Name, '') NOT LIKE '%Conference%' AND ISNULL(sp.Name, '') NOT LIKE '%Meeting%' AND ISNULL(sp.Name, '') NOT LIKE '%Conference%' AND sp.LocationId IN ({Locs}) AND ISNULL(b.BookingKind, N'') <> N'DayPass'\n                ORDER BY CASE WHEN CAST(b.EndOn AS DATE) >= CAST(GETDATE() AS DATE) THEN 0 ELSE 1 END, b.StartOn DESC, b.Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_ListBookings"
+      },
+      "params": {
+        "q": "NVarChar(120)",
+        "id": "VarChar(12)",
+        "Locs": "VarChar(MAX)",
+        "ActiveOnly": "Bit"
+      },
+      "paramSql": "SELECT CAST(NULL AS NVARCHAR(120)) AS q, CAST(NULL AS VARCHAR(12)) AS id,\n  CAST('1' AS VARCHAR(MAX)) AS Locs, CAST(0 AS BIT) AS ActiveOnly UNION ALL SELECT CAST(NULL AS NVARCHAR(120)) AS q, CAST(NULL AS VARCHAR(12)) AS id,\n  CAST('4' AS VARCHAR(MAX)) AS Locs, CAST(0 AS BIT) AS ActiveOnly UNION ALL SELECT CAST(NULL AS NVARCHAR(120)) AS q, CAST(NULL AS VARCHAR(12)) AS id,\n  CAST('1,4' AS VARCHAR(MAX)) AS Locs, CAST(0 AS BIT) AS ActiveOnly"
+    },
+    {
+      "name": "RentScheduleBookingRepository.ListBookingsAsync (locations, active only): WN_BookingSchedule_ListBookings",
+      "ordered": true,
+      "old": {
+        "sql": "\n                SELECT TOP 500 b.Id, cust.CustomerName, b.CustomerCode, sp.Name AS SpaceName, st.Name AS SpaceTypeName, sp.LocationId, l.Name AS LocationName,\n                       b.StartOn, b.EndOn, LTRIM(RTRIM(os.Description)) AS StatusName,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule bs WITH (NOLOCK) WHERE bs.BookingId = b.Id) THEN 1 ELSE 0 END AS HasSchedule,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingScheduleChanges ch WITH (NOLOCK) WHERE ch.BookingId = b.Id AND ch.Status = 'Pending') THEN 1 ELSE 0 END AS HasPending\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                JOIN dbo.WN_Spaces sp WITH (NOLOCK) ON sp.Id = b.SpaceId\n                LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = sp.SpaceTypeId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = sp.LocationId\n                LEFT JOIN dbo.OrderStatus os WITH (NOLOCK) ON os.Id = b.BookingStatusId\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                    ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust\n                WHERE ISNULL(b.IsDeleted, 0) = 0 AND b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND ISNULL(LTRIM(RTRIM(os.Description)), '') NOT IN ('Rejected', 'Cancelled') AND ISNULL(st.Name, '') NOT LIKE '%Meeting%' AND ISNULL(st.Name, '') NOT LIKE '%Conference%' AND ISNULL(sp.Name, '') NOT LIKE '%Meeting%' AND ISNULL(sp.Name, '') NOT LIKE '%Conference%' AND CAST(b.EndOn AS DATE) >= CAST(GETDATE() AS DATE) AND sp.LocationId IN ({Locs}) AND ISNULL(b.BookingKind, N'') <> N'DayPass'\n                ORDER BY CASE WHEN CAST(b.EndOn AS DATE) >= CAST(GETDATE() AS DATE) THEN 0 ELSE 1 END, b.StartOn DESC, b.Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_ListBookings"
+      },
+      "params": {
+        "q": "NVarChar(120)",
+        "id": "VarChar(12)",
+        "Locs": "VarChar(MAX)",
+        "ActiveOnly": "Bit"
+      },
+      "paramSql": "SELECT CAST(NULL AS NVARCHAR(120)) AS q, CAST(NULL AS VARCHAR(12)) AS id,\n  CAST('1' AS VARCHAR(MAX)) AS Locs, CAST(1 AS BIT) AS ActiveOnly UNION ALL SELECT CAST(NULL AS NVARCHAR(120)) AS q, CAST(NULL AS VARCHAR(12)) AS id,\n  CAST('4' AS VARCHAR(MAX)) AS Locs, CAST(1 AS BIT) AS ActiveOnly"
+    },
+    {
+      "name": "RentScheduleBookingRepository.ListBookingsAsync (search): WN_BookingSchedule_ListBookings",
+      "ordered": true,
+      "old": {
+        "sql": "\n                SELECT TOP 500 b.Id, cust.CustomerName, b.CustomerCode, sp.Name AS SpaceName, st.Name AS SpaceTypeName, sp.LocationId, l.Name AS LocationName,\n                       b.StartOn, b.EndOn, LTRIM(RTRIM(os.Description)) AS StatusName,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule bs WITH (NOLOCK) WHERE bs.BookingId = b.Id) THEN 1 ELSE 0 END AS HasSchedule,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingScheduleChanges ch WITH (NOLOCK) WHERE ch.BookingId = b.Id AND ch.Status = 'Pending') THEN 1 ELSE 0 END AS HasPending\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                JOIN dbo.WN_Spaces sp WITH (NOLOCK) ON sp.Id = b.SpaceId\n                LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = sp.SpaceTypeId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = sp.LocationId\n                LEFT JOIN dbo.OrderStatus os WITH (NOLOCK) ON os.Id = b.BookingStatusId\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                    ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust\n                WHERE ISNULL(b.IsDeleted, 0) = 0 AND b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND ISNULL(LTRIM(RTRIM(os.Description)), '') NOT IN ('Rejected', 'Cancelled') AND ISNULL(st.Name, '') NOT LIKE '%Meeting%' AND ISNULL(st.Name, '') NOT LIKE '%Conference%' AND ISNULL(sp.Name, '') NOT LIKE '%Meeting%' AND ISNULL(sp.Name, '') NOT LIKE '%Conference%' AND (cust.CustomerName LIKE @q OR b.CustomerCode LIKE @q OR sp.Name LIKE @q OR l.Name LIKE @q OR CAST(b.Id AS VARCHAR(12)) = @id) AND ISNULL(b.BookingKind, N'') <> N'DayPass'\n                ORDER BY CASE WHEN CAST(b.EndOn AS DATE) >= CAST(GETDATE() AS DATE) THEN 0 ELSE 1 END, b.StartOn DESC, b.Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_ListBookings"
+      },
+      "params": {
+        "q": "NVarChar(120)",
+        "id": "VarChar(12)",
+        "Locs": "VarChar(MAX)",
+        "ActiveOnly": "Bit"
+      },
+      "paramSql": "SELECT CAST(N'%59%' AS NVARCHAR(120)) AS q, CAST('59' AS VARCHAR(12)) AS id,\n  CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST(0 AS BIT) AS ActiveOnly UNION ALL SELECT CAST(N'%WN0%' AS NVARCHAR(120)) AS q, CAST('WN0' AS VARCHAR(12)) AS id,\n  CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST(0 AS BIT) AS ActiveOnly UNION ALL SELECT CAST(N'%a%' AS NVARCHAR(120)) AS q, CAST('a' AS VARCHAR(12)) AS id,\n  CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST(0 AS BIT) AS ActiveOnly UNION ALL SELECT CAST(N'%[%]%' AS NVARCHAR(120)) AS q, CAST('%' AS VARCHAR(12)) AS id,\n  CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST(0 AS BIT) AS ActiveOnly UNION ALL SELECT CAST(N'%592%' AS NVARCHAR(120)) AS q, CAST('592' AS VARCHAR(12)) AS id,\n  CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST(0 AS BIT) AS ActiveOnly"
+    },
+    {
+      "name": "RentScheduleBookingRepository.ListBookingsAsync (search, locations, active only): WN_BookingSchedule_ListBookings",
+      "ordered": true,
+      "old": {
+        "sql": "\n                SELECT TOP 500 b.Id, cust.CustomerName, b.CustomerCode, sp.Name AS SpaceName, st.Name AS SpaceTypeName, sp.LocationId, l.Name AS LocationName,\n                       b.StartOn, b.EndOn, LTRIM(RTRIM(os.Description)) AS StatusName,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule bs WITH (NOLOCK) WHERE bs.BookingId = b.Id) THEN 1 ELSE 0 END AS HasSchedule,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingScheduleChanges ch WITH (NOLOCK) WHERE ch.BookingId = b.Id AND ch.Status = 'Pending') THEN 1 ELSE 0 END AS HasPending\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                JOIN dbo.WN_Spaces sp WITH (NOLOCK) ON sp.Id = b.SpaceId\n                LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = sp.SpaceTypeId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = sp.LocationId\n                LEFT JOIN dbo.OrderStatus os WITH (NOLOCK) ON os.Id = b.BookingStatusId\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                    ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust\n                WHERE ISNULL(b.IsDeleted, 0) = 0 AND b.StartOn IS NOT NULL AND b.EndOn IS NOT NULL AND ISNULL(LTRIM(RTRIM(os.Description)), '') NOT IN ('Rejected', 'Cancelled') AND ISNULL(st.Name, '') NOT LIKE '%Meeting%' AND ISNULL(st.Name, '') NOT LIKE '%Conference%' AND ISNULL(sp.Name, '') NOT LIKE '%Meeting%' AND ISNULL(sp.Name, '') NOT LIKE '%Conference%' AND CAST(b.EndOn AS DATE) >= CAST(GETDATE() AS DATE) AND sp.LocationId IN ({Locs}) AND (cust.CustomerName LIKE @q OR b.CustomerCode LIKE @q OR sp.Name LIKE @q OR l.Name LIKE @q OR CAST(b.Id AS VARCHAR(12)) = @id) AND ISNULL(b.BookingKind, N'') <> N'DayPass'\n                ORDER BY CASE WHEN CAST(b.EndOn AS DATE) >= CAST(GETDATE() AS DATE) THEN 0 ELSE 1 END, b.StartOn DESC, b.Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_ListBookings"
+      },
+      "params": {
+        "q": "NVarChar(120)",
+        "id": "VarChar(12)",
+        "Locs": "VarChar(MAX)",
+        "ActiveOnly": "Bit"
+      },
+      "paramSql": "SELECT CAST(N'%a%' AS NVARCHAR(120)) AS q, CAST('a' AS VARCHAR(12)) AS id,\n  CAST('1' AS VARCHAR(MAX)) AS Locs, CAST(1 AS BIT) AS ActiveOnly UNION ALL SELECT CAST(N'%e%' AS NVARCHAR(120)) AS q, CAST('e' AS VARCHAR(12)) AS id,\n  CAST('4' AS VARCHAR(MAX)) AS Locs, CAST(1 AS BIT) AS ActiveOnly UNION ALL SELECT CAST(N'%59%' AS NVARCHAR(120)) AS q, CAST('59' AS VARCHAR(12)) AS id,\n  CAST('1,4' AS VARCHAR(MAX)) AS Locs, CAST(1 AS BIT) AS ActiveOnly"
+    }
+  ]
+}

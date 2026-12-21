@@ -1,0 +1,320 @@
+// SQLMOVE_09 (Database/Optimization/SQLMOVE_09_agreements_bookings_writes.sql): agreement, booking, space-config, contact and sidebar writes.
+// old = the SQL the C# sends today; new = the procedure. Each side runs in its own transaction, always rolled back.
+// InsertBookingAsync's challan record: old = its 3 reads and the insert, with the C# steps between them (the "none yet and
+// above 0" check, the reference fallback) written in T-SQL. Audit-trigger rows are part of the snapshots. A state SAC400 does
+// not have (a room without status, the read-marks table missing) is set up first inside each side's transaction. Values are never printed.
+{
+  "cases": [
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SetAgreementStatusDbAsync: WN_Agreements_SetStatus (with / without booking, signed date / none)",
+      "old": {
+        "sql": "\r\n                UPDATE dbo.WN_Agreements\r\n                   SET Status = @Status, SignedDate = COALESCE(@Signed, SignedDate)\r\n                 WHERE Id = @Id AND BookingId IS NULL;"
+      },
+      "new": {
+        "proc": "dbo.WN_Agreements_SetStatus"
+      },
+      "params": {
+        "Id": "Int",
+        "Status": "NVarChar(50)",
+        "Signed": "DateTime2"
+      },
+      "snapshot": "SELECT Id, Status, SignedDate, BookingId FROM dbo.WN_Agreements WHERE Id = @Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Agreements' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Id, N'Sent' AS Status, CAST(NULL AS DATETIME2) AS Signed FROM dbo.WN_Agreements WHERE BookingId IS NULL ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 3 Id, N'Signed' AS Status, CAST('2026-12-19' AS DATETIME2) AS Signed FROM dbo.WN_Agreements WHERE BookingId IS NULL ORDER BY Id) b UNION ALL SELECT * FROM (SELECT TOP 3 Id, N'Signed' AS Status, CAST('2026-12-19' AS DATETIME2) AS Signed FROM dbo.WN_Agreements WHERE BookingId IS NOT NULL ORDER BY Id) c UNION ALL SELECT -1, N'Sent', NULL"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "ApplyAgreementSignedDateDbAsync: WN_Agreements_ApplySignedDate (agreement only / with booking and challan)",
+      "old": {
+        "sql": "\r\n                UPDATE dbo.WN_Agreements SET SignedDate = @Signed WHERE Id = @AgreementId;\r\n                IF @BookingId IS NOT NULL\r\n                BEGIN\r\n                    -- The booking is dated on the agreement; the challan is valid for 7 days from that date.\r\n                    UPDATE dbo.WN_Bookings\r\n                       SET BookingDate = @Signed, TransactionDate = @Signed, ValidityDate = DATEADD(DAY, 7, @Signed)\r\n                     WHERE Id = @BookingId;\r\n                    UPDATE dbo.WN_Challans\r\n                       SET IssuedOn = @Signed, ValidUntil = DATEADD(DAY, 7, @Signed)\r\n                     WHERE BookingId = @BookingId;\r\n                END"
+      },
+      "new": {
+        "proc": "dbo.WN_Agreements_ApplySignedDate"
+      },
+      "params": {
+        "AgreementId": "Int",
+        "BookingId": "Int",
+        "Signed": "DateTime2"
+      },
+      "snapshot": "SELECT Id, SignedDate FROM dbo.WN_Agreements WHERE Id = @AgreementId; SELECT Id, BookingDate, TransactionDate, ValidityDate FROM dbo.WN_Bookings WHERE Id = @BookingId; SELECT Id, IssuedOn, ValidUntil FROM dbo.WN_Challans WHERE BookingId = @BookingId ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Agreements' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Challans' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 5 Id AS AgreementId, BookingId, CAST('2026-12-19' AS DATETIME2) AS Signed FROM dbo.WN_Agreements WHERE BookingId IS NOT NULL ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 3 Id AS AgreementId, CAST(NULL AS INT) AS BookingId, CAST('2026-11-30' AS DATETIME2) AS Signed FROM dbo.WN_Agreements WHERE BookingId IS NULL ORDER BY Id) b"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DeleteSpaceConfigV2Async: WN_SpaceConfig_Deactivate",
+      "old": {
+        "sql": "UPDATE dbo.WN_SpaceConfig SET Status = 0, UpdatedOn = GETUTCDATE() WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceConfig_Deactivate"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "snapshot": "SELECT Id, Status, CASE WHEN DATEDIFF(SECOND, UpdatedOn, GETUTCDATE()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_SpaceConfig ORDER BY Id; SELECT Operation, RecordId, JSON_VALUE(OldValues, '$.Status') AS OldStatus, JSON_VALUE(NewValues, '$.Status') AS NewStatus FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_SpaceConfig' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT Id FROM dbo.WN_SpaceConfig UNION ALL SELECT -1"
+    },
+    {
+      "name": "GenerateSpaceInventoryAsync (find the config): WN_SpaceConfig_FindActiveId",
+      "old": {
+        "sql": "SELECT Id FROM dbo.WN_SpaceConfig WHERE LocationId=@L AND SpaceTypeId=@ST AND Status=1"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceConfig_FindActiveId"
+      },
+      "params": {
+        "L": "Int",
+        "ST": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT LocationId AS L, SpaceTypeId AS ST FROM dbo.WN_SpaceConfig UNION ALL SELECT -1, -1"
+    },
+    {
+      "name": "GenerateSpaceInventoryAsync (read the config): WN_SpaceConfig_GetGenerateInfo",
+      "old": {
+        "sql": "SELECT sc.MinCode, sc.TotalSpaces, sc.LocationId, sc.SpaceTypeId FROM dbo.WN_SpaceConfig sc WHERE sc.Id = @ConfigId AND sc.Status = 1"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceConfig_GetGenerateInfo"
+      },
+      "params": {
+        "ConfigId": "Int"
+      },
+      "paramSql": "SELECT Id AS ConfigId FROM dbo.WN_SpaceConfig UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "GenerateSpaceInventoryAsync (after generating): WN_Spaces_FillActiveDefaults (a room with no status first)",
+      "old": {
+        "sql": "UPDATE TOP (1) dbo.WN_Spaces SET Status = NULL WHERE LocationId = @LocationId AND SpaceTypeId = @SpaceTypeId;\r\nUPDATE s SET     IsActive = ISNULL(s.IsActive, 1),    Status   = ISNULL(s.Status, 1) FROM dbo.WN_Spaces s WHERE s.LocationId = @LocationId AND s.SpaceTypeId = @SpaceTypeId;"
+      },
+      "new": {
+        "sql": "UPDATE TOP (1) dbo.WN_Spaces SET Status = NULL WHERE LocationId = @LocationId AND SpaceTypeId = @SpaceTypeId;\r\nEXEC dbo.WN_Spaces_FillActiveDefaults @LocationId = @LocationId, @SpaceTypeId = @SpaceTypeId;"
+      },
+      "params": {
+        "LocationId": "Int",
+        "SpaceTypeId": "Int"
+      },
+      "snapshot": "SELECT Id, IsActive, Status FROM dbo.WN_Spaces WHERE LocationId = @LocationId AND SpaceTypeId = @SpaceTypeId ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Spaces' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT DISTINCT LocationId, SpaceTypeId FROM dbo.WN_SpaceConfig WHERE LocationId IS NOT NULL AND SpaceTypeId IS NOT NULL"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "InsertContactFeedbackAsync: WN_ContactFeedback_Insert (also an over-long outcome: the same error)",
+      "old": {
+        "sql": "\r\n                    INSERT INTO dbo.WN_ContactFeedback (ContactId, Outcome, Reason, FollowUpOn, QuotationId, CreatedById)\r\n                    VALUES (@ContactId, @Outcome, @Reason, @FollowUpOn, @QuotationId, @CreatedById);"
+      },
+      "new": {
+        "proc": "dbo.WN_ContactFeedback_Insert"
+      },
+      "params": {
+        "ContactId": "Int",
+        "Outcome": "NVarChar(4000)",
+        "Reason": "NVarChar(4000)",
+        "FollowUpOn": "Date",
+        "QuotationId": "Int",
+        "CreatedById": "Int"
+      },
+      "snapshot": "SELECT ContactId, Outcome, Reason, FollowUpOn, QuotationId, CreatedById, CASE WHEN DATEDIFF(SECOND, CreatedOn, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedNow FROM dbo.WN_ContactFeedback ORDER BY Id",
+      "paramSql": "SELECT * FROM (SELECT TOP 3 Id AS ContactId, N'Interested' AS Outcome, N'Wants a tour' AS Reason, CAST('2026-12-28' AS DATE) AS FollowUpOn, CAST(NULL AS INT) AS QuotationId, CAST(1 AS INT) AS CreatedById FROM dbo.WN_Contacts ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 1 Id AS ContactId, REPLICATE(N'x', 41) AS Outcome, CAST(NULL AS NVARCHAR(4000)) AS Reason, CAST(NULL AS DATE) AS FollowUpOn, CAST(NULL AS INT) AS QuotationId, CAST(NULL AS INT) AS CreatedById FROM dbo.WN_Contacts ORDER BY Id) b"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SaveNavBadgeReadsDbAsync (ensure table), table there: WN_NAV_BadgeReads_EnsureTable",
+      "old": {
+        "sql": "\r\n                IF OBJECT_ID(N'dbo.WN_NAV_BadgeReads', N'U') IS NULL\r\n                BEGIN\r\n                    CREATE TABLE dbo.WN_NAV_BadgeReads (\r\n                        UserEmail NVARCHAR(200) NOT NULL,\r\n                        RouteKey NVARCHAR(100) NOT NULL,\r\n                        ReadItems NVARCHAR(MAX) NULL,\r\n                        ReadAt DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),\r\n                        CONSTRAINT PK_WN_NAV_BadgeReads PRIMARY KEY CLUSTERED (UserEmail, RouteKey)\r\n                    );\r\n                END"
+      },
+      "new": {
+        "proc": "dbo.WN_NAV_BadgeReads_EnsureTable"
+      },
+      "snapshot": "SELECT c.name, c.system_type_id, c.max_length, c.is_nullable FROM sys.columns c WHERE c.object_id = OBJECT_ID(N'dbo.WN_NAV_BadgeReads') ORDER BY c.column_id; SELECT COUNT(*) AS RowsKept FROM dbo.WN_NAV_BadgeReads",
+      "paramSets": [
+        {}
+      ]
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SaveNavBadgeReadsDbAsync (ensure table), table missing (dropped inside the rolled-back transaction): WN_NAV_BadgeReads_EnsureTable",
+      "old": {
+        "sql": "DROP TABLE dbo.WN_NAV_BadgeReads;\r\n                IF OBJECT_ID(N'dbo.WN_NAV_BadgeReads', N'U') IS NULL\r\n                BEGIN\r\n                    CREATE TABLE dbo.WN_NAV_BadgeReads (\r\n                        UserEmail NVARCHAR(200) NOT NULL,\r\n                        RouteKey NVARCHAR(100) NOT NULL,\r\n                        ReadItems NVARCHAR(MAX) NULL,\r\n                        ReadAt DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),\r\n                        CONSTRAINT PK_WN_NAV_BadgeReads PRIMARY KEY CLUSTERED (UserEmail, RouteKey)\r\n                    );\r\n                END"
+      },
+      "new": {
+        "sql": "DROP TABLE dbo.WN_NAV_BadgeReads;\r\nEXEC dbo.WN_NAV_BadgeReads_EnsureTable;"
+      },
+      "snapshot": "SELECT c.name, c.system_type_id, c.max_length, c.is_nullable FROM sys.columns c WHERE c.object_id = OBJECT_ID(N'dbo.WN_NAV_BadgeReads') ORDER BY c.column_id; SELECT i.name, i.is_primary_key FROM sys.indexes i WHERE i.object_id = OBJECT_ID(N'dbo.WN_NAV_BadgeReads') ORDER BY i.index_id",
+      "paramSets": [
+        {}
+      ]
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SaveNavBadgeReadsDbAsync, row exists: WN_NAV_BadgeReads_Save",
+      "old": {
+        "sql": "\r\n                UPDATE dbo.WN_NAV_BadgeReads SET ReadItems = @Items, ReadAt = SYSUTCDATETIME()\r\n                 WHERE UserEmail = @Email AND RouteKey = @Route;\r\n                IF @@ROWCOUNT = 0\r\n                    INSERT INTO dbo.WN_NAV_BadgeReads (UserEmail, RouteKey, ReadItems, ReadAt)\r\n                    VALUES (@Email, @Route, @Items, SYSUTCDATETIME());"
+      },
+      "new": {
+        "proc": "dbo.WN_NAV_BadgeReads_Save"
+      },
+      "params": {
+        "Email": "NVarChar(200)",
+        "Route": "NVarChar(100)",
+        "Items": "NVarChar(MAX)"
+      },
+      "snapshot": "SELECT UserEmail, RouteKey, ReadItems, CASE WHEN DATEDIFF(SECOND, ReadAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS ReadNow FROM dbo.WN_NAV_BadgeReads WHERE UserEmail = @Email ORDER BY RouteKey",
+      "paramSql": "SELECT TOP 6 UserEmail AS Email, RouteKey AS Route, CAST(N'[\"a\",\"b\"]' AS NVARCHAR(MAX)) AS Items FROM dbo.WN_NAV_BadgeReads ORDER BY UserEmail, RouteKey"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SaveNavBadgeReadsDbAsync, row is new: WN_NAV_BadgeReads_Save",
+      "old": {
+        "sql": "\r\n                UPDATE dbo.WN_NAV_BadgeReads SET ReadItems = @Items, ReadAt = SYSUTCDATETIME()\r\n                 WHERE UserEmail = @Email AND RouteKey = @Route;\r\n                IF @@ROWCOUNT = 0\r\n                    INSERT INTO dbo.WN_NAV_BadgeReads (UserEmail, RouteKey, ReadItems, ReadAt)\r\n                    VALUES (@Email, @Route, @Items, SYSUTCDATETIME());"
+      },
+      "new": {
+        "proc": "dbo.WN_NAV_BadgeReads_Save"
+      },
+      "params": {
+        "Email": "NVarChar(200)",
+        "Route": "NVarChar(100)",
+        "Items": "NVarChar(MAX)"
+      },
+      "snapshot": "SELECT UserEmail, RouteKey, ReadItems, CASE WHEN DATEDIFF(SECOND, ReadAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS ReadNow FROM dbo.WN_NAV_BadgeReads WHERE UserEmail = @Email ORDER BY RouteKey",
+      "paramSets": [
+        {
+          "Email": "harness@example.invalid",
+          "Route": "/harness",
+          "Items": "[]"
+        }
+      ],
+      "paramSql": "SELECT TOP 2 UserEmail AS Email, N'/harness-new-route' AS Route, CAST(N'[\"x\"]' AS NVARCHAR(MAX)) AS Items FROM dbo.WN_NAV_BadgeReads ORDER BY UserEmail"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "InsertAgreementESignatureDbAsync: WN_AgreementESignatures_Insert",
+      "old": {
+        "sql": "\r\n                    INSERT INTO dbo.WN_AgreementESignatures\r\n                        (AgreementId, SignerName, SignerEmail, SignedAt, IpAddress, UserAgent, DocumentSha256, SignatureImage)\r\n                    VALUES (@AgreementId, @SignerName, @SignerEmail, @SignedAt, @IpAddress, @UserAgent, @DocumentSha256, @SignatureImage);"
+      },
+      "new": {
+        "proc": "dbo.WN_AgreementESignatures_Insert"
+      },
+      "params": {
+        "AgreementId": "Int",
+        "SignerName": "NVarChar(100)",
+        "SignerEmail": "NVarChar(256)",
+        "SignedAt": "DateTime2",
+        "IpAddress": "NVarChar(64)",
+        "UserAgent": "NVarChar(400)",
+        "DocumentSha256": "Char(64)",
+        "SignatureImage": "VarBinary(MAX)"
+      },
+      "snapshot": "SELECT AgreementId, SignerName, SignerEmail, SignedAt, IpAddress, UserAgent, DocumentSha256, SignatureImage, CASE WHEN DATEDIFF(SECOND, CreatedOn, SYSDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END + CASE WHEN DATEDIFF(SECOND, CreatedOn, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedNow FROM dbo.WN_AgreementESignatures ORDER BY Id",
+      "paramSql": "SELECT * FROM (SELECT TOP 2 Id AS AgreementId, N'Harness Signer' AS SignerName, N'signer@example.invalid' AS SignerEmail, CAST('2026-12-19T09:00:00.1234567' AS DATETIME2) AS SignedAt, N'127.0.0.1' AS IpAddress, N'harness-agent' AS UserAgent, CAST(REPLICATE('a', 64) AS CHAR(64)) AS DocumentSha256, CAST(0x89504E470D0A1A0A AS VARBINARY(MAX)) AS SignatureImage FROM dbo.WN_Agreements ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 1 Id AS AgreementId, N'Harness Signer' AS SignerName, CAST(NULL AS NVARCHAR(256)) AS SignerEmail, CAST('2026-12-19' AS DATETIME2) AS SignedAt, CAST(NULL AS NVARCHAR(64)) AS IpAddress, CAST(NULL AS NVARCHAR(400)) AS UserAgent, CAST(REPLICATE('b', 64) AS CHAR(64)) AS DocumentSha256, CAST(0x00 AS VARBINARY(MAX)) AS SignatureImage FROM dbo.WN_Agreements ORDER BY Id) b"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "InsertAgreementProviderSignatureDbAsync: WN_AgreementProviderSignatures_Insert (new; already signed = the same unique-key error)",
+      "old": {
+        "sql": "\r\n                    INSERT INTO dbo.WN_AgreementProviderSignatures (AgreementId, SignedByUserId, SignerName, SignedAt, IpAddress, SignatureImage)\r\n                    VALUES (@AgreementId, @UserId, @SignerName, @SignedAt, @IpAddress, @SignatureImage);"
+      },
+      "new": {
+        "proc": "dbo.WN_AgreementProviderSignatures_Insert"
+      },
+      "params": {
+        "AgreementId": "Int",
+        "UserId": "Int",
+        "SignerName": "NVarChar(200)",
+        "SignedAt": "DateTime2",
+        "IpAddress": "NVarChar(64)",
+        "SignatureImage": "VarBinary(MAX)"
+      },
+      "snapshot": "SELECT AgreementId, SignedByUserId, SignerName, SignedAt, IpAddress, SignatureImage, CASE WHEN DATEDIFF(SECOND, CreatedOn, SYSDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END + CASE WHEN DATEDIFF(SECOND, CreatedOn, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedNow FROM dbo.WN_AgreementProviderSignatures ORDER BY Id",
+      "paramSql": "SELECT * FROM (SELECT TOP 2 a.Id AS AgreementId, CAST(1 AS INT) AS UserId, N'Provider' AS SignerName, CAST('2026-12-19T09:00:00' AS DATETIME2) AS SignedAt, N'127.0.0.1' AS IpAddress, CAST(0x89504E47 AS VARBINARY(MAX)) AS SignatureImage FROM dbo.WN_Agreements a WHERE NOT EXISTS (SELECT 1 FROM dbo.WN_AgreementProviderSignatures p WHERE p.AgreementId = a.Id) ORDER BY a.Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 AgreementId, CAST(NULL AS INT) AS UserId, CAST(NULL AS NVARCHAR(200)) AS SignerName, CAST('2026-12-19' AS DATETIME2) AS SignedAt, CAST(NULL AS NVARCHAR(64)) AS IpAddress, CAST(0x00 AS VARBINARY(MAX)) AS SignatureImage FROM dbo.WN_AgreementProviderSignatures ORDER BY Id) b"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "PublishLeaseTemplateDbAsync: WN_LeaseTemplates_PublishVersion (existing name / new name)",
+      "old": {
+        "sql": "\r\n                BEGIN TRANSACTION;\r\n                BEGIN TRY\r\n                    UPDATE dbo.WN_LeaseTemplates\r\n                    SET IsActive = 0\r\n                    WHERE Name = @Name AND IsActive = 1;\r\n\r\n                    INSERT INTO dbo.WN_LeaseTemplates (\r\n                        Name, ContentHtml, IsActive, CreatedAt, CreatedBy\r\n                    )\r\n                    OUTPUT \r\n                        INSERTED.Id,\r\n                        INSERTED.Name,\r\n                        INSERTED.ContentHtml,\r\n                        INSERTED.IsActive,\r\n                        INSERTED.CreatedAt,\r\n                        INSERTED.CreatedBy\r\n                    VALUES (\r\n                        @Name, @ContentHtml, 1, SYSUTCDATETIME(), @CreatedBy\r\n                    );\r\n\r\n                    COMMIT TRANSACTION;\r\n                END TRY\r\n                BEGIN CATCH\r\n                    IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;\r\n                    THROW;\r\n                END CATCH;"
+      },
+      "new": {
+        "proc": "dbo.WN_LeaseTemplates_PublishVersion"
+      },
+      "params": {
+        "Name": "NVarChar(4000)",
+        "ContentHtml": "NVarChar(MAX)",
+        "CreatedBy": "Int"
+      },
+      "ignoreColumns": [
+        "Id",
+        "CreatedAt"
+      ],
+      "snapshot": "SELECT Name, CAST(ContentHtml AS NVARCHAR(MAX)) AS ContentHtml, IsActive, CreatedBy, CASE WHEN DATEDIFF(SECOND, CreatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedNow FROM dbo.WN_LeaseTemplates ORDER BY Id",
+      "paramSql": "SELECT * FROM (SELECT DISTINCT TOP 3 Name, CAST(N'<p>harness template</p>' AS NVARCHAR(MAX)) AS ContentHtml, CAST(1 AS INT) AS CreatedBy FROM dbo.WN_LeaseTemplates ORDER BY Name) a UNION ALL SELECT N'HarnessNewTemplate', CAST(N'<p>new</p>' AS NVARCHAR(MAX)), NULL"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "InsertBookingAsync (pending challan record), record exists: WN_Payments_EnsureBookingChallanRecord",
+      "old": {
+        "sql": "DECLARE @amtObj DECIMAL(18, 2) = (SELECT TotalAmount FROM dbo.WN_Bookings WHERE Id = @BID);\r\nDECLARE @totalAmt DECIMAL(18, 2) = ISNULL(@amtObj, 0);\r\nDECLARE @existingCount INT = (SELECT COUNT(1) FROM dbo.WN_Payments WHERE (BookingIdInt = @BID OR TransactionRef = @Ref));\r\nIF @existingCount = 0 AND @totalAmt > 0\r\nBEGIN\r\n    DECLARE @invoiceId INT = (SELECT TOP 1 Id FROM dbo.WN_Invoices WHERE BookingId = @BID ORDER BY Id DESC);\r\n    DECLARE @RefValue NVARCHAR(4000) = COALESCE(@Ref, N'WN-BK-' + CAST(@BID AS NVARCHAR(12)));   -- C#: challan number, else WN-BK- and the booking id\r\n    -- payCmd: the C# insert text with its own parameters (T-SQL names ignore case, so @REF cannot sit beside @Ref here)\r\n    EXEC sp_executesql N'                            INSERT INTO dbo.WN_Payments (\n                                IdGUID, Amount, TransactionRef, InvoiceId, PaymentMethodId, CurrencyCode, GatewayRef,\n                                StatusId, ExpiresOn, CreatedById, CreatedOn, UserIdInt, BookingIdInt\n                            ) VALUES (\n                                NEWID(), @AMT, @REF, @INV, 1, ''PKR'', @REF,\n                                1, @EXP, @CBY, SYSDATETIME(), @UID, @BID\n                            );', N'@UID INT, @BID INT, @INV INT, @AMT DECIMAL(18, 2), @REF NVARCHAR(4000), @EXP DATETIME, @CBY INT', @UID = @UID, @BID = @BID, @INV = @invoiceId, @AMT = @totalAmt, @REF = @RefValue, @EXP = @EXP, @CBY = @CBY;\r\nEND"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_Payments_EnsureBookingChallanRecord @BID = @BID, @Ref = @Ref, @UID = @UID, @EXP = @EXP, @CBY = @CBY;"
+      },
+      "params": {
+        "BID": "Int",
+        "Ref": "NVarChar(4000)",
+        "UID": "Int",
+        "EXP": "DateTime",
+        "CBY": "Int"
+      },
+      "snapshot": "SELECT Amount, TransactionRef, InvoiceId, PaymentMethodId, CurrencyCode, GatewayRef, StatusId, ExpiresOn, CreatedById, UserIdInt, BookingIdInt, CASE WHEN DATEDIFF(SECOND, CreatedOn, SYSDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedNow FROM dbo.WN_Payments WHERE BookingIdInt = @BID OR TransactionRef = @Ref OR TransactionRef = N'WN-BK-' + CAST(@BID AS NVARCHAR(12)) ORDER BY Id; SELECT Operation, JSON_VALUE(NewValues, '$.Amount') AS Amt, JSON_VALUE(NewValues, '$.TransactionRef') AS Ref, JSON_VALUE(NewValues, '$.BookingIdInt') AS Bid FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Payments' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 6 b.Id AS BID, CAST(b.ChallanNumber AS NVARCHAR(4000)) AS Ref, ISNULL(b.UserId, 1) AS UID, CAST('2026-12-24T10:30:00.123' AS DATETIME) AS EXP, CAST(1 AS INT) AS CBY FROM dbo.WN_Bookings b WHERE EXISTS (SELECT 1 FROM dbo.WN_Payments p WHERE p.BookingIdInt = b.Id) ORDER BY b.Id DESC) a"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "InsertBookingAsync (pending challan record), none yet: WN_Payments_EnsureBookingChallanRecord (with / without challan number, zero total)",
+      "old": {
+        "sql": "DECLARE @amtObj DECIMAL(18, 2) = (SELECT TotalAmount FROM dbo.WN_Bookings WHERE Id = @BID);\r\nDECLARE @totalAmt DECIMAL(18, 2) = ISNULL(@amtObj, 0);\r\nDECLARE @existingCount INT = (SELECT COUNT(1) FROM dbo.WN_Payments WHERE (BookingIdInt = @BID OR TransactionRef = @Ref));\r\nIF @existingCount = 0 AND @totalAmt > 0\r\nBEGIN\r\n    DECLARE @invoiceId INT = (SELECT TOP 1 Id FROM dbo.WN_Invoices WHERE BookingId = @BID ORDER BY Id DESC);\r\n    DECLARE @RefValue NVARCHAR(4000) = COALESCE(@Ref, N'WN-BK-' + CAST(@BID AS NVARCHAR(12)));   -- C#: challan number, else WN-BK- and the booking id\r\n    -- payCmd: the C# insert text with its own parameters (T-SQL names ignore case, so @REF cannot sit beside @Ref here)\r\n    EXEC sp_executesql N'                            INSERT INTO dbo.WN_Payments (\n                                IdGUID, Amount, TransactionRef, InvoiceId, PaymentMethodId, CurrencyCode, GatewayRef,\n                                StatusId, ExpiresOn, CreatedById, CreatedOn, UserIdInt, BookingIdInt\n                            ) VALUES (\n                                NEWID(), @AMT, @REF, @INV, 1, ''PKR'', @REF,\n                                1, @EXP, @CBY, SYSDATETIME(), @UID, @BID\n                            );', N'@UID INT, @BID INT, @INV INT, @AMT DECIMAL(18, 2), @REF NVARCHAR(4000), @EXP DATETIME, @CBY INT', @UID = @UID, @BID = @BID, @INV = @invoiceId, @AMT = @totalAmt, @REF = @RefValue, @EXP = @EXP, @CBY = @CBY;\r\nEND"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_Payments_EnsureBookingChallanRecord @BID = @BID, @Ref = @Ref, @UID = @UID, @EXP = @EXP, @CBY = @CBY;"
+      },
+      "params": {
+        "BID": "Int",
+        "Ref": "NVarChar(4000)",
+        "UID": "Int",
+        "EXP": "DateTime",
+        "CBY": "Int"
+      },
+      "snapshot": "SELECT Amount, TransactionRef, InvoiceId, PaymentMethodId, CurrencyCode, GatewayRef, StatusId, ExpiresOn, CreatedById, UserIdInt, BookingIdInt, CASE WHEN DATEDIFF(SECOND, CreatedOn, SYSDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedNow FROM dbo.WN_Payments WHERE BookingIdInt = @BID OR TransactionRef = @Ref OR TransactionRef = N'WN-BK-' + CAST(@BID AS NVARCHAR(12)) ORDER BY Id; SELECT Operation, JSON_VALUE(NewValues, '$.Amount') AS Amt, JSON_VALUE(NewValues, '$.TransactionRef') AS Ref, JSON_VALUE(NewValues, '$.BookingIdInt') AS Bid FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Payments' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 5 b.Id AS BID, CAST(b.ChallanNumber AS NVARCHAR(4000)) AS Ref, ISNULL(b.UserId, 1) AS UID, CAST('2026-12-24T10:30:00.123' AS DATETIME) AS EXP, CAST(1 AS INT) AS CBY FROM dbo.WN_Bookings b WHERE NOT EXISTS (SELECT 1 FROM dbo.WN_Payments p WHERE p.BookingIdInt = b.Id) AND b.TotalAmount > 0 ORDER BY b.Id DESC) a\n     UNION ALL SELECT * FROM (SELECT TOP 3 b.Id AS BID, CAST(NULL AS NVARCHAR(4000)) AS Ref, ISNULL(b.UserId, 1) AS UID, CAST('2026-12-24T10:30:00.123' AS DATETIME) AS EXP, CAST(NULL AS INT) AS CBY FROM dbo.WN_Bookings b WHERE NOT EXISTS (SELECT 1 FROM dbo.WN_Payments p WHERE p.BookingIdInt = b.Id) AND b.TotalAmount > 0 ORDER BY b.Id) b\n     UNION ALL SELECT * FROM (SELECT TOP 2 b.Id AS BID, CAST(b.ChallanNumber AS NVARCHAR(4000)) AS Ref, ISNULL(b.UserId, 1) AS UID, CAST('2026-12-24T10:30:00.123' AS DATETIME) AS EXP, CAST(1 AS INT) AS CBY FROM dbo.WN_Bookings b WHERE ISNULL(b.TotalAmount, 0) <= 0 ORDER BY b.Id) c\n     UNION ALL SELECT -1, NULL, 1, CAST('2026-12-24' AS DATETIME), NULL"
+    }
+  ]
+}

@@ -99,8 +99,6 @@ namespace WorkNest.Application.Interfaces
         /// </summary>
         Task<int> EnsureBookingScheduleFromQuotationAsync(int bookingId, CancellationToken ct = default);
 
-        Task<bool> HasRowsAsync(int bookingId, CancellationToken ct = default);
-
         /// <summary>Inserts the rows that are not stored yet and updates the un-invoiced stored ones (never an invoiced row), in one transaction.</summary>
         Task SaveRowsAsync(int bookingId, IReadOnlyList<BookingScheduleRow> rows, CancellationToken ct = default);
 

@@ -80,16 +80,8 @@ namespace WorkNest.Infrastructure.Repositories
         {
             try
             {
-                await using var setCtx = new SqlCommand(@"
-                    SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON;
-                    DECLARE @ResolvedId INT = NULL;
-                    IF @UserEmail IS NOT NULL
-                        SELECT TOP 1 @ResolvedId = Id FROM dbo.WN_Users WITH (NOLOCK) WHERE Email = @UserEmail;
-                    IF @ResolvedId IS NOT NULL
-                        EXEC sp_set_session_context @key = N'AppUserId', @value = @ResolvedId;
-                    IF @UserEmail IS NOT NULL
-                        EXEC sp_set_session_context @key = N'AppUserEmail', @value = @UserEmail;
-                    EXEC sp_set_session_context @key = N'SourceApp', @value = N'WebAPI';", c);
+                // the shared audit identity procedure; SET QUOTED_IDENTIFIER / ANSI_NULLS stay on the connection
+                await using var setCtx = new SqlCommand("SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON; EXEC dbo.WN_SessionContext_Set @UserIdOrGuid = NULL, @UserEmail = @UserEmail;", c);
                 setCtx.Parameters.Add("@UserEmail", SqlDbType.NVarChar, 256).Value = (object?)userEmail ?? DBNull.Value;
                 await setCtx.ExecuteNonQueryAsync(ct);
             }

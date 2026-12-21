@@ -58,11 +58,5 @@ namespace WorkNest.Application.Interfaces
         /// before the CMB scripts have run: the option then reads false and the receivable account is found as CMB_00 finds it.
         /// </summary>
         Task<IReadOnlyList<CombinePreviewRow>> GetPreviewRowsAsync(DateTime today, CancellationToken ct = default);
-
-        /// <summary>The invoice's share rows in SortOrder; empty for an ordinary invoice or before CMB_01.</summary>
-        Task<IReadOnlyList<InvoiceBookingShareDto>> GetSharesAsync(int invoiceId, CancellationToken ct = default);
-
-        /// <summary>True when the invoice has share rows.</summary>
-        Task<bool> IsCombinedAsync(int invoiceId, CancellationToken ct = default);
     }
 }

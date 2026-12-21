@@ -1,0 +1,299 @@
+// SQLMOVE_14 (Database/Optimization/SQLMOVE_14_rent_schedule.sql): RentScheduleRepository and RentScheduleBookingRepository. old = the SQL
+// the C# sends today, new = the procedure. Each side runs in its own transaction, always rolled back. SAC400 has no rent-table change
+// requests, so "seed" inserts sample rows (fixed ids 990001-990006, on real bookings and users) inside each side's transaction. Audit-trigger
+// rows of WN_Quotations are part of the snapshots. Values are never printed.
+{
+  "cases": [
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "RentScheduleRepository.ReplaceQuotationRowsAsync (delete): WN_QuotationSchedule_DeleteByQuotation",
+      "old": {
+        "sql": "DELETE FROM dbo.WN_QuotationSchedule WHERE QuotationId = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationSchedule_DeleteByQuotation"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "snapshot": "SELECT QuotationId, COUNT(*) AS n, SUM(Total) AS t FROM dbo.WN_QuotationSchedule GROUP BY QuotationId ORDER BY QuotationId",
+      "paramSql": "SELECT 529 AS Id UNION ALL SELECT 291 UNION ALL SELECT 290 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "RentScheduleRepository.ReplaceQuotationRowsAsync (header): WN_Quotations_SetScheduleTotals",
+      "old": {
+        "sql": "UPDATE dbo.WN_Quotations SET SubtotalAmount = @Sub, DiscountType = N'Amount', DiscountPercentage = 0,\n                        DiscountAmount = @Disc, SecurityDeposit = @Dep, TotalAmount = @Tot WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_SetScheduleTotals"
+      },
+      "params": {
+        "Sub": "Decimal",
+        "Disc": "Decimal",
+        "Dep": "Decimal",
+        "Tot": "Decimal",
+        "Id": "Int"
+      },
+      "snapshot": "SELECT Id, SubtotalAmount, DiscountType, DiscountPercentage, DiscountAmount, SecurityDeposit, TotalAmount FROM dbo.WN_Quotations WHERE Id IN (529, 291, 290) ORDER BY Id; SELECT Operation, RecordId, JSON_VALUE(NewValues, '$.Status') AS NewStatus, JSON_VALUE(NewValues, '$.IsActive') AS NewActive, JSON_VALUE(NewValues, '$.TotalAmount') AS NewTotal FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT CAST(600000.125 AS DECIMAL(28,6)) AS Sub, CAST(12345.675 AS DECIMAL(28,6)) AS Disc, CAST(100000 AS DECIMAL(28,6)) AS Dep, CAST(783654.455 AS DECIMAL(28,6)) AS Tot, 529 AS Id\n     UNION ALL SELECT 0, 0, 0, 0, 291 UNION ALL SELECT 1.005, 0.004, 0, 1.0049, 290 UNION ALL SELECT 5, 1, 1, 5, -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "RentScheduleRepository.VoidQuotationAsync: WN_Quotations_Void",
+      "old": {
+        "sql": "UPDATE dbo.WN_Quotations SET IsActive = 0, Status = N'Inactive' WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_Void"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "snapshot": "SELECT Id, IsActive, Status FROM dbo.WN_Quotations WHERE Id IN (529, 291, 290) ORDER BY Id; SELECT Operation, RecordId, JSON_VALUE(NewValues, '$.Status') AS NewStatus, JSON_VALUE(NewValues, '$.IsActive') AS NewActive, JSON_VALUE(NewValues, '$.TotalAmount') AS NewTotal FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 529 AS Id UNION ALL SELECT 291 UNION ALL SELECT 290 UNION ALL SELECT -1"
+    },
+    {
+      "name": "RentScheduleBookingRepository.GetBillingInfoAsync (location): WN_Bookings_GetLocation",
+      "old": {
+        "sql": "SELECT s.LocationId, l.Name FROM dbo.WN_Bookings b WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId WHERE b.Id = @b"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_GetLocation"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT 845 AS b UNION ALL SELECT 844 UNION ALL SELECT 596 UNION ALL SELECT 595 UNION ALL SELECT 569 UNION ALL SELECT 1 UNION ALL SELECT -1"
+    },
+    {
+      "name": "RentScheduleBookingRepository.EnsureBookingScheduleFromQuotationAsync: WN_QuotationSchedule_GetLatestQuotationByBooking",
+      "old": {
+        "sql": "SELECT TOP 1 q.Id FROM dbo.WN_Quotations q WITH (NOLOCK)\n                WHERE q.BookingId = @b AND EXISTS (SELECT 1 FROM dbo.WN_QuotationSchedule s WITH (NOLOCK) WHERE s.QuotationId = q.Id)\n                ORDER BY q.Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationSchedule_GetLatestQuotationByBooking"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT 845 AS b UNION ALL SELECT 844 UNION ALL SELECT 596 UNION ALL SELECT 595 UNION ALL SELECT 569 UNION ALL SELECT 1 UNION ALL SELECT -1 UNION ALL SELECT * FROM (SELECT TOP 3 BookingId AS b FROM dbo.WN_Quotations WHERE BookingId IS NOT NULL ORDER BY Id DESC) x"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "RentScheduleBookingRepository.MarkRowsInvoicedAsync: WN_BookingSchedule_MarkRowsInvoiced",
+      "old": {
+        "sql": "UPDATE s SET InvoiceId = @InvoiceId\n                FROM dbo.WN_BookingSchedule s\n                WHERE s.BookingId = @BookingId AND s.RowNo IN ({RowNos})\n                  AND (s.InvoiceId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = s.InvoiceId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)));\n                SELECT @@ROWCOUNT;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_MarkRowsInvoiced"
+      },
+      "params": {
+        "BookingId": "Int",
+        "InvoiceId": "Int",
+        "RowNos": "VarChar(MAX)"
+      },
+      "snapshot": "SELECT BookingId, RowNo, InvoiceId FROM dbo.WN_BookingSchedule ORDER BY BookingId, RowNo",
+      "paramSql": "SELECT 592 AS BookingId, 1549 AS InvoiceId, '1,2,3,4,5' AS RowNos UNION ALL SELECT 596, 1549, '1' UNION ALL SELECT 595, 1548, '1,2,2,13'\n     UNION ALL SELECT 598, 1549, '13' UNION ALL SELECT 845, 1549, '99,100' UNION ALL SELECT 844, 1549, '-1,1' UNION ALL SELECT -1, 1549, '1'"
+    },
+    {
+      "name": "RentScheduleBookingRepository.RemoveOfferFromBookingRowsAsync (read): WN_BookingSchedule_GetRowsForOfferRemoval",
+      "old": {
+        "sql": "SELECT RowNo, MonthlyRent, DiscountType, DiscountValue, Tax, ISNULL(SecurityDeposit, 0) FROM dbo.WN_BookingSchedule WHERE BookingId = @b ORDER BY RowNo"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_GetRowsForOfferRemoval"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT 592 AS b UNION ALL SELECT 594 UNION ALL SELECT 595 UNION ALL SELECT 596 UNION ALL SELECT 598 UNION ALL SELECT 844 UNION ALL SELECT 845 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingScheduleChanges ON;\nINSERT INTO dbo.WN_BookingScheduleChanges (Id, BookingId, RequestedById, RequestedAt, Status, RowsJson, DecidedById, DecidedAt, Note) VALUES\n (990001, 845, 34, '2026-12-20 10:00', 'Pending', N'[{\"RowNo\":1}]', NULL, NULL, NULL),\n (990002, 845, 103, '2026-12-10 10:00', 'Approved', N'[]', 104, '2026-12-11 08:00', N'ok'),\n (990003, 844, 103, '2026-12-19 09:00', 'Pending', N'[{\"RowNo\":2}]', NULL, NULL, NULL),\n (990004, 598, NULL, '2026-12-01 12:00', 'SentBack', N'[]', 34, '2026-12-02 09:30', N'fix row 2'),\n (990005, 569, 1, '2026-12-18 15:00', 'Pending', N'[]', NULL, NULL, NULL),\n (990006, 569, 34, '2026-11-18 15:00', 'Approved', N'[]', 82, '2026-11-19 15:00', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingScheduleChanges OFF;",
+      "name": "RentScheduleBookingRepository.GetPendingChangeAsync: WN_BookingScheduleChanges_GetPendingByBooking",
+      "old": {
+        "sql": "\n            SELECT c.Id, c.BookingId, c.RequestedById, ru.Name AS RequestedByName, ru.ManagerId AS RequestedByManagerId, c.RequestedAt, c.Status, c.RowsJson,\n                   c.DecidedById, du.Name AS DecidedByName, c.DecidedAt, c.Note,\n                   cust.CustomerName, s.Name AS SpaceName, s.LocationId, l.Name AS LocationName\n            FROM dbo.WN_BookingScheduleChanges c WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = c.BookingId\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = c.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = c.DecidedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust WHERE c.BookingId = @b AND c.Status = 'Pending' ORDER BY c.Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingScheduleChanges_GetPendingByBooking"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT 845 AS b UNION ALL SELECT 844 UNION ALL SELECT 596 UNION ALL SELECT 595 UNION ALL SELECT 569 UNION ALL SELECT 1 UNION ALL SELECT -1 UNION ALL SELECT 598"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingScheduleChanges ON;\nINSERT INTO dbo.WN_BookingScheduleChanges (Id, BookingId, RequestedById, RequestedAt, Status, RowsJson, DecidedById, DecidedAt, Note) VALUES\n (990001, 845, 34, '2026-12-20 10:00', 'Pending', N'[{\"RowNo\":1}]', NULL, NULL, NULL),\n (990002, 845, 103, '2026-12-10 10:00', 'Approved', N'[]', 104, '2026-12-11 08:00', N'ok'),\n (990003, 844, 103, '2026-12-19 09:00', 'Pending', N'[{\"RowNo\":2}]', NULL, NULL, NULL),\n (990004, 598, NULL, '2026-12-01 12:00', 'SentBack', N'[]', 34, '2026-12-02 09:30', N'fix row 2'),\n (990005, 569, 1, '2026-12-18 15:00', 'Pending', N'[]', NULL, NULL, NULL),\n (990006, 569, 34, '2026-11-18 15:00', 'Approved', N'[]', 82, '2026-11-19 15:00', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingScheduleChanges OFF;",
+      "name": "RentScheduleBookingRepository.GetChangeAsync: WN_BookingScheduleChanges_GetById",
+      "old": {
+        "sql": "\n            SELECT c.Id, c.BookingId, c.RequestedById, ru.Name AS RequestedByName, ru.ManagerId AS RequestedByManagerId, c.RequestedAt, c.Status, c.RowsJson,\n                   c.DecidedById, du.Name AS DecidedByName, c.DecidedAt, c.Note,\n                   cust.CustomerName, s.Name AS SpaceName, s.LocationId, l.Name AS LocationName\n            FROM dbo.WN_BookingScheduleChanges c WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = c.BookingId\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = c.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = c.DecidedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust WHERE c.Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingScheduleChanges_GetById"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT 990001 AS id UNION ALL SELECT 990002 UNION ALL SELECT 990004 UNION ALL SELECT 990005 UNION ALL SELECT 990006 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingScheduleChanges ON;\nINSERT INTO dbo.WN_BookingScheduleChanges (Id, BookingId, RequestedById, RequestedAt, Status, RowsJson, DecidedById, DecidedAt, Note) VALUES\n (990001, 845, 34, '2026-12-20 10:00', 'Pending', N'[{\"RowNo\":1}]', NULL, NULL, NULL),\n (990002, 845, 103, '2026-12-10 10:00', 'Approved', N'[]', 104, '2026-12-11 08:00', N'ok'),\n (990003, 844, 103, '2026-12-19 09:00', 'Pending', N'[{\"RowNo\":2}]', NULL, NULL, NULL),\n (990004, 598, NULL, '2026-12-01 12:00', 'SentBack', N'[]', 34, '2026-12-02 09:30', N'fix row 2'),\n (990005, 569, 1, '2026-12-18 15:00', 'Pending', N'[]', NULL, NULL, NULL),\n (990006, 569, 34, '2026-11-18 15:00', 'Approved', N'[]', 82, '2026-11-19 15:00', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingScheduleChanges OFF;",
+      "name": "RentScheduleBookingRepository.ListChangesAsync (all): WN_BookingScheduleChanges_GetList",
+      "old": {
+        "sql": "\n            SELECT c.Id, c.BookingId, c.RequestedById, ru.Name AS RequestedByName, ru.ManagerId AS RequestedByManagerId, c.RequestedAt, c.Status, c.RowsJson,\n                   c.DecidedById, du.Name AS DecidedByName, c.DecidedAt, c.Note,\n                   cust.CustomerName, s.Name AS SpaceName, s.LocationId, l.Name AS LocationName\n            FROM dbo.WN_BookingScheduleChanges c WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = c.BookingId\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = c.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = c.DecidedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust ORDER BY CASE WHEN c.Status = 'Pending' THEN 0 ELSE 1 END, c.RequestedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingScheduleChanges_GetList"
+      },
+      "params": {
+        "PendingOnly": "Bit",
+        "mgr": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST(0 AS BIT) AS PendingOnly, CAST(NULL AS INT) AS mgr, CAST(NULL AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingScheduleChanges ON;\nINSERT INTO dbo.WN_BookingScheduleChanges (Id, BookingId, RequestedById, RequestedAt, Status, RowsJson, DecidedById, DecidedAt, Note) VALUES\n (990001, 845, 34, '2026-12-20 10:00', 'Pending', N'[{\"RowNo\":1}]', NULL, NULL, NULL),\n (990002, 845, 103, '2026-12-10 10:00', 'Approved', N'[]', 104, '2026-12-11 08:00', N'ok'),\n (990003, 844, 103, '2026-12-19 09:00', 'Pending', N'[{\"RowNo\":2}]', NULL, NULL, NULL),\n (990004, 598, NULL, '2026-12-01 12:00', 'SentBack', N'[]', 34, '2026-12-02 09:30', N'fix row 2'),\n (990005, 569, 1, '2026-12-18 15:00', 'Pending', N'[]', NULL, NULL, NULL),\n (990006, 569, 34, '2026-11-18 15:00', 'Approved', N'[]', 82, '2026-11-19 15:00', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingScheduleChanges OFF;",
+      "name": "RentScheduleBookingRepository.ListChangesAsync (pending only): WN_BookingScheduleChanges_GetList",
+      "old": {
+        "sql": "\n            SELECT c.Id, c.BookingId, c.RequestedById, ru.Name AS RequestedByName, ru.ManagerId AS RequestedByManagerId, c.RequestedAt, c.Status, c.RowsJson,\n                   c.DecidedById, du.Name AS DecidedByName, c.DecidedAt, c.Note,\n                   cust.CustomerName, s.Name AS SpaceName, s.LocationId, l.Name AS LocationName\n            FROM dbo.WN_BookingScheduleChanges c WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = c.BookingId\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = c.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = c.DecidedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust WHERE c.Status = 'Pending' ORDER BY CASE WHEN c.Status = 'Pending' THEN 0 ELSE 1 END, c.RequestedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingScheduleChanges_GetList"
+      },
+      "params": {
+        "PendingOnly": "Bit",
+        "mgr": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST(1 AS BIT) AS PendingOnly, CAST(NULL AS INT) AS mgr, CAST(NULL AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingScheduleChanges ON;\nINSERT INTO dbo.WN_BookingScheduleChanges (Id, BookingId, RequestedById, RequestedAt, Status, RowsJson, DecidedById, DecidedAt, Note) VALUES\n (990001, 845, 34, '2026-12-20 10:00', 'Pending', N'[{\"RowNo\":1}]', NULL, NULL, NULL),\n (990002, 845, 103, '2026-12-10 10:00', 'Approved', N'[]', 104, '2026-12-11 08:00', N'ok'),\n (990003, 844, 103, '2026-12-19 09:00', 'Pending', N'[{\"RowNo\":2}]', NULL, NULL, NULL),\n (990004, 598, NULL, '2026-12-01 12:00', 'SentBack', N'[]', 34, '2026-12-02 09:30', N'fix row 2'),\n (990005, 569, 1, '2026-12-18 15:00', 'Pending', N'[]', NULL, NULL, NULL),\n (990006, 569, 34, '2026-11-18 15:00', 'Approved', N'[]', 82, '2026-11-19 15:00', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingScheduleChanges OFF;",
+      "name": "RentScheduleBookingRepository.ListChangesAsync (manager, no locations): WN_BookingScheduleChanges_GetList",
+      "old": {
+        "sql": "\n            SELECT c.Id, c.BookingId, c.RequestedById, ru.Name AS RequestedByName, ru.ManagerId AS RequestedByManagerId, c.RequestedAt, c.Status, c.RowsJson,\n                   c.DecidedById, du.Name AS DecidedByName, c.DecidedAt, c.Note,\n                   cust.CustomerName, s.Name AS SpaceName, s.LocationId, l.Name AS LocationName\n            FROM dbo.WN_BookingScheduleChanges c WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = c.BookingId\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = c.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = c.DecidedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust WHERE (ru.ManagerId = @mgr) ORDER BY CASE WHEN c.Status = 'Pending' THEN 0 ELSE 1 END, c.RequestedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingScheduleChanges_GetList"
+      },
+      "params": {
+        "PendingOnly": "Bit",
+        "mgr": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST(0 AS BIT) AS PendingOnly, 82 AS mgr, CAST(NULL AS VARCHAR(MAX)) AS Locs UNION ALL SELECT 0, 104, NULL UNION ALL SELECT 0, -1, NULL"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingScheduleChanges ON;\nINSERT INTO dbo.WN_BookingScheduleChanges (Id, BookingId, RequestedById, RequestedAt, Status, RowsJson, DecidedById, DecidedAt, Note) VALUES\n (990001, 845, 34, '2026-12-20 10:00', 'Pending', N'[{\"RowNo\":1}]', NULL, NULL, NULL),\n (990002, 845, 103, '2026-12-10 10:00', 'Approved', N'[]', 104, '2026-12-11 08:00', N'ok'),\n (990003, 844, 103, '2026-12-19 09:00', 'Pending', N'[{\"RowNo\":2}]', NULL, NULL, NULL),\n (990004, 598, NULL, '2026-12-01 12:00', 'SentBack', N'[]', 34, '2026-12-02 09:30', N'fix row 2'),\n (990005, 569, 1, '2026-12-18 15:00', 'Pending', N'[]', NULL, NULL, NULL),\n (990006, 569, 34, '2026-11-18 15:00', 'Approved', N'[]', 82, '2026-11-19 15:00', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingScheduleChanges OFF;",
+      "name": "RentScheduleBookingRepository.ListChangesAsync (pending, manager, no locations): WN_BookingScheduleChanges_GetList",
+      "old": {
+        "sql": "\n            SELECT c.Id, c.BookingId, c.RequestedById, ru.Name AS RequestedByName, ru.ManagerId AS RequestedByManagerId, c.RequestedAt, c.Status, c.RowsJson,\n                   c.DecidedById, du.Name AS DecidedByName, c.DecidedAt, c.Note,\n                   cust.CustomerName, s.Name AS SpaceName, s.LocationId, l.Name AS LocationName\n            FROM dbo.WN_BookingScheduleChanges c WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = c.BookingId\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = c.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = c.DecidedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust WHERE c.Status = 'Pending' AND (ru.ManagerId = @mgr) ORDER BY CASE WHEN c.Status = 'Pending' THEN 0 ELSE 1 END, c.RequestedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingScheduleChanges_GetList"
+      },
+      "params": {
+        "PendingOnly": "Bit",
+        "mgr": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST(1 AS BIT) AS PendingOnly, 82 AS mgr, CAST(NULL AS VARCHAR(MAX)) AS Locs UNION ALL SELECT 1, 104, NULL"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingScheduleChanges ON;\nINSERT INTO dbo.WN_BookingScheduleChanges (Id, BookingId, RequestedById, RequestedAt, Status, RowsJson, DecidedById, DecidedAt, Note) VALUES\n (990001, 845, 34, '2026-12-20 10:00', 'Pending', N'[{\"RowNo\":1}]', NULL, NULL, NULL),\n (990002, 845, 103, '2026-12-10 10:00', 'Approved', N'[]', 104, '2026-12-11 08:00', N'ok'),\n (990003, 844, 103, '2026-12-19 09:00', 'Pending', N'[{\"RowNo\":2}]', NULL, NULL, NULL),\n (990004, 598, NULL, '2026-12-01 12:00', 'SentBack', N'[]', 34, '2026-12-02 09:30', N'fix row 2'),\n (990005, 569, 1, '2026-12-18 15:00', 'Pending', N'[]', NULL, NULL, NULL),\n (990006, 569, 34, '2026-11-18 15:00', 'Approved', N'[]', 82, '2026-11-19 15:00', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingScheduleChanges OFF;",
+      "name": "RentScheduleBookingRepository.ListChangesAsync (manager and locations): WN_BookingScheduleChanges_GetList",
+      "old": {
+        "sql": "\n            SELECT c.Id, c.BookingId, c.RequestedById, ru.Name AS RequestedByName, ru.ManagerId AS RequestedByManagerId, c.RequestedAt, c.Status, c.RowsJson,\n                   c.DecidedById, du.Name AS DecidedByName, c.DecidedAt, c.Note,\n                   cust.CustomerName, s.Name AS SpaceName, s.LocationId, l.Name AS LocationName\n            FROM dbo.WN_BookingScheduleChanges c WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = c.BookingId\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = c.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = c.DecidedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust WHERE (ru.ManagerId = @mgr OR s.LocationId IN ({Locs})) ORDER BY CASE WHEN c.Status = 'Pending' THEN 0 ELSE 1 END, c.RequestedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingScheduleChanges_GetList"
+      },
+      "params": {
+        "PendingOnly": "Bit",
+        "mgr": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST(0 AS BIT) AS PendingOnly, 104 AS mgr, CAST('2' AS VARCHAR(MAX)) AS Locs UNION ALL SELECT 0, 82, '1' UNION ALL SELECT 0, -1, '1,2' UNION ALL SELECT 0, -1, '3'"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingScheduleChanges ON;\nINSERT INTO dbo.WN_BookingScheduleChanges (Id, BookingId, RequestedById, RequestedAt, Status, RowsJson, DecidedById, DecidedAt, Note) VALUES\n (990001, 845, 34, '2026-12-20 10:00', 'Pending', N'[{\"RowNo\":1}]', NULL, NULL, NULL),\n (990002, 845, 103, '2026-12-10 10:00', 'Approved', N'[]', 104, '2026-12-11 08:00', N'ok'),\n (990003, 844, 103, '2026-12-19 09:00', 'Pending', N'[{\"RowNo\":2}]', NULL, NULL, NULL),\n (990004, 598, NULL, '2026-12-01 12:00', 'SentBack', N'[]', 34, '2026-12-02 09:30', N'fix row 2'),\n (990005, 569, 1, '2026-12-18 15:00', 'Pending', N'[]', NULL, NULL, NULL),\n (990006, 569, 34, '2026-11-18 15:00', 'Approved', N'[]', 82, '2026-11-19 15:00', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingScheduleChanges OFF;",
+      "name": "RentScheduleBookingRepository.ListChangesAsync (pending, manager and locations): WN_BookingScheduleChanges_GetList",
+      "old": {
+        "sql": "\n            SELECT c.Id, c.BookingId, c.RequestedById, ru.Name AS RequestedByName, ru.ManagerId AS RequestedByManagerId, c.RequestedAt, c.Status, c.RowsJson,\n                   c.DecidedById, du.Name AS DecidedByName, c.DecidedAt, c.Note,\n                   cust.CustomerName, s.Name AS SpaceName, s.LocationId, l.Name AS LocationName\n            FROM dbo.WN_BookingScheduleChanges c WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = c.BookingId\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = c.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = c.DecidedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust WHERE c.Status = 'Pending' AND (ru.ManagerId = @mgr OR s.LocationId IN ({Locs})) ORDER BY CASE WHEN c.Status = 'Pending' THEN 0 ELSE 1 END, c.RequestedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingScheduleChanges_GetList"
+      },
+      "params": {
+        "PendingOnly": "Bit",
+        "mgr": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST(1 AS BIT) AS PendingOnly, 82 AS mgr, CAST('2' AS VARCHAR(MAX)) AS Locs UNION ALL SELECT 1, -1, '1'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingScheduleChanges ON;\nINSERT INTO dbo.WN_BookingScheduleChanges (Id, BookingId, RequestedById, RequestedAt, Status, RowsJson, DecidedById, DecidedAt, Note) VALUES\n (990001, 845, 34, '2026-12-20 10:00', 'Pending', N'[{\"RowNo\":1}]', NULL, NULL, NULL),\n (990002, 845, 103, '2026-12-10 10:00', 'Approved', N'[]', 104, '2026-12-11 08:00', N'ok'),\n (990003, 844, 103, '2026-12-19 09:00', 'Pending', N'[{\"RowNo\":2}]', NULL, NULL, NULL),\n (990004, 598, NULL, '2026-12-01 12:00', 'SentBack', N'[]', 34, '2026-12-02 09:30', N'fix row 2'),\n (990005, 569, 1, '2026-12-18 15:00', 'Pending', N'[]', NULL, NULL, NULL),\n (990006, 569, 34, '2026-11-18 15:00', 'Approved', N'[]', 82, '2026-11-19 15:00', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingScheduleChanges OFF;",
+      "name": "RentScheduleBookingRepository.InsertChangeAsync: WN_BookingScheduleChanges_InsertIfNoPending",
+      "ignoreColumns": [
+        ""
+      ],
+      "old": {
+        "sql": "\n                IF EXISTS (SELECT 1 FROM dbo.WN_BookingScheduleChanges WITH (UPDLOCK, HOLDLOCK) WHERE BookingId = @b AND Status = 'Pending')\n                    SELECT CAST(NULL AS INT);\n                ELSE\n                BEGIN\n                    INSERT INTO dbo.WN_BookingScheduleChanges (BookingId, RequestedById, RequestedAt, Status, RowsJson)\n                    VALUES (@b, @u, @at, 'Pending', @rows);\n                    SELECT CAST(SCOPE_IDENTITY() AS INT);\n                END"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingScheduleChanges_InsertIfNoPending"
+      },
+      "params": {
+        "b": "Int",
+        "u": "Int",
+        "at": "DateTime2",
+        "rows": "NVarChar(MAX)"
+      },
+      "snapshot": "SELECT BookingId, RequestedById, RequestedAt, Status, RowsJson, DecidedById, DecidedAt, Note FROM dbo.WN_BookingScheduleChanges ORDER BY BookingId, RequestedAt",
+      "paramSql": "SELECT 598 AS b, 34 AS u, CAST('2026-12-21 11:30:00' AS DATETIME2) AS at, N'[{\"RowNo\":3,\"Rent\":1}]' AS rows UNION ALL SELECT 845, 34, CAST('2026-12-21 11:30:00' AS DATETIME2), N'[]' UNION ALL SELECT 595, 103, CAST('2026-12-21 11:30:00' AS DATETIME2), N'[]'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingScheduleChanges ON;\nINSERT INTO dbo.WN_BookingScheduleChanges (Id, BookingId, RequestedById, RequestedAt, Status, RowsJson, DecidedById, DecidedAt, Note) VALUES\n (990001, 845, 34, '2026-12-20 10:00', 'Pending', N'[{\"RowNo\":1}]', NULL, NULL, NULL),\n (990002, 845, 103, '2026-12-10 10:00', 'Approved', N'[]', 104, '2026-12-11 08:00', N'ok'),\n (990003, 844, 103, '2026-12-19 09:00', 'Pending', N'[{\"RowNo\":2}]', NULL, NULL, NULL),\n (990004, 598, NULL, '2026-12-01 12:00', 'SentBack', N'[]', 34, '2026-12-02 09:30', N'fix row 2'),\n (990005, 569, 1, '2026-12-18 15:00', 'Pending', N'[]', NULL, NULL, NULL),\n (990006, 569, 34, '2026-11-18 15:00', 'Approved', N'[]', 82, '2026-11-19 15:00', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingScheduleChanges OFF;",
+      "name": "RentScheduleBookingRepository.DecideChangeAsync: WN_BookingScheduleChanges_Decide",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingScheduleChanges\n                SET Status = @s, DecidedById = @u, DecidedAt = @at, Note = @n, RowsJson = ISNULL(@rows, RowsJson)\n                WHERE Id = @id AND Status = 'Pending'"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingScheduleChanges_Decide"
+      },
+      "params": {
+        "id": "Int",
+        "s": "NVarChar(4000)",
+        "u": "Int",
+        "at": "DateTime2",
+        "n": "NVarChar(MAX)",
+        "rows": "NVarChar(MAX)"
+      },
+      "snapshot": "SELECT Id, BookingId, RequestedById, RequestedAt, Status, RowsJson, DecidedById, DecidedAt, Note FROM dbo.WN_BookingScheduleChanges ORDER BY Id",
+      "paramSql": "SELECT 990001 AS id, N'Approved' AS s, 82 AS u, CAST('2026-12-21 11:30:00' AS DATETIME2) AS at, N'looks right' AS n, N'[{\"RowNo\":1,\"x\":2}]' AS rows\n     UNION ALL SELECT 990003, N'SentBack', 104, CAST('2026-12-21 11:30:00' AS DATETIME2), NULL, NULL UNION ALL SELECT 990002, N'Approved', 1, CAST('2026-12-21 11:30:00' AS DATETIME2), N'again', NULL UNION ALL SELECT -1, N'Approved', 1, CAST('2026-12-21 11:30:00' AS DATETIME2), NULL, NULL"
+    }
+  ]
+}

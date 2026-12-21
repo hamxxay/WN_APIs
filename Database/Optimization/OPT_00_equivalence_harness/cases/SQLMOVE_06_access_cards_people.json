@@ -1,0 +1,155 @@
+// SQLMOVE_06 (Database/Optimization/SQLMOVE_06_access_cards_people.sql): people on other bookings, access cards by location, nav badge reads.
+// old = the SQL text DbRepository.cs sends today; new = the procedure. Id lists the C# sent as @SecLoc0.. or interpolated are written as a literal list.
+// Inputs from real SAC400 rows; values are never printed.
+{
+  "cases": [
+    {
+      "name": "GetPeopleOnOtherActiveBookingsDbAsync: WN_BookingAttendants_GetPeopleOnOtherActive",
+      "old": {
+        "sql": "\r\n                DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);\r\n                SELECT DISTINCT ba.PersonId\r\n                FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)\r\n                JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = ba.BookingDetailId\r\n                JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid\r\n                WHERE ba.PersonId IN ({PersonIds})\r\n                  AND b.Id <> @BookingId AND b.IsDeleted = 0 AND b.BookingStatusId IN (1, 2, 5, 33)\r\n                  AND (b.EndOn IS NULL OR CAST(b.EndOn AS DATE) >= @Today)\r\n                  AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= @Today);"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingAttendants_GetPeopleOnOtherActive"
+      },
+      "params": {
+        "BookingId": "Int",
+        "PersonIds": "VarChar(MAX)"
+      },
+      "paramSets": [
+        {
+          "BookingId": -1,
+          "PersonIds": "999999999"
+        }
+      ],
+      "paramSql": "SELECT * FROM (SELECT TOP 20 b.Id AS BookingId, STRING_AGG(CAST(ba.PersonId AS VARCHAR(MAX)), ',') AS PersonIds FROM dbo.WN_BookingAttendants ba JOIN dbo.WN_BookingDetails bd ON bd.Id = ba.BookingDetailId JOIN dbo.WN_Bookings b ON b.IdGUID = bd.BookingGuid GROUP BY b.Id ORDER BY b.Id DESC) a UNION ALL SELECT -1, (SELECT STRING_AGG(CAST(PersonId AS VARCHAR(MAX)), ',') FROM (SELECT DISTINCT PersonId FROM dbo.WN_BookingAttendants) p)",
+      "maxSets": 30
+    },
+    {
+      "name": "GetAccessCardsInLocationsAsync, no filters, all / one location, pages: WN_AccessCards_GetListInLocations",
+      "old": {
+        "sql": "\r\n                SELECT ac.Id, ac.IdGUID, ac.LocationId, l.Name AS LocationName, ac.CustomerId,\r\n                    COALESCE(NULLIF(RTRIM(LTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), ''), u.Name, 'Customer') AS CustomerName,\r\n                    cu.Email AS CustomerEmail,\r\n                    ac.BookingId, ac.SpaceId, s.Name AS SpaceName, s.Code AS SpaceCode, ac.CardNumber, ac.StartDate, ac.EndDate, ac.Status,\r\n                    CASE WHEN ac.Status = 1 THEN 'Active' WHEN ac.Status = 2 THEN 'Restricted' WHEN ac.Status = 3 THEN 'Inactive' ELSE 'Unknown' END AS StatusLabel,\r\n                    ac.CreatedOn, ac.UpdatedOn, COUNT(*) OVER() AS TotalCount\r\n                FROM dbo.WN_AccessCards ac WITH (NOLOCK)\r\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ac.LocationId\r\n                LEFT JOIN dbo.WN_Customers cu WITH (NOLOCK) ON cu.Id = ac.CustomerId\r\n                LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = cu.UserId\r\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = ac.SpaceId\r\n                LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = ac.BookingId\r\n                LEFT JOIN dbo.WN_Spaces sb WITH (NOLOCK) ON sb.Id = b.SpaceId\r\n                WHERE COALESCE(ac.LocationId, s.LocationId, sb.LocationId) IN ({LocationIds})\r\n                  AND (@BookingId IS NULL OR ac.BookingId = @BookingId)\r\n                  AND (@CustomerId IS NULL OR ac.CustomerId = @CustomerId)\r\n                  AND (@SpaceId IS NULL OR ac.SpaceId = @SpaceId)\r\n                  AND (@Status IS NULL OR ac.Status = @Status)\r\n                  AND (@Search IS NULL OR @Search = ''\r\n                       OR ac.CardNumber LIKE '%' + @Search + '%' OR cu.FirstName LIKE '%' + @Search + '%'\r\n                       OR cu.LastName LIKE '%' + @Search + '%' OR cu.Email LIKE '%' + @Search + '%' OR s.Name LIKE '%' + @Search + '%')\r\n                ORDER BY ac.Id DESC\r\n                OFFSET (@Page - 1) * @Limit ROWS FETCH NEXT @Limit ROWS ONLY;"
+      },
+      "new": {
+        "proc": "dbo.WN_AccessCards_GetListInLocations"
+      },
+      "params": {
+        "Page": "Int",
+        "Limit": "Int",
+        "Search": "NVarChar(255)",
+        "BookingId": "Int",
+        "CustomerId": "Int",
+        "SpaceId": "Int",
+        "Status": "Int",
+        "LocationIds": "VarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSql": "SELECT p.Page, p.Limit, CAST(NULL AS NVARCHAR(255)) AS Search, CAST(NULL AS INT) AS BookingId, CAST(NULL AS INT) AS CustomerId, CAST(NULL AS INT) AS SpaceId, CAST(NULL AS INT) AS Status, l.LocationIds FROM (VALUES (1, 20), (2, 20), (1, 500), (99, 20), (3, 7)) p(Page, Limit) CROSS JOIN (SELECT (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Locations) AS LocationIds UNION ALL SELECT * FROM (SELECT TOP 4 CAST(Id AS VARCHAR(MAX)) AS LocationIds FROM dbo.WN_Locations ORDER BY Id) x) l",
+      "maxSets": 40
+    },
+    {
+      "name": "GetAccessCardsInLocationsAsync, search: WN_AccessCards_GetListInLocations",
+      "old": {
+        "sql": "\r\n                SELECT ac.Id, ac.IdGUID, ac.LocationId, l.Name AS LocationName, ac.CustomerId,\r\n                    COALESCE(NULLIF(RTRIM(LTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), ''), u.Name, 'Customer') AS CustomerName,\r\n                    cu.Email AS CustomerEmail,\r\n                    ac.BookingId, ac.SpaceId, s.Name AS SpaceName, s.Code AS SpaceCode, ac.CardNumber, ac.StartDate, ac.EndDate, ac.Status,\r\n                    CASE WHEN ac.Status = 1 THEN 'Active' WHEN ac.Status = 2 THEN 'Restricted' WHEN ac.Status = 3 THEN 'Inactive' ELSE 'Unknown' END AS StatusLabel,\r\n                    ac.CreatedOn, ac.UpdatedOn, COUNT(*) OVER() AS TotalCount\r\n                FROM dbo.WN_AccessCards ac WITH (NOLOCK)\r\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ac.LocationId\r\n                LEFT JOIN dbo.WN_Customers cu WITH (NOLOCK) ON cu.Id = ac.CustomerId\r\n                LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = cu.UserId\r\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = ac.SpaceId\r\n                LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = ac.BookingId\r\n                LEFT JOIN dbo.WN_Spaces sb WITH (NOLOCK) ON sb.Id = b.SpaceId\r\n                WHERE COALESCE(ac.LocationId, s.LocationId, sb.LocationId) IN ({LocationIds})\r\n                  AND (@BookingId IS NULL OR ac.BookingId = @BookingId)\r\n                  AND (@CustomerId IS NULL OR ac.CustomerId = @CustomerId)\r\n                  AND (@SpaceId IS NULL OR ac.SpaceId = @SpaceId)\r\n                  AND (@Status IS NULL OR ac.Status = @Status)\r\n                  AND (@Search IS NULL OR @Search = ''\r\n                       OR ac.CardNumber LIKE '%' + @Search + '%' OR cu.FirstName LIKE '%' + @Search + '%'\r\n                       OR cu.LastName LIKE '%' + @Search + '%' OR cu.Email LIKE '%' + @Search + '%' OR s.Name LIKE '%' + @Search + '%')\r\n                ORDER BY ac.Id DESC\r\n                OFFSET (@Page - 1) * @Limit ROWS FETCH NEXT @Limit ROWS ONLY;"
+      },
+      "new": {
+        "proc": "dbo.WN_AccessCards_GetListInLocations"
+      },
+      "params": {
+        "Page": "Int",
+        "Limit": "Int",
+        "Search": "NVarChar(255)",
+        "BookingId": "Int",
+        "CustomerId": "Int",
+        "SpaceId": "Int",
+        "Status": "Int",
+        "LocationIds": "VarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSets": [
+        {
+          "Page": 1,
+          "Limit": 20,
+          "Search": "",
+          "BookingId": null,
+          "CustomerId": null,
+          "SpaceId": null,
+          "Status": null,
+          "LocationIds": "1,2,3,4,5,6,7,8,9,10"
+        }
+      ],
+      "paramSql": "SELECT 1 AS Page, 50 AS Limit, s.Search, CAST(NULL AS INT) AS BookingId, CAST(NULL AS INT) AS CustomerId, CAST(NULL AS INT) AS SpaceId, CAST(NULL AS INT) AS Status, (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Locations) AS LocationIds FROM (SELECT * FROM (SELECT TOP 4 CAST(LEFT(CardNumber, 3) AS NVARCHAR(255)) AS Search FROM dbo.WN_AccessCards WHERE CardNumber IS NOT NULL ORDER BY Id DESC) t UNION SELECT N'a' UNION SELECT N'zzqq-none') s"
+    },
+    {
+      "name": "GetAccessCardsInLocationsAsync, booking / customer / space / status filters: WN_AccessCards_GetListInLocations",
+      "old": {
+        "sql": "\r\n                SELECT ac.Id, ac.IdGUID, ac.LocationId, l.Name AS LocationName, ac.CustomerId,\r\n                    COALESCE(NULLIF(RTRIM(LTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), ''), u.Name, 'Customer') AS CustomerName,\r\n                    cu.Email AS CustomerEmail,\r\n                    ac.BookingId, ac.SpaceId, s.Name AS SpaceName, s.Code AS SpaceCode, ac.CardNumber, ac.StartDate, ac.EndDate, ac.Status,\r\n                    CASE WHEN ac.Status = 1 THEN 'Active' WHEN ac.Status = 2 THEN 'Restricted' WHEN ac.Status = 3 THEN 'Inactive' ELSE 'Unknown' END AS StatusLabel,\r\n                    ac.CreatedOn, ac.UpdatedOn, COUNT(*) OVER() AS TotalCount\r\n                FROM dbo.WN_AccessCards ac WITH (NOLOCK)\r\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ac.LocationId\r\n                LEFT JOIN dbo.WN_Customers cu WITH (NOLOCK) ON cu.Id = ac.CustomerId\r\n                LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = cu.UserId\r\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = ac.SpaceId\r\n                LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = ac.BookingId\r\n                LEFT JOIN dbo.WN_Spaces sb WITH (NOLOCK) ON sb.Id = b.SpaceId\r\n                WHERE COALESCE(ac.LocationId, s.LocationId, sb.LocationId) IN ({LocationIds})\r\n                  AND (@BookingId IS NULL OR ac.BookingId = @BookingId)\r\n                  AND (@CustomerId IS NULL OR ac.CustomerId = @CustomerId)\r\n                  AND (@SpaceId IS NULL OR ac.SpaceId = @SpaceId)\r\n                  AND (@Status IS NULL OR ac.Status = @Status)\r\n                  AND (@Search IS NULL OR @Search = ''\r\n                       OR ac.CardNumber LIKE '%' + @Search + '%' OR cu.FirstName LIKE '%' + @Search + '%'\r\n                       OR cu.LastName LIKE '%' + @Search + '%' OR cu.Email LIKE '%' + @Search + '%' OR s.Name LIKE '%' + @Search + '%')\r\n                ORDER BY ac.Id DESC\r\n                OFFSET (@Page - 1) * @Limit ROWS FETCH NEXT @Limit ROWS ONLY;"
+      },
+      "new": {
+        "proc": "dbo.WN_AccessCards_GetListInLocations"
+      },
+      "params": {
+        "Page": "Int",
+        "Limit": "Int",
+        "Search": "NVarChar(255)",
+        "BookingId": "Int",
+        "CustomerId": "Int",
+        "SpaceId": "Int",
+        "Status": "Int",
+        "LocationIds": "VarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSql": "SELECT * FROM (SELECT TOP 5 1 AS Page, 20 AS Limit, CAST(NULL AS NVARCHAR(255)) AS Search, BookingId, CAST(NULL AS INT) AS CustomerId, CAST(NULL AS INT) AS SpaceId, CAST(NULL AS INT) AS Status, (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Locations) AS LocationIds FROM dbo.WN_AccessCards WHERE BookingId IS NOT NULL GROUP BY BookingId ORDER BY COUNT(*) DESC) a\n     UNION ALL SELECT * FROM (SELECT TOP 5 1 AS Page, 20 AS Limit, CAST(NULL AS NVARCHAR(255)) AS Search, CAST(NULL AS INT) AS BookingId, CustomerId, CAST(NULL AS INT) AS SpaceId, CAST(NULL AS INT) AS Status, (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Locations) AS LocationIds FROM dbo.WN_AccessCards WHERE CustomerId IS NOT NULL GROUP BY CustomerId ORDER BY COUNT(*) DESC) b\n     UNION ALL SELECT * FROM (SELECT TOP 5 1 AS Page, 20 AS Limit, CAST(NULL AS NVARCHAR(255)) AS Search, CAST(NULL AS INT) AS BookingId, CAST(NULL AS INT) AS CustomerId, SpaceId, CAST(NULL AS INT) AS Status, (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Locations) AS LocationIds FROM dbo.WN_AccessCards WHERE SpaceId IS NOT NULL GROUP BY SpaceId ORDER BY COUNT(*) DESC) c\n     UNION ALL SELECT 1, 20, NULL, NULL, NULL, NULL, st.Status, (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Locations) FROM (VALUES (1), (2), (3), (9)) st(Status)",
+      "maxSets": 30
+    },
+    {
+      "name": "GetAccessCardsInLocationsAsync, no location (C# writes IN (NULL)): WN_AccessCards_GetListInLocations with \"\"",
+      "old": {
+        "sql": "\r\n                SELECT ac.Id, ac.IdGUID, ac.LocationId, l.Name AS LocationName, ac.CustomerId,\r\n                    COALESCE(NULLIF(RTRIM(LTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), ''), u.Name, 'Customer') AS CustomerName,\r\n                    cu.Email AS CustomerEmail,\r\n                    ac.BookingId, ac.SpaceId, s.Name AS SpaceName, s.Code AS SpaceCode, ac.CardNumber, ac.StartDate, ac.EndDate, ac.Status,\r\n                    CASE WHEN ac.Status = 1 THEN 'Active' WHEN ac.Status = 2 THEN 'Restricted' WHEN ac.Status = 3 THEN 'Inactive' ELSE 'Unknown' END AS StatusLabel,\r\n                    ac.CreatedOn, ac.UpdatedOn, COUNT(*) OVER() AS TotalCount\r\n                FROM dbo.WN_AccessCards ac WITH (NOLOCK)\r\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ac.LocationId\r\n                LEFT JOIN dbo.WN_Customers cu WITH (NOLOCK) ON cu.Id = ac.CustomerId\r\n                LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = cu.UserId\r\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = ac.SpaceId\r\n                LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = ac.BookingId\r\n                LEFT JOIN dbo.WN_Spaces sb WITH (NOLOCK) ON sb.Id = b.SpaceId\r\n                WHERE COALESCE(ac.LocationId, s.LocationId, sb.LocationId) IN (NULL)\r\n                  AND (@BookingId IS NULL OR ac.BookingId = @BookingId)\r\n                  AND (@CustomerId IS NULL OR ac.CustomerId = @CustomerId)\r\n                  AND (@SpaceId IS NULL OR ac.SpaceId = @SpaceId)\r\n                  AND (@Status IS NULL OR ac.Status = @Status)\r\n                  AND (@Search IS NULL OR @Search = ''\r\n                       OR ac.CardNumber LIKE '%' + @Search + '%' OR cu.FirstName LIKE '%' + @Search + '%'\r\n                       OR cu.LastName LIKE '%' + @Search + '%' OR cu.Email LIKE '%' + @Search + '%' OR s.Name LIKE '%' + @Search + '%')\r\n                ORDER BY ac.Id DESC\r\n                OFFSET (@Page - 1) * @Limit ROWS FETCH NEXT @Limit ROWS ONLY;"
+      },
+      "new": {
+        "proc": "dbo.WN_AccessCards_GetListInLocations"
+      },
+      "params": {
+        "Page": "Int",
+        "Limit": "Int",
+        "Search": "NVarChar(255)",
+        "BookingId": "Int",
+        "CustomerId": "Int",
+        "SpaceId": "Int",
+        "Status": "Int",
+        "LocationIds": "VarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSets": [
+        {
+          "Page": 1,
+          "Limit": 20,
+          "Search": null,
+          "BookingId": null,
+          "CustomerId": null,
+          "SpaceId": null,
+          "Status": null,
+          "LocationIds": ""
+        }
+      ]
+    },
+    {
+      "name": "GetNavBadgeReadsDbAsync: WN_NAV_BadgeReads_GetByUser",
+      "old": {
+        "sql": "\r\n                IF OBJECT_ID(N'dbo.WN_NAV_BadgeReads', N'U') IS NOT NULL\r\n                    SELECT RouteKey, ReadItems FROM dbo.WN_NAV_BadgeReads WITH (NOLOCK) WHERE UserEmail = @Email;"
+      },
+      "new": {
+        "proc": "dbo.WN_NAV_BadgeReads_GetByUser"
+      },
+      "params": {
+        "Email": "NVarChar(200)"
+      },
+      "paramSets": [
+        {
+          "Email": "nobody@example.invalid"
+        }
+      ],
+      "paramSql": "SELECT DISTINCT UserEmail AS Email FROM dbo.WN_NAV_BadgeReads"
+    }
+  ]
+}

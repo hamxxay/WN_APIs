@@ -1,0 +1,533 @@
+// SQLMOVE_19 (Database/Optimization/SQLMOVE_19_dbrepository_fallbacks.sql): DbRepository.cs statements that had an "installed or not" fallback,
+// compared in their installed form. old = the SQL the C# sends today on a database with every feature script (cut out of DbRepository.cs),
+// new = the procedure. Each side runs in its own transaction, always rolled back. Writes compare the rows and the audit rows they make.
+{
+  "cases": [
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DbRepository.InsertQuotationAsync (required fields only): WN_Quotations_SetBreakdown",
+      "old": {
+        "sql": "UPDATE dbo.WN_Quotations SET DiscountType = @DT, DiscountAmount = @DA, SecurityDeposit = @SD WHERE Id = @QID"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_SetBreakdown"
+      },
+      "params": {
+        "QID": "Int",
+        "DT": "NVarChar(4000)",
+        "DA": "Decimal",
+        "SD": "Decimal",
+        "FID": "Int",
+        "BPM": "Int",
+        "SDM": "Int",
+        "PSBP": "Decimal",
+        "CAP": "Int",
+        "MBP": "Decimal",
+        "MDP": "Decimal",
+        "OT": "NVarChar(4000)",
+        "WTR": "Decimal",
+        "SendWht": "Bit"
+      },
+      "snapshot": "SELECT Id, DiscountType, DiscountAmount, SecurityDeposit, FloorId, BillingPeriodMonths, SecurityDepositMonths, PerSeatBasePrice, Capacity, MonthlyBasePrice,\n  MaxDiscountPercent, OfferingType, WHTaxId, SendWhtInvoice FROM dbo.WN_Quotations WHERE Id IN (529, 291, 290) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 529 AS QID, N'Percentage' AS DT, CAST(1234.565 AS DECIMAL(28,10)) AS DA, CAST(100000.125 AS DECIMAL(28,10)) AS SD, NULL AS FID, NULL AS BPM, NULL AS SDM, CAST(NULL AS DECIMAL(28,10)) AS PSBP, NULL AS CAP,\n   CAST(NULL AS DECIMAL(28,10)) AS MBP, CAST(NULL AS DECIMAL(28,10)) AS MDP, NULL AS OT, CAST(NULL AS DECIMAL(28,10)) AS WTR, CAST(0 AS BIT) AS SendWht UNION ALL SELECT 291 AS QID, N'Amount' AS DT, CAST(0 AS DECIMAL(28,10)) AS DA, CAST(0 AS DECIMAL(28,10)) AS SD, NULL AS FID, NULL AS BPM, NULL AS SDM, CAST(NULL AS DECIMAL(28,10)) AS PSBP, NULL AS CAP,\n   CAST(NULL AS DECIMAL(28,10)) AS MBP, CAST(NULL AS DECIMAL(28,10)) AS MDP, NULL AS OT, CAST(NULL AS DECIMAL(28,10)) AS WTR, CAST(0 AS BIT) AS SendWht"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DbRepository.InsertQuotationAsync (every field and WHT): WN_Quotations_SetBreakdown",
+      "old": {
+        "sql": "UPDATE dbo.WN_Quotations SET DiscountType = @DT, DiscountAmount = @DA, SecurityDeposit = @SD, FloorId = @FID, BillingPeriodMonths = @BPM, SecurityDepositMonths = @SDM, PerSeatBasePrice = @PSBP, Capacity = @CAP, MonthlyBasePrice = @MBP, MaxDiscountPercent = @MDP, OfferingType = @OT, WHTaxId = @WTR, SendWhtInvoice = 1 WHERE Id = @QID"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_SetBreakdown"
+      },
+      "params": {
+        "QID": "Int",
+        "DT": "NVarChar(4000)",
+        "DA": "Decimal",
+        "SD": "Decimal",
+        "FID": "Int",
+        "BPM": "Int",
+        "SDM": "Int",
+        "PSBP": "Decimal",
+        "CAP": "Int",
+        "MBP": "Decimal",
+        "MDP": "Decimal",
+        "OT": "NVarChar(4000)",
+        "WTR": "Decimal",
+        "SendWht": "Bit"
+      },
+      "snapshot": "SELECT Id, DiscountType, DiscountAmount, SecurityDeposit, FloorId, BillingPeriodMonths, SecurityDepositMonths, PerSeatBasePrice, Capacity, MonthlyBasePrice,\n  MaxDiscountPercent, OfferingType, WHTaxId, SendWhtInvoice FROM dbo.WN_Quotations WHERE Id IN (529, 291, 290) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 529 AS QID, N'Fixed' AS DT, CAST(5000.005 AS DECIMAL(28,10)) AS DA, CAST(200000 AS DECIMAL(28,10)) AS SD, 2 AS FID, 6 AS BPM, 2 AS SDM, CAST(12500.555 AS DECIMAL(28,10)) AS PSBP, 8 AS CAP,\n   CAST(100000.4449 AS DECIMAL(28,10)) AS MBP, CAST(12.345 AS DECIMAL(28,10)) AS MDP, N'Private Office' AS OT, CAST(2 AS DECIMAL(28,10)) AS WTR, CAST(1 AS BIT) AS SendWht UNION ALL SELECT 290 AS QID, N'Percentage' AS DT, CAST(10 AS DECIMAL(28,10)) AS DA, CAST(0 AS DECIMAL(28,10)) AS SD, 1 AS FID, 3 AS BPM, 0 AS SDM, CAST(0 AS DECIMAL(28,10)) AS PSBP, 1 AS CAP,\n   CAST(0 AS DECIMAL(28,10)) AS MBP, CAST(0 AS DECIMAL(28,10)) AS MDP, N'Dedicated Desk' AS OT, CAST(1 AS DECIMAL(28,10)) AS WTR, CAST(1 AS BIT) AS SendWht"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DbRepository.InsertQuotationAsync (some fields): WN_Quotations_SetBreakdown",
+      "old": {
+        "sql": "UPDATE dbo.WN_Quotations SET DiscountType = @DT, DiscountAmount = @DA, SecurityDeposit = @SD, FloorId = @FID, OfferingType = @OT WHERE Id = @QID"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_SetBreakdown"
+      },
+      "params": {
+        "QID": "Int",
+        "DT": "NVarChar(4000)",
+        "DA": "Decimal",
+        "SD": "Decimal",
+        "FID": "Int",
+        "BPM": "Int",
+        "SDM": "Int",
+        "PSBP": "Decimal",
+        "CAP": "Int",
+        "MBP": "Decimal",
+        "MDP": "Decimal",
+        "OT": "NVarChar(4000)",
+        "WTR": "Decimal",
+        "SendWht": "Bit"
+      },
+      "snapshot": "SELECT Id, DiscountType, DiscountAmount, SecurityDeposit, FloorId, BillingPeriodMonths, SecurityDepositMonths, PerSeatBasePrice, Capacity, MonthlyBasePrice,\n  MaxDiscountPercent, OfferingType, WHTaxId, SendWhtInvoice FROM dbo.WN_Quotations WHERE Id IN (529, 291, 290) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 291 AS QID, N'Percentage' AS DT, CAST(99.999 AS DECIMAL(28,10)) AS DA, CAST(12.5 AS DECIMAL(28,10)) AS SD, 3 AS FID, NULL AS BPM, NULL AS SDM, CAST(NULL AS DECIMAL(28,10)) AS PSBP, NULL AS CAP,\n   CAST(NULL AS DECIMAL(28,10)) AS MBP, CAST(NULL AS DECIMAL(28,10)) AS MDP, N'Shared' AS OT, CAST(NULL AS DECIMAL(28,10)) AS WTR, CAST(0 AS BIT) AS SendWht"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DbRepository.ConvertQuotationToBookingAsync (single room): WN_Bookings_SyncFromQuotation",
+      "old": {
+        "sql": "\n                    UPDATE dbo.WN_Bookings\n                    SET MonthlyRent = @MonthlyRent,\n                        SubtotalAmount = @SubtotalAmount,\n                        BillingPeriodMonths = @BPM,\n                        AdvanceRentMonths = @BPM,\n                        SecurityDepositMonths = @SecMonths,\n                        SecurityDepositRequired = @SecurityDeposit,\n                        DiscountType = @DiscountType,\n                        DiscountPercentage = @DiscountPct,\n                        DiscountValue = @DiscountVal,\n                        DiscountAmount = @DiscountVal,\n                        WHTaxId = @WhtRate\n                    WHERE Id = @BookingId;\n\n                    -- WHT invoice flag travels with the quotation (rate already copied above as WHTRate).\n                    IF COL_LENGTH('dbo.WN_Bookings', 'SendWhtInvoice') IS NOT NULL AND COL_LENGTH('dbo.WN_Quotations', 'SendWhtInvoice') IS NOT NULL\n                        EXEC sp_executesql\n                            N'UPDATE b SET SendWhtInvoice = ISNULL(q.SendWhtInvoice, 0)\n                                FROM dbo.WN_Bookings b JOIN dbo.WN_Quotations q ON q.Id = @QID\n                               WHERE b.Id = @BID',\n                            N'@QID INT, @BID INT', @QID = @QuotationId, @BID = @BookingId;\n\n                    UPDATE dbo.WN_BookingDetails\n                    SET SecurityDeposit = @SecurityDeposit\n                    WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId);\n\n                    UPDATE dbo.WN_Invoices\n                    SET AdvanceRentMonths = @BPM,\n                        BillingPeriodMonths = @BPM,\n                        SecurityDepositMonths = @SecMonths,\n                        SecurityDepositAmount = @SecurityDeposit\n                    WHERE BookingId = @BookingId;"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_SyncFromQuotation"
+      },
+      "params": {
+        "BookingId": "Int",
+        "QuotationId": "Int",
+        "MultiRoom": "Bit",
+        "MonthlyRent": "Decimal",
+        "SubtotalAmount": "Decimal",
+        "BPM": "Int",
+        "SecMonths": "Int",
+        "SecurityDeposit": "Decimal",
+        "DiscountType": "NVarChar(4000)",
+        "DiscountPct": "Decimal",
+        "DiscountVal": "Decimal",
+        "WhtRate": "Decimal"
+      },
+      "snapshot": "SELECT Id, MonthlyRent, SubtotalAmount, BillingPeriodMonths, AdvanceRentMonths, SecurityDepositMonths, SecurityDepositRequired, DiscountType, DiscountPercentage,\n  DiscountValue, DiscountAmount, WHTaxId, SendWhtInvoice, TotalAmount, SecurityDepositPaid, SecurityDepositOverride, FloorId, ShiftType FROM dbo.WN_Bookings WHERE Id IN (589, 584) ORDER BY Id;\n  SELECT d.Id, d.SecurityDeposit FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (589, 584) ORDER BY d.Id;\n  SELECT Id, AdvanceRentMonths, BillingPeriodMonths, SecurityDepositMonths, SecurityDepositAmount, DiscountTotal, GrandTotal, LocationId FROM dbo.WN_Invoices WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT l.Id, l.DiscountAmount, l.Quantity, l.UnitPrice, l.Description FROM dbo.WN_InvoiceLines l WHERE l.InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId IN (589, 584)) ORDER BY l.Id;\n  SELECT Id, Amount FROM dbo.WN_SecurityDeposits WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Id, DiscountAmount, Quantity, UnitPrice FROM dbo.WN_BookingLines WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_SecurityDeposits' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_BookingLines' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 589 AS BookingId, 529 AS QuotationId, CAST(0 AS BIT) AS MultiRoom, CAST(50000.125 AS DECIMAL(28,10)) AS MonthlyRent, CAST(150000.375 AS DECIMAL(28,10)) AS SubtotalAmount, 3 AS BPM, 2 AS SecMonths,\n   CAST(90000.005 AS DECIMAL(28,10)) AS SecurityDeposit, N'Percentage' AS DiscountType, CAST(10 AS DECIMAL(28,10)) AS DiscountPct, CAST(5000.004 AS DECIMAL(28,10)) AS DiscountVal, CAST(2 AS DECIMAL(28,10)) AS WhtRate UNION ALL SELECT 584 AS BookingId, 291 AS QuotationId, CAST(0 AS BIT) AS MultiRoom, CAST(0 AS DECIMAL(28,10)) AS MonthlyRent, CAST(0 AS DECIMAL(28,10)) AS SubtotalAmount, 1 AS BPM, 0 AS SecMonths,\n   CAST(0 AS DECIMAL(28,10)) AS SecurityDeposit, N'Amount' AS DiscountType, CAST(0 AS DECIMAL(28,10)) AS DiscountPct, CAST(0 AS DECIMAL(28,10)) AS DiscountVal, CAST(NULL AS DECIMAL(28,10)) AS WhtRate"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DbRepository.ConvertQuotationToBookingAsync (multi-room): WN_Bookings_SyncFromQuotation",
+      "old": {
+        "sql": "\n                    UPDATE dbo.WN_Bookings\n                    SET MonthlyRent = @MonthlyRent,\n                        SubtotalAmount = @SubtotalAmount,\n                        BillingPeriodMonths = @BPM,\n                        AdvanceRentMonths = @BPM,\n                        SecurityDepositMonths = @SecMonths,\n                        SecurityDepositRequired = @SecurityDeposit,\n                        DiscountType = @DiscountType,\n                        DiscountPercentage = @DiscountPct,\n                        DiscountValue = @DiscountVal,\n                        DiscountAmount = @DiscountVal,\n                        WHTaxId = @WhtRate\n                    WHERE Id = @BookingId;\n\n                    -- WHT invoice flag travels with the quotation (rate already copied above as WHTRate).\n                    IF COL_LENGTH('dbo.WN_Bookings', 'SendWhtInvoice') IS NOT NULL AND COL_LENGTH('dbo.WN_Quotations', 'SendWhtInvoice') IS NOT NULL\n                        EXEC sp_executesql\n                            N'UPDATE b SET SendWhtInvoice = ISNULL(q.SendWhtInvoice, 0)\n                                FROM dbo.WN_Bookings b JOIN dbo.WN_Quotations q ON q.Id = @QID\n                               WHERE b.Id = @BID',\n                            N'@QID INT, @BID INT', @QID = @QuotationId, @BID = @BookingId;\n\n                    UPDATE dbo.WN_BookingDetails\n                    SET SecurityDeposit = @SecurityDeposit\n                    WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId) AND Id = (SELECT MIN(d.Id) FROM dbo.WN_BookingDetails d WHERE d.BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId));\n\n                    UPDATE dbo.WN_Invoices\n                    SET AdvanceRentMonths = @BPM,\n                        BillingPeriodMonths = @BPM,\n                        SecurityDepositMonths = @SecMonths,\n                        SecurityDepositAmount = @SecurityDeposit\n                    WHERE BookingId = @BookingId;"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_SyncFromQuotation"
+      },
+      "params": {
+        "BookingId": "Int",
+        "QuotationId": "Int",
+        "MultiRoom": "Bit",
+        "MonthlyRent": "Decimal",
+        "SubtotalAmount": "Decimal",
+        "BPM": "Int",
+        "SecMonths": "Int",
+        "SecurityDeposit": "Decimal",
+        "DiscountType": "NVarChar(4000)",
+        "DiscountPct": "Decimal",
+        "DiscountVal": "Decimal",
+        "WhtRate": "Decimal"
+      },
+      "snapshot": "SELECT Id, MonthlyRent, SubtotalAmount, BillingPeriodMonths, AdvanceRentMonths, SecurityDepositMonths, SecurityDepositRequired, DiscountType, DiscountPercentage,\n  DiscountValue, DiscountAmount, WHTaxId, SendWhtInvoice, TotalAmount, SecurityDepositPaid, SecurityDepositOverride, FloorId, ShiftType FROM dbo.WN_Bookings WHERE Id IN (314, 313) ORDER BY Id;\n  SELECT d.Id, d.SecurityDeposit FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (314, 313) ORDER BY d.Id;\n  SELECT Id, AdvanceRentMonths, BillingPeriodMonths, SecurityDepositMonths, SecurityDepositAmount, DiscountTotal, GrandTotal, LocationId FROM dbo.WN_Invoices WHERE BookingId IN (314, 313) ORDER BY Id;\n  SELECT l.Id, l.DiscountAmount, l.Quantity, l.UnitPrice, l.Description FROM dbo.WN_InvoiceLines l WHERE l.InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId IN (314, 313)) ORDER BY l.Id;\n  SELECT Id, Amount FROM dbo.WN_SecurityDeposits WHERE BookingId IN (314, 313) ORDER BY Id;\n  SELECT Id, DiscountAmount, Quantity, UnitPrice FROM dbo.WN_BookingLines WHERE BookingId IN (314, 313) ORDER BY Id;\n  SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_SecurityDeposits' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_BookingLines' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 314 AS BookingId, 290 AS QuotationId, CAST(1 AS BIT) AS MultiRoom, CAST(75000 AS DECIMAL(28,10)) AS MonthlyRent, CAST(225000 AS DECIMAL(28,10)) AS SubtotalAmount, 3 AS BPM, 1 AS SecMonths,\n   CAST(67500.5 AS DECIMAL(28,10)) AS SecurityDeposit, N'Fixed' AS DiscountType, CAST(0 AS DECIMAL(28,10)) AS DiscountPct, CAST(7500 AS DECIMAL(28,10)) AS DiscountVal, CAST(1 AS DECIMAL(28,10)) AS WhtRate UNION ALL SELECT 313 AS BookingId, 529 AS QuotationId, CAST(1 AS BIT) AS MultiRoom, CAST(1 AS DECIMAL(28,10)) AS MonthlyRent, CAST(1 AS DECIMAL(28,10)) AS SubtotalAmount, 1 AS BPM, 0 AS SecMonths,\n   CAST(0 AS DECIMAL(28,10)) AS SecurityDeposit, N'Percentage' AS DiscountType, CAST(0 AS DECIMAL(28,10)) AS DiscountPct, CAST(0 AS DECIMAL(28,10)) AS DiscountVal, CAST(NULL AS DECIMAL(28,10)) AS WhtRate"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DbRepository.ConvertQuotationToBookingAsync (expired offer): WN_Bookings_SetFullDeposit",
+      "old": {
+        "sql": "\n                        UPDATE dbo.WN_SecurityDeposits SET Amount = @SD WHERE BookingId = @BID AND RefId IS NULL AND @SD > 0;\n                        UPDATE dbo.WN_BookingLines SET UnitPrice = CASE WHEN @SDM > 0 THEN @SD / @SDM ELSE @SD END, Quantity = CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END\n                        WHERE BookingId = @BID AND ChargeTypeId = 2 AND @SD > 0;"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_SetFullDeposit"
+      },
+      "params": {
+        "SD": "Decimal",
+        "SDM": "Int",
+        "BID": "Int"
+      },
+      "snapshot": "SELECT Id, MonthlyRent, SubtotalAmount, BillingPeriodMonths, AdvanceRentMonths, SecurityDepositMonths, SecurityDepositRequired, DiscountType, DiscountPercentage,\n  DiscountValue, DiscountAmount, WHTaxId, SendWhtInvoice, TotalAmount, SecurityDepositPaid, SecurityDepositOverride, FloorId, ShiftType FROM dbo.WN_Bookings WHERE Id IN (589, 584) ORDER BY Id;\n  SELECT d.Id, d.SecurityDeposit FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (589, 584) ORDER BY d.Id;\n  SELECT Id, AdvanceRentMonths, BillingPeriodMonths, SecurityDepositMonths, SecurityDepositAmount, DiscountTotal, GrandTotal, LocationId FROM dbo.WN_Invoices WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT l.Id, l.DiscountAmount, l.Quantity, l.UnitPrice, l.Description FROM dbo.WN_InvoiceLines l WHERE l.InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId IN (589, 584)) ORDER BY l.Id;\n  SELECT Id, Amount FROM dbo.WN_SecurityDeposits WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Id, DiscountAmount, Quantity, UnitPrice FROM dbo.WN_BookingLines WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_SecurityDeposits' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_BookingLines' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT CAST(100000.005 AS DECIMAL(28,10)) AS SD, 3 AS SDM, 589 AS BID UNION ALL SELECT CAST(70000 AS DECIMAL(28,10)), 0, 584 UNION ALL SELECT CAST(0 AS DECIMAL(28,10)), 2, 589"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DbRepository.InsertBookingAsync (required fields only): WN_Bookings_SetCreateBreakdown",
+      "old": {
+        "sql": "\n                    UPDATE dbo.WN_Bookings \n                    SET DiscountType = @DT, DiscountAmount = @DA, AdvanceRentMonths = @ARM, SecurityDepositMonths = @SDM, SecurityDepositRequired = @SDR, SecurityDepositPaid = ISNULL(SecurityDepositPaid, 0.00),\n                        TotalAmount = CASE WHEN @SDR > 0 THEN SubtotalAmount - @DA + ISNULL((SELECT TOP 1 TaxTotal FROM dbo.WN_Invoices WHERE BookingId = @BID), 0) + @SDR ELSE TotalAmount END\n                    WHERE Id = @BID;\n\n                    UPDATE dbo.WN_BookingDetails\n                    SET SecurityDeposit = @SDR\n                    WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BID);\n\n                    -- The deposit record WN_Bookings_Insert just made (not invoiced yet) gets the discounted amount too.\n                    UPDATE dbo.WN_SecurityDeposits\n                    SET Amount = @SDR\n                    WHERE BookingId = @BID AND RefId IS NULL AND @SDR > 0;\n\n                    UPDATE dbo.WN_BookingLines\n                    SET DiscountAmount = CASE WHEN ChargeTypeId = 1 THEN @DA ELSE 0 END,\n                        Quantity = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END) ELSE Quantity END,\n                        UnitPrice = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDR / @SDM ELSE @SDR END) ELSE UnitPrice END\n                    WHERE BookingId = @BID;\n\n                    UPDATE dbo.WN_Invoices\n                    SET SecurityDepositAmount = @SDR,\n                        SecurityDepositMonths = @SDM,\n                        DiscountTotal = @DA,\n                        GrandTotal = SubTotal - @DA + ISNULL(TaxTotal, 0) + @SDR,\n                        LocationId = COALESCE(LocationId, (SELECT COALESCE(s.LocationId, f.LocationId) FROM dbo.WN_Bookings b LEFT JOIN dbo.WN_Spaces s ON s.Id = b.SpaceId LEFT JOIN dbo.WN_Floors f ON f.Id = b.FloorId WHERE b.Id = @BID))\n                    WHERE BookingId = @BID;\n\n                    UPDATE dbo.WN_InvoiceLines\n                    SET DiscountAmount = CASE WHEN ChargeTypeId = 1 THEN @DA ELSE 0 END,\n                        Quantity = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END) ELSE Quantity END,\n                        UnitPrice = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDR / @SDM ELSE @SDR END) ELSE UnitPrice END,\n                        Description = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 1 THEN 'Security Deposit (' + CAST(@SDM AS NVARCHAR(5)) + ' Month(s) Refundable)' ELSE 'Security Deposit (Refundable)' END) ELSE Description END\n                    WHERE InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId = @BID);\n                "
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_SetCreateBreakdown"
+      },
+      "params": {
+        "BID": "Int",
+        "DT": "NVarChar(4000)",
+        "DA": "Decimal",
+        "ARM": "Int",
+        "SDM": "Int",
+        "SDR": "Decimal",
+        "BPM": "Int",
+        "SDO": "Decimal",
+        "FID": "Int",
+        "ST": "NVarChar(4000)",
+        "WHTR": "Decimal"
+      },
+      "snapshot": "SELECT Id, MonthlyRent, SubtotalAmount, BillingPeriodMonths, AdvanceRentMonths, SecurityDepositMonths, SecurityDepositRequired, DiscountType, DiscountPercentage,\n  DiscountValue, DiscountAmount, WHTaxId, SendWhtInvoice, TotalAmount, SecurityDepositPaid, SecurityDepositOverride, FloorId, ShiftType FROM dbo.WN_Bookings WHERE Id IN (589, 584) ORDER BY Id;\n  SELECT d.Id, d.SecurityDeposit FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (589, 584) ORDER BY d.Id;\n  SELECT Id, AdvanceRentMonths, BillingPeriodMonths, SecurityDepositMonths, SecurityDepositAmount, DiscountTotal, GrandTotal, LocationId FROM dbo.WN_Invoices WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT l.Id, l.DiscountAmount, l.Quantity, l.UnitPrice, l.Description FROM dbo.WN_InvoiceLines l WHERE l.InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId IN (589, 584)) ORDER BY l.Id;\n  SELECT Id, Amount FROM dbo.WN_SecurityDeposits WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Id, DiscountAmount, Quantity, UnitPrice FROM dbo.WN_BookingLines WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_SecurityDeposits' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_BookingLines' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 589 AS BID, N'Percentage' AS DT, CAST(1500.505 AS DECIMAL(28,10)) AS DA, 3 AS ARM, 2 AS SDM, CAST(90000.125 AS DECIMAL(28,10)) AS SDR, NULL AS BPM, CAST(NULL AS DECIMAL(28,10)) AS SDO, NULL AS FID, NULL AS ST, CAST(NULL AS DECIMAL(28,10)) AS WHTR"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DbRepository.InsertBookingAsync (every field and WHT): WN_Bookings_SetCreateBreakdown",
+      "old": {
+        "sql": "\n                    UPDATE dbo.WN_Bookings \n                    SET DiscountType = @DT, DiscountAmount = @DA, AdvanceRentMonths = @ARM, SecurityDepositMonths = @SDM, SecurityDepositRequired = @SDR, SecurityDepositPaid = ISNULL(SecurityDepositPaid, 0.00), BillingPeriodMonths = @BPM, SecurityDepositOverride = @SDO, FloorId = @FID, ShiftType = @ST, SendWhtInvoice = 1, WHTaxId = @WHTR,\n                        TotalAmount = CASE WHEN @SDR > 0 THEN SubtotalAmount - @DA + ISNULL((SELECT TOP 1 TaxTotal FROM dbo.WN_Invoices WHERE BookingId = @BID), 0) + @SDR ELSE TotalAmount END\n                    WHERE Id = @BID;\n\n                    UPDATE dbo.WN_BookingDetails\n                    SET SecurityDeposit = @SDR\n                    WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BID);\n\n                    -- The deposit record WN_Bookings_Insert just made (not invoiced yet) gets the discounted amount too.\n                    UPDATE dbo.WN_SecurityDeposits\n                    SET Amount = @SDR\n                    WHERE BookingId = @BID AND RefId IS NULL AND @SDR > 0;\n\n                    UPDATE dbo.WN_BookingLines\n                    SET DiscountAmount = CASE WHEN ChargeTypeId = 1 THEN @DA ELSE 0 END,\n                        Quantity = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END) ELSE Quantity END,\n                        UnitPrice = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDR / @SDM ELSE @SDR END) ELSE UnitPrice END\n                    WHERE BookingId = @BID;\n\n                    UPDATE dbo.WN_Invoices\n                    SET SecurityDepositAmount = @SDR,\n                        SecurityDepositMonths = @SDM,\n                        DiscountTotal = @DA,\n                        GrandTotal = SubTotal - @DA + ISNULL(TaxTotal, 0) + @SDR,\n                        LocationId = COALESCE(LocationId, (SELECT COALESCE(s.LocationId, f.LocationId) FROM dbo.WN_Bookings b LEFT JOIN dbo.WN_Spaces s ON s.Id = b.SpaceId LEFT JOIN dbo.WN_Floors f ON f.Id = b.FloorId WHERE b.Id = @BID))\n                    WHERE BookingId = @BID;\n\n                    UPDATE dbo.WN_InvoiceLines\n                    SET DiscountAmount = CASE WHEN ChargeTypeId = 1 THEN @DA ELSE 0 END,\n                        Quantity = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END) ELSE Quantity END,\n                        UnitPrice = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDR / @SDM ELSE @SDR END) ELSE UnitPrice END,\n                        Description = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 1 THEN 'Security Deposit (' + CAST(@SDM AS NVARCHAR(5)) + ' Month(s) Refundable)' ELSE 'Security Deposit (Refundable)' END) ELSE Description END\n                    WHERE InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId = @BID);\n                "
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_SetCreateBreakdown"
+      },
+      "params": {
+        "BID": "Int",
+        "DT": "NVarChar(4000)",
+        "DA": "Decimal",
+        "ARM": "Int",
+        "SDM": "Int",
+        "SDR": "Decimal",
+        "BPM": "Int",
+        "SDO": "Decimal",
+        "FID": "Int",
+        "ST": "NVarChar(4000)",
+        "WHTR": "Decimal"
+      },
+      "snapshot": "SELECT Id, MonthlyRent, SubtotalAmount, BillingPeriodMonths, AdvanceRentMonths, SecurityDepositMonths, SecurityDepositRequired, DiscountType, DiscountPercentage,\n  DiscountValue, DiscountAmount, WHTaxId, SendWhtInvoice, TotalAmount, SecurityDepositPaid, SecurityDepositOverride, FloorId, ShiftType FROM dbo.WN_Bookings WHERE Id IN (589, 584) ORDER BY Id;\n  SELECT d.Id, d.SecurityDeposit FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (589, 584) ORDER BY d.Id;\n  SELECT Id, AdvanceRentMonths, BillingPeriodMonths, SecurityDepositMonths, SecurityDepositAmount, DiscountTotal, GrandTotal, LocationId FROM dbo.WN_Invoices WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT l.Id, l.DiscountAmount, l.Quantity, l.UnitPrice, l.Description FROM dbo.WN_InvoiceLines l WHERE l.InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId IN (589, 584)) ORDER BY l.Id;\n  SELECT Id, Amount FROM dbo.WN_SecurityDeposits WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Id, DiscountAmount, Quantity, UnitPrice FROM dbo.WN_BookingLines WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_SecurityDeposits' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_BookingLines' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 589 AS BID, N'Fixed' AS DT, CAST(2000 AS DECIMAL(28,10)) AS DA, 3 AS ARM, 3 AS SDM, CAST(120000.333 AS DECIMAL(28,10)) AS SDR, 6 AS BPM, CAST(1 AS DECIMAL(28,10)) AS SDO, 2 AS FID, N'Night' AS ST, CAST(2 AS DECIMAL(28,10)) AS WHTR UNION ALL SELECT 584 AS BID, N'Percentage' AS DT, CAST(0 AS DECIMAL(28,10)) AS DA, 1 AS ARM, 0 AS SDM, CAST(0 AS DECIMAL(28,10)) AS SDR, 1 AS BPM, CAST(0 AS DECIMAL(28,10)) AS SDO, 1 AS FID, N'Day' AS ST, CAST(1 AS DECIMAL(28,10)) AS WHTR"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DbRepository.InsertBookingAsync (some fields): WN_Bookings_SetCreateBreakdown",
+      "old": {
+        "sql": "\n                    UPDATE dbo.WN_Bookings \n                    SET DiscountType = @DT, DiscountAmount = @DA, AdvanceRentMonths = @ARM, SecurityDepositMonths = @SDM, SecurityDepositRequired = @SDR, SecurityDepositPaid = ISNULL(SecurityDepositPaid, 0.00), BillingPeriodMonths = @BPM, ShiftType = @ST,\n                        TotalAmount = CASE WHEN @SDR > 0 THEN SubtotalAmount - @DA + ISNULL((SELECT TOP 1 TaxTotal FROM dbo.WN_Invoices WHERE BookingId = @BID), 0) + @SDR ELSE TotalAmount END\n                    WHERE Id = @BID;\n\n                    UPDATE dbo.WN_BookingDetails\n                    SET SecurityDeposit = @SDR\n                    WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BID);\n\n                    -- The deposit record WN_Bookings_Insert just made (not invoiced yet) gets the discounted amount too.\n                    UPDATE dbo.WN_SecurityDeposits\n                    SET Amount = @SDR\n                    WHERE BookingId = @BID AND RefId IS NULL AND @SDR > 0;\n\n                    UPDATE dbo.WN_BookingLines\n                    SET DiscountAmount = CASE WHEN ChargeTypeId = 1 THEN @DA ELSE 0 END,\n                        Quantity = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END) ELSE Quantity END,\n                        UnitPrice = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDR / @SDM ELSE @SDR END) ELSE UnitPrice END\n                    WHERE BookingId = @BID;\n\n                    UPDATE dbo.WN_Invoices\n                    SET SecurityDepositAmount = @SDR,\n                        SecurityDepositMonths = @SDM,\n                        DiscountTotal = @DA,\n                        GrandTotal = SubTotal - @DA + ISNULL(TaxTotal, 0) + @SDR,\n                        LocationId = COALESCE(LocationId, (SELECT COALESCE(s.LocationId, f.LocationId) FROM dbo.WN_Bookings b LEFT JOIN dbo.WN_Spaces s ON s.Id = b.SpaceId LEFT JOIN dbo.WN_Floors f ON f.Id = b.FloorId WHERE b.Id = @BID))\n                    WHERE BookingId = @BID;\n\n                    UPDATE dbo.WN_InvoiceLines\n                    SET DiscountAmount = CASE WHEN ChargeTypeId = 1 THEN @DA ELSE 0 END,\n                        Quantity = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END) ELSE Quantity END,\n                        UnitPrice = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDR / @SDM ELSE @SDR END) ELSE UnitPrice END,\n                        Description = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 1 THEN 'Security Deposit (' + CAST(@SDM AS NVARCHAR(5)) + ' Month(s) Refundable)' ELSE 'Security Deposit (Refundable)' END) ELSE Description END\n                    WHERE InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId = @BID);\n                "
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_SetCreateBreakdown"
+      },
+      "params": {
+        "BID": "Int",
+        "DT": "NVarChar(4000)",
+        "DA": "Decimal",
+        "ARM": "Int",
+        "SDM": "Int",
+        "SDR": "Decimal",
+        "BPM": "Int",
+        "SDO": "Decimal",
+        "FID": "Int",
+        "ST": "NVarChar(4000)",
+        "WHTR": "Decimal"
+      },
+      "snapshot": "SELECT Id, MonthlyRent, SubtotalAmount, BillingPeriodMonths, AdvanceRentMonths, SecurityDepositMonths, SecurityDepositRequired, DiscountType, DiscountPercentage,\n  DiscountValue, DiscountAmount, WHTaxId, SendWhtInvoice, TotalAmount, SecurityDepositPaid, SecurityDepositOverride, FloorId, ShiftType FROM dbo.WN_Bookings WHERE Id IN (589, 584) ORDER BY Id;\n  SELECT d.Id, d.SecurityDeposit FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (589, 584) ORDER BY d.Id;\n  SELECT Id, AdvanceRentMonths, BillingPeriodMonths, SecurityDepositMonths, SecurityDepositAmount, DiscountTotal, GrandTotal, LocationId FROM dbo.WN_Invoices WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT l.Id, l.DiscountAmount, l.Quantity, l.UnitPrice, l.Description FROM dbo.WN_InvoiceLines l WHERE l.InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId IN (589, 584)) ORDER BY l.Id;\n  SELECT Id, Amount FROM dbo.WN_SecurityDeposits WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Id, DiscountAmount, Quantity, UnitPrice FROM dbo.WN_BookingLines WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_SecurityDeposits' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_BookingLines' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 584 AS BID, N'Amount' AS DT, CAST(777.777 AS DECIMAL(28,10)) AS DA, 2 AS ARM, 1 AS SDM, CAST(50000.005 AS DECIMAL(28,10)) AS SDR, 2 AS BPM, CAST(NULL AS DECIMAL(28,10)) AS SDO, NULL AS FID, N'Day' AS ST, CAST(NULL AS DECIMAL(28,10)) AS WHTR"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DbRepository.InsertBookingAsync (offer cut): WN_Bookings_ReduceTotal",
+      "old": {
+        "sql": "UPDATE dbo.WN_Bookings SET TotalAmount = CASE WHEN TotalAmount - @Cut < 0 THEN 0 ELSE TotalAmount - @Cut END WHERE Id = @BID AND TotalAmount IS NOT NULL"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_ReduceTotal"
+      },
+      "params": {
+        "Cut": "Decimal",
+        "BID": "Int"
+      },
+      "snapshot": "SELECT Id, MonthlyRent, SubtotalAmount, BillingPeriodMonths, AdvanceRentMonths, SecurityDepositMonths, SecurityDepositRequired, DiscountType, DiscountPercentage,\n  DiscountValue, DiscountAmount, WHTaxId, SendWhtInvoice, TotalAmount, SecurityDepositPaid, SecurityDepositOverride, FloorId, ShiftType FROM dbo.WN_Bookings WHERE Id IN (589, 584, 595) ORDER BY Id;\n  SELECT d.Id, d.SecurityDeposit FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (589, 584, 595) ORDER BY d.Id;\n  SELECT Id, AdvanceRentMonths, BillingPeriodMonths, SecurityDepositMonths, SecurityDepositAmount, DiscountTotal, GrandTotal, LocationId FROM dbo.WN_Invoices WHERE BookingId IN (589, 584, 595) ORDER BY Id;\n  SELECT l.Id, l.DiscountAmount, l.Quantity, l.UnitPrice, l.Description FROM dbo.WN_InvoiceLines l WHERE l.InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId IN (589, 584, 595)) ORDER BY l.Id;\n  SELECT Id, Amount FROM dbo.WN_SecurityDeposits WHERE BookingId IN (589, 584, 595) ORDER BY Id;\n  SELECT Id, DiscountAmount, Quantity, UnitPrice FROM dbo.WN_BookingLines WHERE BookingId IN (589, 584, 595) ORDER BY Id;\n  SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_SecurityDeposits' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_BookingLines' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT CAST(1000.005 AS DECIMAL(28,10)) AS Cut, 589 AS BID UNION ALL SELECT CAST(999999999 AS DECIMAL(28,10)), 584 UNION ALL SELECT CAST(-50.5 AS DECIMAL(28,10)), 595 UNION ALL SELECT CAST(1 AS DECIMAL(28,10)), -1"
+    },
+    {
+      "name": "DbRepository.GetPendingBookingsWithPaidFirstInvoiceDbAsync: WN_Bookings_GetPendingWithPaidFirstInvoice",
+      "old": {
+        "sql": "\n                SELECT b.Id\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                CROSS APPLY (SELECT TOP 1 i.StatusId\n                               FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)\n                              WHERE i.BookingId = b.Id AND i.StatusId NOT IN ({VoidStatusIds})\n                              ORDER BY i.IssuedOn, i.Id) fi\n                WHERE ISNULL(b.IsDeleted, 0) = 0\n                  AND b.BookingStatusId IN ({PendingStatusIds})\n                  AND fi.StatusId IN ({PaidStatusIds});"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_GetPendingWithPaidFirstInvoice"
+      },
+      "params": {
+        "PendingStatusIds": "VarChar(MAX)",
+        "PaidStatusIds": "VarChar(MAX)",
+        "VoidStatusIds": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST('5,1' AS VARCHAR(MAX)) AS PendingStatusIds, CAST('62,2' AS VARCHAR(MAX)) AS PaidStatusIds, CAST('40,86' AS VARCHAR(MAX)) AS VoidStatusIds UNION ALL SELECT '1', '61', '-1' UNION ALL SELECT '33,5,1', '62,61,2', '40' UNION ALL SELECT '-1', '62', '40'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DbRepository.MarkAgreementEmailHeldDbAsync: WN_Agreements_MarkEmailHeld",
+      "old": {
+        "sql": "UPDATE dbo.WN_Agreements SET Status = 'EmailHeld', HeldEmailOutboxId = @Outbox WHERE Id = @Id AND BookingId IS NULL;"
+      },
+      "new": {
+        "proc": "dbo.WN_Agreements_MarkEmailHeld"
+      },
+      "params": {
+        "Id": "Int",
+        "Outbox": "Int"
+      },
+      "snapshot": "SELECT Id, Status, HeldEmailOutboxId FROM dbo.WN_Agreements WHERE Id IN (69, 68, 72) ORDER BY Id",
+      "paramSql": "SELECT 69 AS Id, 12345 AS Outbox UNION ALL SELECT 72, 1 UNION ALL SELECT 68, 0 UNION ALL SELECT -1, 5"
+    },
+    {
+      "name": "DbRepository.GetBookingCancelCheckDbAsync: WN_Bookings_GetCancelCheck",
+      "old": {
+        "sql": "\n                SELECT b.BookingStatusId, CAST(CASE WHEN paid_inv.InvoicePaid > paid_pay.PaymentsPaid THEN paid_inv.InvoicePaid ELSE paid_pay.PaymentsPaid END AS DECIMAL(18,2)) AS TotalPaid\n                  FROM dbo.WN_Bookings b WITH (NOLOCK)\n                  JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId\n                  OUTER APPLY (SELECT ISNULL(SUM(ISNULL(pi.PaidTotal, 0)), 0) AS InvoicePaid\n                                 FROM dbo.WN_vw_BookingInvoiceShares pi WITH (NOLOCK) WHERE pi.BookingId = b.Id AND ISNULL(pi.StatusId, 0) <> 40) paid_inv\n                  OUTER APPLY (SELECT ISNULL(SUM(ISNULL(pp.Amount, 0) * ISNULL(ps.ShareRatio, 1)), 0) AS PaymentsPaid\n                                 FROM dbo.WN_Payments pp WITH (NOLOCK)\n                                 OUTER APPLY (SELECT TOP 1 s.ShareRatio FROM dbo.WN_vw_BookingInvoiceShares s WITH (NOLOCK)\n                                               WHERE s.Id = pp.InvoiceId AND s.BookingId = b.Id AND s.IsCombined = 1 AND ISNULL(s.StatusId, 0) <> 40) ps\n                                WHERE pp.StatusId = 2\n                                  AND (ps.ShareRatio IS NOT NULL\n                                       OR (NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings cb WITH (NOLOCK) WHERE cb.InvoiceId = pp.InvoiceId)\n                                           AND (pp.BookingIdInt = b.Id\n                                                OR pp.InvoiceId IN (SELECT pi2.Id FROM dbo.WN_Invoices pi2 WITH (NOLOCK) WHERE pi2.BookingId = b.Id AND ISNULL(pi2.StatusId, 0) <> 40))))) paid_pay\n                 WHERE b.Id = @Id AND b.IsDeleted = 0 AND u.Email = @Email;"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_GetCancelCheck"
+      },
+      "params": {
+        "Id": "Int",
+        "Email": "NVarChar(256)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 8 b.Id, u.Email FROM dbo.WN_Bookings b JOIN dbo.WN_Users u ON u.Id = b.UserId\n     WHERE b.Id IN (845, 844, 598, 592, 594, 551, 557, 282, 589, 584) ORDER BY b.Id) x UNION ALL SELECT 845, N'nobody@example.invalid' UNION ALL SELECT -1, N'x'"
+    },
+    {
+      "name": "DbRepository.GetBookingPaidAmountsDbAsync: WN_Bookings_GetPaidAmounts",
+      "old": {
+        "sql": "\n                SELECT b.Id, CAST(CASE WHEN paid_inv.InvoicePaid > paid_pay.PaymentsPaid THEN paid_inv.InvoicePaid ELSE paid_pay.PaymentsPaid END AS DECIMAL(18,2)) AS TotalPaid\n                  FROM dbo.WN_Bookings b WITH (NOLOCK)\n                  OUTER APPLY (SELECT ISNULL(SUM(ISNULL(pi.PaidTotal, 0)), 0) AS InvoicePaid\n                                 FROM dbo.WN_vw_BookingInvoiceShares pi WITH (NOLOCK) WHERE pi.BookingId = b.Id AND ISNULL(pi.StatusId, 0) <> 40) paid_inv\n                  OUTER APPLY (SELECT ISNULL(SUM(ISNULL(pp.Amount, 0) * ISNULL(ps.ShareRatio, 1)), 0) AS PaymentsPaid\n                                 FROM dbo.WN_Payments pp WITH (NOLOCK)\n                                 OUTER APPLY (SELECT TOP 1 s.ShareRatio FROM dbo.WN_vw_BookingInvoiceShares s WITH (NOLOCK)\n                                               WHERE s.Id = pp.InvoiceId AND s.BookingId = b.Id AND s.IsCombined = 1 AND ISNULL(s.StatusId, 0) <> 40) ps\n                                WHERE pp.StatusId = 2\n                                  AND (ps.ShareRatio IS NOT NULL\n                                       OR (NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings cb WITH (NOLOCK) WHERE cb.InvoiceId = pp.InvoiceId)\n                                           AND (pp.BookingIdInt = b.Id\n                                                OR pp.InvoiceId IN (SELECT pi2.Id FROM dbo.WN_Invoices pi2 WITH (NOLOCK) WHERE pi2.BookingId = b.Id AND ISNULL(pi2.StatusId, 0) <> 40))))) paid_pay\n                 WHERE b.Id IN ({Ids});"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_GetPaidAmounts"
+      },
+      "params": {
+        "Ids": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST('845,844,598,592' AS VARCHAR(MAX)) AS Ids UNION ALL SELECT '594,551,557,282' UNION ALL SELECT '589,584,595,1,-1' UNION ALL SELECT '470'"
+    },
+    {
+      "seed": "UPDATE dbo.WN_Contacts SET LocationId = 2, InquiryCategory = N'general' WHERE Id = 68;\nINSERT INTO dbo.WN_ContactFeedback (ContactId, Outcome, Reason, FollowUpOn, QuotationId, CreatedById, CreatedOn) VALUES\n (70, N'future_prospect', NULL, '2026-12-01', NULL, 34, '2026-12-01 10:00'),\n (69, N'not_interested', NULL, NULL, NULL, 34, '2026-12-01 10:00'), (69, N'future_prospect', N'later', '2026-12-20', NULL, 34, '2026-12-02 10:00'),\n (68, N'future_prospect', NULL, '2026-12-15', NULL, 34, '2026-12-03 10:00'),\n (67, N'future_prospect', NULL, '2027-02-01', NULL, 34, '2026-12-03 10:00'), (66, N'future_prospect', NULL, '2026-11-01', NULL, 34, '2026-12-03 10:00'), (66, N'converted', NULL, NULL, NULL, 34, '2026-12-04 10:00');",
+      "name": "DbRepository.GetDueContactFollowUpsAsync (every inquiry): WN_ContactFeedback_GetDueFollowUps",
+      "old": {
+        "sql": "\n                    SELECT f.ContactId, f.FollowUpOn\n                    FROM (SELECT ContactId, Outcome, FollowUpOn, ROW_NUMBER() OVER (PARTITION BY ContactId ORDER BY Id DESC) AS rn\n                          FROM dbo.WN_ContactFeedback WITH (NOLOCK)) f\n                    JOIN dbo.WN_Contacts ct WITH (NOLOCK) ON ct.Id = f.ContactId\n                    WHERE f.rn = 1 AND f.Outcome = N'future_prospect' AND f.FollowUpOn <= @Today;"
+      },
+      "new": {
+        "proc": "dbo.WN_ContactFeedback_GetDueFollowUps"
+      },
+      "params": {
+        "Today": "Date",
+        "Locs": "VarChar(MAX)",
+        "Category": "NVarChar(20)"
+      },
+      "paramSql": "SELECT CAST('2026-12-21' AS DATE) AS Today, CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST(NULL AS NVARCHAR(20)) AS Category UNION ALL SELECT '2026-12-10', NULL, NULL"
+    },
+    {
+      "seed": "UPDATE dbo.WN_Contacts SET LocationId = 2, InquiryCategory = N'general' WHERE Id = 68;\nINSERT INTO dbo.WN_ContactFeedback (ContactId, Outcome, Reason, FollowUpOn, QuotationId, CreatedById, CreatedOn) VALUES\n (70, N'future_prospect', NULL, '2026-12-01', NULL, 34, '2026-12-01 10:00'),\n (69, N'not_interested', NULL, NULL, NULL, 34, '2026-12-01 10:00'), (69, N'future_prospect', N'later', '2026-12-20', NULL, 34, '2026-12-02 10:00'),\n (68, N'future_prospect', NULL, '2026-12-15', NULL, 34, '2026-12-03 10:00'),\n (67, N'future_prospect', NULL, '2027-02-01', NULL, 34, '2026-12-03 10:00'), (66, N'future_prospect', NULL, '2026-11-01', NULL, 34, '2026-12-03 10:00'), (66, N'converted', NULL, NULL, NULL, 34, '2026-12-04 10:00');",
+      "name": "DbRepository.GetDueContactFollowUpsAsync (locations): WN_ContactFeedback_GetDueFollowUps",
+      "old": {
+        "sql": "\n                    SELECT f.ContactId, f.FollowUpOn\n                    FROM (SELECT ContactId, Outcome, FollowUpOn, ROW_NUMBER() OVER (PARTITION BY ContactId ORDER BY Id DESC) AS rn\n                          FROM dbo.WN_ContactFeedback WITH (NOLOCK)) f\n                    JOIN dbo.WN_Contacts ct WITH (NOLOCK) ON ct.Id = f.ContactId\n                    WHERE f.rn = 1 AND f.Outcome = N'future_prospect' AND f.FollowUpOn <= @Today AND (ct.LocationId IS NULL OR ct.LocationId IN ({Locs}));"
+      },
+      "new": {
+        "proc": "dbo.WN_ContactFeedback_GetDueFollowUps"
+      },
+      "params": {
+        "Today": "Date",
+        "Locs": "VarChar(MAX)",
+        "Category": "NVarChar(20)"
+      },
+      "paramSql": "SELECT CAST('2026-12-21' AS DATE) AS Today, CAST('1' AS VARCHAR(MAX)) AS Locs, CAST(NULL AS NVARCHAR(20)) AS Category UNION ALL SELECT '2026-12-21', '2,4', NULL UNION ALL SELECT '2026-12-21', '-1', NULL"
+    },
+    {
+      "seed": "UPDATE dbo.WN_Contacts SET LocationId = 2, InquiryCategory = N'general' WHERE Id = 68;\nINSERT INTO dbo.WN_ContactFeedback (ContactId, Outcome, Reason, FollowUpOn, QuotationId, CreatedById, CreatedOn) VALUES\n (70, N'future_prospect', NULL, '2026-12-01', NULL, 34, '2026-12-01 10:00'),\n (69, N'not_interested', NULL, NULL, NULL, 34, '2026-12-01 10:00'), (69, N'future_prospect', N'later', '2026-12-20', NULL, 34, '2026-12-02 10:00'),\n (68, N'future_prospect', NULL, '2026-12-15', NULL, 34, '2026-12-03 10:00'),\n (67, N'future_prospect', NULL, '2027-02-01', NULL, 34, '2026-12-03 10:00'), (66, N'future_prospect', NULL, '2026-11-01', NULL, 34, '2026-12-03 10:00'), (66, N'converted', NULL, NULL, NULL, 34, '2026-12-04 10:00');",
+      "name": "DbRepository.GetDueContactFollowUpsAsync (tour): WN_ContactFeedback_GetDueFollowUps",
+      "old": {
+        "sql": "\n                    SELECT f.ContactId, f.FollowUpOn\n                    FROM (SELECT ContactId, Outcome, FollowUpOn, ROW_NUMBER() OVER (PARTITION BY ContactId ORDER BY Id DESC) AS rn\n                          FROM dbo.WN_ContactFeedback WITH (NOLOCK)) f\n                    JOIN dbo.WN_Contacts ct WITH (NOLOCK) ON ct.Id = f.ContactId\n                    WHERE f.rn = 1 AND f.Outcome = N'future_prospect' AND f.FollowUpOn <= @Today AND ct.InquiryCategory = N'tour';"
+      },
+      "new": {
+        "proc": "dbo.WN_ContactFeedback_GetDueFollowUps"
+      },
+      "params": {
+        "Today": "Date",
+        "Locs": "VarChar(MAX)",
+        "Category": "NVarChar(20)"
+      },
+      "paramSql": "SELECT CAST('2026-12-21' AS DATE) AS Today, CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST(N'tour' AS NVARCHAR(20)) AS Category"
+    },
+    {
+      "seed": "UPDATE dbo.WN_Contacts SET LocationId = 2, InquiryCategory = N'general' WHERE Id = 68;\nINSERT INTO dbo.WN_ContactFeedback (ContactId, Outcome, Reason, FollowUpOn, QuotationId, CreatedById, CreatedOn) VALUES\n (70, N'future_prospect', NULL, '2026-12-01', NULL, 34, '2026-12-01 10:00'),\n (69, N'not_interested', NULL, NULL, NULL, 34, '2026-12-01 10:00'), (69, N'future_prospect', N'later', '2026-12-20', NULL, 34, '2026-12-02 10:00'),\n (68, N'future_prospect', NULL, '2026-12-15', NULL, 34, '2026-12-03 10:00'),\n (67, N'future_prospect', NULL, '2027-02-01', NULL, 34, '2026-12-03 10:00'), (66, N'future_prospect', NULL, '2026-11-01', NULL, 34, '2026-12-03 10:00'), (66, N'converted', NULL, NULL, NULL, 34, '2026-12-04 10:00');",
+      "name": "DbRepository.GetDueContactFollowUpsAsync (general and locations): WN_ContactFeedback_GetDueFollowUps",
+      "old": {
+        "sql": "\n                    SELECT f.ContactId, f.FollowUpOn\n                    FROM (SELECT ContactId, Outcome, FollowUpOn, ROW_NUMBER() OVER (PARTITION BY ContactId ORDER BY Id DESC) AS rn\n                          FROM dbo.WN_ContactFeedback WITH (NOLOCK)) f\n                    JOIN dbo.WN_Contacts ct WITH (NOLOCK) ON ct.Id = f.ContactId\n                    WHERE f.rn = 1 AND f.Outcome = N'future_prospect' AND f.FollowUpOn <= @Today AND (ct.LocationId IS NULL OR ct.LocationId IN ({Locs})) AND ct.InquiryCategory = N'general';"
+      },
+      "new": {
+        "proc": "dbo.WN_ContactFeedback_GetDueFollowUps"
+      },
+      "params": {
+        "Today": "Date",
+        "Locs": "VarChar(MAX)",
+        "Category": "NVarChar(20)"
+      },
+      "paramSql": "SELECT CAST('2026-12-21' AS DATE) AS Today, CAST('2' AS VARCHAR(MAX)) AS Locs, CAST(N'general' AS NVARCHAR(20)) AS Category UNION ALL SELECT '2026-12-21', '1', N'general'"
+    },
+    {
+      "name": "DbRepository.ReadKeepInvoicesSeparateAsync: WN_Customers_GetKeepInvoicesSeparate",
+      "old": {
+        "sql": "SELECT CAST(KeepInvoicesSeparate AS BIT) FROM dbo.WN_Customers WITH (NOLOCK) WHERE Id = @Id;"
+      },
+      "new": {
+        "proc": "dbo.WN_Customers_GetKeepInvoicesSeparate"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Customers SET KeepInvoicesSeparate = 1 WHERE Id = 105;",
+      "paramSql": "SELECT 108 AS Id UNION ALL SELECT 105 UNION ALL SELECT 1 UNION ALL SELECT -1"
+    },
+    {
+      "name": "DbRepository.GetQuotationSendWhtInvoiceAsync: WN_Quotations_GetSendWhtInvoice",
+      "old": {
+        "sql": "SELECT SendWhtInvoice FROM dbo.WN_Quotations WITH (NOLOCK) WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_GetSendWhtInvoice"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Quotations SET SendWhtInvoice = 1 WHERE Id = 291;",
+      "paramSql": "SELECT 529 AS Id UNION ALL SELECT 291 UNION ALL SELECT -1"
+    },
+    {
+      "name": "DbRepository.GetBookingWhtAsync: WN_Bookings_GetWht",
+      "old": {
+        "sql": "SELECT ISNULL(SendWhtInvoice, 0) AS SendWhtInvoice, WHTaxId AS WhTaxId FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_GetWht"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Bookings SET SendWhtInvoice = 1, WHTaxId = 2 WHERE Id = 589;",
+      "paramSql": "SELECT 589 AS Id UNION ALL SELECT 584 UNION ALL SELECT 845 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DbRepository.SetBookingWhtAsync (WHT on): WN_Bookings_SetWht",
+      "old": {
+        "sql": "UPDATE dbo.WN_Bookings SET SendWhtInvoice = 1, WHTaxId = @W WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_SetWht"
+      },
+      "params": {
+        "Id": "Int",
+        "W": "Decimal"
+      },
+      "snapshot": "SELECT Id, MonthlyRent, SubtotalAmount, BillingPeriodMonths, AdvanceRentMonths, SecurityDepositMonths, SecurityDepositRequired, DiscountType, DiscountPercentage,\n  DiscountValue, DiscountAmount, WHTaxId, SendWhtInvoice, TotalAmount, SecurityDepositPaid, SecurityDepositOverride, FloorId, ShiftType FROM dbo.WN_Bookings WHERE Id IN (589, 584) ORDER BY Id;\n  SELECT d.Id, d.SecurityDeposit FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (589, 584) ORDER BY d.Id;\n  SELECT Id, AdvanceRentMonths, BillingPeriodMonths, SecurityDepositMonths, SecurityDepositAmount, DiscountTotal, GrandTotal, LocationId FROM dbo.WN_Invoices WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT l.Id, l.DiscountAmount, l.Quantity, l.UnitPrice, l.Description FROM dbo.WN_InvoiceLines l WHERE l.InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId IN (589, 584)) ORDER BY l.Id;\n  SELECT Id, Amount FROM dbo.WN_SecurityDeposits WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Id, DiscountAmount, Quantity, UnitPrice FROM dbo.WN_BookingLines WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_SecurityDeposits' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_BookingLines' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 589 AS Id, CAST(2 AS DECIMAL(28,10)) AS W UNION ALL SELECT 584, CAST(1 AS DECIMAL(28,10))"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DbRepository.SetBookingWhtAsync (WHT off): WN_Bookings_SetWht",
+      "old": {
+        "sql": "UPDATE dbo.WN_Bookings SET SendWhtInvoice = 0, WHTaxId = CASE WHEN COLUMNPROPERTY(OBJECT_ID(N'dbo.WN_Bookings'), 'WHTaxId', 'AllowsNull') = 1 THEN NULL ELSE WHTaxId END WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_SetWht"
+      },
+      "params": {
+        "Id": "Int",
+        "W": "Decimal"
+      },
+      "seed": "UPDATE dbo.WN_Bookings SET SendWhtInvoice = 1, WHTaxId = 2 WHERE Id = 589;",
+      "snapshot": "SELECT Id, MonthlyRent, SubtotalAmount, BillingPeriodMonths, AdvanceRentMonths, SecurityDepositMonths, SecurityDepositRequired, DiscountType, DiscountPercentage,\n  DiscountValue, DiscountAmount, WHTaxId, SendWhtInvoice, TotalAmount, SecurityDepositPaid, SecurityDepositOverride, FloorId, ShiftType FROM dbo.WN_Bookings WHERE Id IN (589, 584) ORDER BY Id;\n  SELECT d.Id, d.SecurityDeposit FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (589, 584) ORDER BY d.Id;\n  SELECT Id, AdvanceRentMonths, BillingPeriodMonths, SecurityDepositMonths, SecurityDepositAmount, DiscountTotal, GrandTotal, LocationId FROM dbo.WN_Invoices WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT l.Id, l.DiscountAmount, l.Quantity, l.UnitPrice, l.Description FROM dbo.WN_InvoiceLines l WHERE l.InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId IN (589, 584)) ORDER BY l.Id;\n  SELECT Id, Amount FROM dbo.WN_SecurityDeposits WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Id, DiscountAmount, Quantity, UnitPrice FROM dbo.WN_BookingLines WHERE BookingId IN (589, 584) ORDER BY Id;\n  SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_SecurityDeposits' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_BookingLines' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 589 AS Id, CAST(NULL AS DECIMAL(28,10)) AS W UNION ALL SELECT 584, CAST(NULL AS DECIMAL(28,10))"
+    },
+    {
+      "name": "DbRepository.GetCustomerActiveSpacesDbAsync: WN_Customers_GetActiveSpaces",
+      "old": {
+        "sql": "\n                SELECT \n                    bd.Id AS BookingDetailId,\n                    bd.BookingGuid,\n                    ISNULL(bd.SpaceName, N'Dedicated Space') AS SpaceName,\n                    ISNULL(bd.SpaceCode, N'') AS SpaceCode,\n                    ISNULL(bd.SpaceCategory, N'Private Office') AS SpaceCategory,\n                    bd.StartDateTime,\n                    bd.EndDateTime,\n                    ISNULL(s.Capacity, 1) AS Capacity,\n                    (SELECT COUNT(1) FROM dbo.WN_BookingAttendants ba WHERE ba.BookingDetailId = bd.Id AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))) AS ActiveAttendantsCount\n                FROM dbo.WN_BookingDetails bd WITH (NOLOCK)\n                JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid\n                CROSS JOIN (SELECT Code, Email FROM dbo.WN_Customers WITH (NOLOCK) WHERE Id = @CustomerId) cust\n                -- The detail's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity. A room of a multi-room booking uses its own detail's space.\n                OUTER APPLY (SELECT TOP 1 sp.Capacity, sp.Price FROM dbo.WN_Spaces sp WITH (NOLOCK)\n                              WHERE sp.Id = COALESCE(bd.SpaceId, b.SpaceId) OR (COALESCE(bd.SpaceId, b.SpaceId) IS NULL AND sp.Code = bd.SpaceCode)\n                              ORDER BY CASE WHEN sp.Id = COALESCE(bd.SpaceId, b.SpaceId) THEN 0 ELSE 1 END, sp.Id) s\n                WHERE (bd.CustomerCode = cust.Code OR (cust.Email IS NOT NULL AND bd.CustomerEmail = cust.Email))\n                  AND bd.IsDeleted = 0\n                  -- current bookings only (same rule as the door-access overview / suspensions):\n                  AND ISNULL(b.IsDeleted, 0) = 0\n                  AND b.BookingStatusId NOT IN (3, 4, 6, 86) -- rejected / old cancelled / no show / cancelled\n                  AND bd.EndDateTime >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE) -- not ended\n                ORDER BY bd.Id DESC;"
+      },
+      "new": {
+        "proc": "dbo.WN_Customers_GetActiveSpaces"
+      },
+      "params": {
+        "CustomerId": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT * FROM (SELECT TOP 12 Id AS CustomerId FROM dbo.WN_Customers ORDER BY Id DESC) x UNION ALL SELECT -1"
+    },
+    {
+      "name": "DbRepository.GetBookingDetailSummaryDbAsync: WN_BookingDetails_GetSummary",
+      "old": {
+        "sql": "\n                SELECT \n                    bd.Id AS BookingDetailId,\n                    bd.BookingGuid,\n                    bd.SpaceName,\n                    bd.SpaceCode,\n                    bd.SpaceCategory,\n                    bd.RentAmount,\n                    bd.Amount,\n                    s.Price AS SpacePrice,\n                    ISNULL(s.Capacity, 1) AS Capacity,\n                    (SELECT COUNT(1) FROM dbo.WN_BookingAttendants ba WHERE ba.BookingDetailId = bd.Id AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))) AS CurrentActiveAttendants\n                FROM dbo.WN_BookingDetails bd WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid\n                -- The detail's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity. A room of a multi-room booking uses its own detail's space.\n                OUTER APPLY (SELECT TOP 1 sp.Capacity, sp.Price FROM dbo.WN_Spaces sp WITH (NOLOCK)\n                              WHERE sp.Id = COALESCE(bd.SpaceId, b.SpaceId) OR (COALESCE(bd.SpaceId, b.SpaceId) IS NULL AND sp.Code = bd.SpaceCode)\n                              ORDER BY CASE WHEN sp.Id = COALESCE(bd.SpaceId, b.SpaceId) THEN 0 ELSE 1 END, sp.Id) s\n                WHERE bd.Id = @BookingDetailId;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingDetails_GetSummary"
+      },
+      "params": {
+        "BookingDetailId": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 6 Id AS BookingDetailId FROM dbo.WN_BookingDetails ORDER BY Id DESC) x UNION ALL SELECT 197 UNION ALL SELECT 439 UNION ALL SELECT 677 UNION ALL SELECT -1"
+    },
+    {
+      "name": "DbRepository.GetCustomerInvoicesDbAsync: WN_Invoices_GetByCustomer (total, then the page)",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT COUNT(1) FROM dbo.WN_Invoices i WITH (NOLOCK) \n                WHERE (\n                    (@CustomerId > 0 AND (\n                        -- Never compare i.UserId with @CustomerId: user and customer ids are different sequences,\n                        -- so customer #50 would get user #50's invoices (another person's).\n                        i.UserId IN (SELECT UserId FROM dbo.WN_Customers WHERE Id = @CustomerId AND UserId IS NOT NULL)\n                        -- WN_Bookings has no CustomerId: a booking belongs to the customer by CustomerCode or UserId.\n                        OR i.BookingId IN (\n                            SELECT bk.Id FROM dbo.WN_Bookings bk WITH (NOLOCK)\n                            JOIN dbo.WN_Customers cu WITH (NOLOCK) ON cu.Id = @CustomerId\n                            WHERE bk.CustomerCode = cu.Code OR (cu.UserId IS NOT NULL AND bk.UserId = cu.UserId)\n                        )\n                        OR i.UserId IN (\n                            SELECT u.Id FROM dbo.WN_Users u WITH (NOLOCK)\n                            INNER JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Email = u.Email\n                            WHERE c.Id = @CustomerId\n                              AND LTRIM(RTRIM(ISNULL(c.Email, ''))) <> ''  -- a blank email must not match other blank-email accounts\n                        )\n                    ))\n                    OR (@UserId > 0 AND i.UserId = @UserId)\n                )\n                AND (@StatusId IS NULL OR @StatusId <= 0 OR i.StatusId = @StatusId)\n                AND (@BookingId IS NULL OR i.BookingId = @BookingId OR EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id AND ib.BookingId = @BookingId))   -- one booking of the customer (customer page filter)\n                AND ISNULL(i.StatusId, 0) <> 40\n                AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus <> 'PendingApproval');\n  SELECT i.Id,\n                    i.PublicId,\n                    i.InvoiceNumber,\n                    i.UserId,\n                    i.BookingId,\n                    i.IssuedOn,\n                    i.DueOn,\n                    COALESCE(i.BillingPeriodStart, b.StartOn) AS BillingPeriodStart,\n                    COALESCE(i.BillingPeriodEnd, b.EndOn) AS BillingPeriodEnd,\n                    ISNULL(i.SubTotal, 0) AS SubTotal,\n                    ISNULL(i.DiscountTotal, 0) AS DiscountTotal,\n                    ISNULL(i.TaxTotal, 0) AS TaxTotal,\n                    ISNULL(i.GrandTotal, 0) AS GrandTotal,\n                    ISNULL(i.PaidTotal, 0) AS PaidTotal,\n                    ISNULL(i.GrandTotal - ISNULL(i.WHTAmount, 0) - i.PaidTotal, 0) AS BalanceDue,\n                    i.CurrencyCode,\n                    i.StatusId,\n                    i.InvoiceTypeId,\n                    i.Notes,\n                    i.CreatedOn,\n                    CASE\n                        WHEN bs.BaseStatus IN ('Paid', 'Cancelled') THEN bs.BaseStatus\n                        WHEN ISNULL(i.GrandTotal - ISNULL(i.WHTAmount, 0) - i.PaidTotal, 0) <= 0 THEN 'Paid'\n                        WHEN bs.BaseStatus IN ('Unpaid', 'Partial') AND i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE) THEN 'Overdue'\n                        WHEN ISNULL(i.PaidTotal, 0) > 0 THEN 'Partial'\n                        ELSE bs.BaseStatus\n                    END AS StatusLabel\n                FROM dbo.WN_Invoices i WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId\n                CROSS APPLY (\n                    SELECT COALESCE(\n                        -- legacy values on older rows\n                        CASE i.StatusId WHEN 1 THEN 'Unpaid' WHEN 2 THEN 'Paid' WHEN 3 THEN 'Partial' WHEN 4 THEN 'Overdue' WHEN 5 THEN 'Cancelled' END,\n                        -- OrderStatus IDs (looked up, not hard-coded)\n                        (SELECT CASE LTRIM(RTRIM(os.Description)) WHEN 'Un Paid' THEN 'Unpaid' WHEN 'Challan Expire' THEN 'Overdue' ELSE LTRIM(RTRIM(os.Description)) END\n                           FROM dbo.OrderStatus os WITH (NOLOCK) WHERE os.Id = i.StatusId),\n                        'Unknown') AS BaseStatus\n                ) bs\n                \n                WHERE (\n                    (@CustomerId > 0 AND (\n                        -- Never compare i.UserId with @CustomerId: user and customer ids are different sequences,\n                        -- so customer #50 would get user #50's invoices (another person's).\n                        i.UserId IN (SELECT UserId FROM dbo.WN_Customers WHERE Id = @CustomerId AND UserId IS NOT NULL)\n                        -- WN_Bookings has no CustomerId: a booking belongs to the customer by CustomerCode or UserId.\n                        OR i.BookingId IN (\n                            SELECT bk.Id FROM dbo.WN_Bookings bk WITH (NOLOCK)\n                            JOIN dbo.WN_Customers cu WITH (NOLOCK) ON cu.Id = @CustomerId\n                            WHERE bk.CustomerCode = cu.Code OR (cu.UserId IS NOT NULL AND bk.UserId = cu.UserId)\n                        )\n                        OR i.UserId IN (\n                            SELECT u.Id FROM dbo.WN_Users u WITH (NOLOCK)\n                            INNER JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Email = u.Email\n                            WHERE c.Id = @CustomerId\n                              AND LTRIM(RTRIM(ISNULL(c.Email, ''))) <> ''  -- a blank email must not match other blank-email accounts\n                        )\n                    ))\n                    OR (@UserId > 0 AND i.UserId = @UserId)\n                )\n                AND (@StatusId IS NULL OR @StatusId <= 0 OR i.StatusId = @StatusId)\n                AND (@BookingId IS NULL OR i.BookingId = @BookingId OR EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id AND ib.BookingId = @BookingId))   -- one booking of the customer (customer page filter)\n                AND ISNULL(i.StatusId, 0) <> 40\n                AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus <> 'PendingApproval')\n                ORDER BY i.Id DESC\n                OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_GetByCustomer"
+      },
+      "params": {
+        "CustomerId": "Int",
+        "UserId": "Int",
+        "StatusId": "Int",
+        "BookingId": "Int",
+        "Offset": "Int",
+        "Limit": "Int"
+      },
+      "paramSql": "SELECT 108 AS CustomerId, 107 AS UserId, CAST(NULL AS INT) AS StatusId, CAST(NULL AS INT) AS BookingId, 0 AS Offset, 10 AS Limit\n     UNION ALL SELECT 105, 0, NULL, NULL, 0, 2 UNION ALL SELECT 105, 0, NULL, NULL, 2, 2 UNION ALL SELECT 0, 103, 62, NULL, 0, 10\n     UNION ALL SELECT 104, 102, NULL, 845, 0, 10 UNION ALL SELECT 103, 0, 0, NULL, 0, 50 UNION ALL SELECT -1, -1, NULL, NULL, 0, 10"
+    },
+    {
+      "name": "DbRepository.GetInvoiceRevertStateDbAsync: WN_Invoices_GetRevertState",
+      "old": {
+        "sql": "\n                DECLARE @PaidId      INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Paid' ORDER BY Id), 2);\n                DECLARE @PartialId   INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Partial' ORDER BY Id), 3);\n                DECLARE @CancelledId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);\n                DECLARE @DeletedId   INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) IN ('Delete', 'Deleted') ORDER BY Id), 40);\n                SELECT i.Id, i.InvoiceNumber, i.ApprovalStatus,\n                       CAST(CASE WHEN ISNULL(i.StatusId, 0) IN (40, @DeletedId) THEN 1 ELSE 0 END AS BIT) AS IsDeleted,\n                       CAST(CASE WHEN ISNULL(i.StatusId, 0) IN (5, @CancelledId) THEN 1 ELSE 0 END AS BIT) AS IsCancelled,\n                       CAST(CASE WHEN ISNULL(i.OneBillStatus, 0) IN (1, 2) OR i.OneBillNumber IS NOT NULL OR i.EzPayInvoiceId IS NOT NULL\n                                 THEN 1 ELSE 0 END AS BIT) AS OnOneBill,\n                       CAST(CASE WHEN ISNULL(i.PaidTotal, 0) > 0\n                                   OR ISNULL(i.StatusId, 0) IN (2, @PaidId, 3, @PartialId)\n                                   OR EXISTS (SELECT 1 FROM dbo.WN_FeeReceipts fr WITH (NOLOCK) WHERE fr.InvoiceIdGUID = i.PublicId AND ISNULL(fr.Status, 1) <> 0)\n                                   OR EXISTS (SELECT 1 FROM dbo.WN_Payments p WITH (NOLOCK) WHERE p.InvoiceId = i.Id AND p.StatusId = 2)\n                                   OR EXISTS (SELECT 1 FROM dbo.WN_OneBill_Payments op WITH (NOLOCK) WHERE op.InvoiceId = i.Id AND op.Outcome = 'Applied')\n                                 THEN 1 ELSE 0 END AS BIT) AS HasMoney\n                  FROM dbo.WN_Invoices i WITH (NOLOCK)\n                 WHERE i.Id = @InvoiceId;"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_GetRevertState"
+      },
+      "params": {
+        "InvoiceId": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 6 Id AS InvoiceId FROM dbo.WN_Invoices ORDER BY Id DESC) x UNION ALL SELECT 479 UNION ALL SELECT 464 UNION ALL SELECT 595 UNION ALL SELECT 1549 UNION ALL SELECT -1"
+    }
+  ]
+}

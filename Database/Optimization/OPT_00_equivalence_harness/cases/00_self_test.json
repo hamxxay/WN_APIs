@@ -1,0 +1,147 @@
+// Self-test of the harness. Temporary objects only (#SelfTest, #st_*): they vanish when the connection closes, nothing is left on SAC400.
+// Cases marked "expect": "fail" are deliberate differences: the harness must catch them for the self-test to pass.
+{
+  "cases": [
+    {
+      "name": "self-test: equal read passes",
+      "setup": [
+        "CREATE TABLE #SelfTest (Id INT IDENTITY PRIMARY KEY, K INT NOT NULL, Amount DECIMAL(18,2) NOT NULL, Note NVARCHAR(50) NULL, CreatedOn DATETIME2 NOT NULL DEFAULT SYSDATETIME()); INSERT #SelfTest (K, Amount, Note) VALUES (1, 10.50, N'a'), (2, 20.00, NULL), (3, 30.25, N'c'), (3, 31.00, N'd');",
+        "CREATE PROCEDURE #st_read @K INT AS SET NOCOUNT ON; SELECT K, Amount, Note FROM #SelfTest WHERE K >= @K ORDER BY K;"
+      ],
+      "old": { "sql": "SELECT K, Amount, Note FROM #SelfTest WHERE K >= @K ORDER BY K" },
+      "new": { "proc": "#st_read" },
+      "params": { "K": "Int" },
+      "paramSets": [ { "K": 1 }, { "K": 3 }, { "K": 9 } ],
+      "ordered": true,
+      "orderKeys": [ "K" ]
+    },
+    {
+      "name": "self-test: interpolated old SQL (as the C# builds it) equals a parameterised procedure",
+      "setup": [
+        "CREATE TABLE #SelfTest (Id INT IDENTITY PRIMARY KEY, K INT NOT NULL, Amount DECIMAL(18,2) NOT NULL, Note NVARCHAR(50) NULL); INSERT #SelfTest (K, Amount, Note) VALUES (1, 10.50, N'a'), (2, 20.00, NULL), (3, 30.25, N'c');",
+        "CREATE PROCEDURE #st_top @Limit INT, @Ids NVARCHAR(MAX) AS SET NOCOUNT ON; SELECT TOP (@Limit) K, Amount FROM #SelfTest WHERE K IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@Ids, ',')) ORDER BY K;"
+      ],
+      "old": { "sql": "SELECT TOP ({Limit}) K, Amount FROM #SelfTest WHERE K IN ({Ids}) ORDER BY K" },
+      "new": { "proc": "#st_top" },
+      "params": { "Limit": "Int", "Ids": "NVarChar(MAX)" },
+      "paramSets": [ { "Limit": 2, "Ids": "1,2,3" }, { "Limit": 10, "Ids": "3" } ],
+      "ordered": true
+    },
+    {
+      "name": "self-test: a changed value is caught",
+      "expect": "fail",
+      "setup": [
+        "CREATE TABLE #SelfTest (K INT NOT NULL, Amount DECIMAL(18,2) NOT NULL); INSERT #SelfTest VALUES (1, 10.50), (2, 20.00);",
+        "CREATE PROCEDURE #st_value AS SET NOCOUNT ON; SELECT K, CASE WHEN K = 2 THEN Amount + 0.01 ELSE Amount END AS Amount FROM #SelfTest;"
+      ],
+      "old": { "sql": "SELECT K, Amount FROM #SelfTest" },
+      "new": { "proc": "#st_value" }
+    },
+    {
+      "name": "self-test: a changed order is caught",
+      "expect": "fail",
+      "setup": [
+        "CREATE TABLE #SelfTest (K INT NOT NULL); INSERT #SelfTest VALUES (1), (2), (3);",
+        "CREATE PROCEDURE #st_order AS SET NOCOUNT ON; SELECT K FROM #SelfTest ORDER BY K DESC;"
+      ],
+      "old": { "sql": "SELECT K FROM #SelfTest ORDER BY K" },
+      "new": { "proc": "#st_order" },
+      "ordered": true
+    },
+    {
+      "name": "self-test: a changed decimal scale is caught (the API would print 10.5000)",
+      "expect": "fail",
+      "setup": [
+        "CREATE TABLE #SelfTest (K INT NOT NULL, Amount DECIMAL(18,2) NOT NULL); INSERT #SelfTest VALUES (1, 10.50);",
+        "CREATE PROCEDURE #st_scale AS SET NOCOUNT ON; SELECT K, CAST(Amount AS DECIMAL(18,4)) AS Amount FROM #SelfTest;"
+      ],
+      "old": { "sql": "SELECT K, Amount FROM #SelfTest" },
+      "new": { "proc": "#st_scale" }
+    },
+    {
+      "name": "self-test: a renamed column is caught",
+      "expect": "fail",
+      "setup": [
+        "CREATE TABLE #SelfTest (K INT NOT NULL); INSERT #SelfTest VALUES (1);",
+        "CREATE PROCEDURE #st_name AS SET NOCOUNT ON; SELECT K AS Key1 FROM #SelfTest;"
+      ],
+      "old": { "sql": "SELECT K FROM #SelfTest" },
+      "new": { "proc": "#st_name" }
+    },
+    {
+      "name": "self-test: equal write passes, and the rows are put back",
+      "kind": "write",
+      "setup": [
+        "CREATE TABLE #SelfTest (Id INT IDENTITY PRIMARY KEY, K INT NOT NULL, Amount DECIMAL(18,2) NOT NULL, Note NVARCHAR(50) NULL, CreatedOn DATETIME2 NOT NULL DEFAULT SYSDATETIME()); INSERT #SelfTest (K, Amount, Note) VALUES (1, 10.50, N'a'), (2, 20.00, NULL);",
+        "CREATE PROCEDURE #st_write @K INT, @Add DECIMAL(18,2) AS UPDATE #SelfTest SET Amount = Amount + @Add WHERE K = @K; INSERT #SelfTest (K, Amount, Note) VALUES (@K + 100, @Add, N'new');"
+      ],
+      "old": { "sql": "UPDATE #SelfTest SET Amount = Amount + @Add WHERE K = @K; INSERT #SelfTest (K, Amount, Note) VALUES (@K + 100, @Add, N'new');" },
+      "new": { "proc": "#st_write" },
+      "params": { "K": "Int", "Add": "Decimal(18,2)" },
+      "paramSets": [ { "K": 1, "Add": 5.25 }, { "K": 7, "Add": 1 } ],
+      "snapshot": "SELECT Id, K, Amount, Note, CreatedOn FROM #SelfTest ORDER BY K",
+      "ordered": true,
+      "ignoreColumns": [ "Id", "CreatedOn" ]
+    },
+    {
+      "name": "self-test: a changed write is caught",
+      "kind": "write",
+      "expect": "fail",
+      "setup": [
+        "CREATE TABLE #SelfTest (K INT NOT NULL, Amount DECIMAL(18,2) NOT NULL); INSERT #SelfTest VALUES (1, 10.50);",
+        "CREATE PROCEDURE #st_write_diff @K INT AS UPDATE #SelfTest SET Amount = Amount + 1.01 WHERE K = @K;"
+      ],
+      "old": { "sql": "UPDATE #SelfTest SET Amount = Amount + 1 WHERE K = @K" },
+      "new": { "proc": "#st_write_diff" },
+      "params": { "K": "Int" },
+      "paramSets": [ { "K": 1 } ],
+      "snapshot": "SELECT K, Amount FROM #SelfTest"
+    },
+    {
+      "name": "self-test: a row count the C# reads is lost to SET NOCOUNT ON (caught)",
+      "kind": "write",
+      "expect": "fail",
+      "setup": [
+        "CREATE TABLE #SelfTest (K INT NOT NULL, Amount DECIMAL(18,2) NOT NULL); INSERT #SelfTest VALUES (1, 10.50);",
+        "CREATE PROCEDURE #st_nocount @K INT AS SET NOCOUNT ON; UPDATE #SelfTest SET Amount = Amount + 1 WHERE K = @K;"
+      ],
+      "old": { "sql": "UPDATE #SelfTest SET Amount = Amount + 1 WHERE K = @K" },
+      "new": { "proc": "#st_nocount" },
+      "params": { "K": "Int" },
+      "paramSets": [ { "K": 1 } ],
+      "snapshot": "SELECT K, Amount FROM #SelfTest"
+    },
+    {
+      "name": "self-test: a statement that commits on its own (rows not put back) is caught",
+      "kind": "write",
+      "expect": "fail",
+      "setup": [
+        "CREATE TABLE #SelfTest (K INT NOT NULL, Amount DECIMAL(18,2) NOT NULL); INSERT #SelfTest VALUES (1, 10.50);",
+        "CREATE PROCEDURE #st_commit @K INT AS UPDATE #SelfTest SET Amount = Amount + 1 WHERE K = @K; COMMIT TRAN; BEGIN TRAN;"
+      ],
+      "old": { "sql": "UPDATE #SelfTest SET Amount = Amount + 1 WHERE K = @K; COMMIT TRAN; BEGIN TRAN;" },
+      "new": { "proc": "#st_commit" },
+      "params": { "K": "Int" },
+      "paramSets": [ { "K": 1 } ],
+      "snapshot": "SELECT K, Amount FROM #SelfTest"
+    },
+    {
+      "name": "self-test: the same business error passes",
+      "setup": [ "CREATE PROCEDURE #st_err AS THROW 50001, N'Not allowed.', 1;" ],
+      "old": { "sql": "THROW 50001, N'Not allowed.', 1;" },
+      "new": { "proc": "#st_err" }
+    },
+    {
+      "name": "self-test: a different business error is caught",
+      "expect": "fail",
+      "setup": [ "CREATE PROCEDURE #st_err2 AS THROW 50002, N'Not allowed.', 1;" ],
+      "old": { "sql": "THROW 50001, N'Not allowed.', 1;" },
+      "new": { "proc": "#st_err2" }
+    },
+    {
+      "name": "self-test: a procedure that is not on the database is skipped, not passed",
+      "old": { "sql": "SELECT 1 AS X" },
+      "new": { "proc": "dbo.WN_OPT_DoesNotExist" }
+    }
+  ]
+}

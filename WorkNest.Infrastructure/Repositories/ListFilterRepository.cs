@@ -118,12 +118,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var c = new SqlConnection(_connectionString);
             await c.OpenAsync();
-            await using var cmd = new SqlCommand(@"
-SELECT COUNT(*) FROM dbo.WN_Customers c
-WHERE (@Search IS NULL OR
-       c.FirstName LIKE '%' + @Search + '%' OR c.LastName LIKE '%' + @Search + '%' OR c.Company LIKE '%' + @Search + '%' OR
-       c.Email LIKE '%' + @Search + '%' OR c.Code LIKE '%' + @Search + '%' OR c.PhoneNumber LIKE '%' + @Search + '%' OR
-       c.NTN LIKE '%' + @Search + '%')", c);
+            await using var cmd = new SqlCommand("dbo.WN_Customers_CountAll", c) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.Add("@Search", System.Data.SqlDbType.NVarChar, 255).Value = (object?)search ?? DBNull.Value;
             return Convert.ToInt32(await cmd.ExecuteScalarAsync());
         }
@@ -132,19 +127,7 @@ WHERE (@Search IS NULL OR
         {
             await using var c = new SqlConnection(_connectionString);
             await c.OpenAsync();
-            await using var cmd = new SqlCommand(@"
-SELECT c.Id, c.Code, c.Company, LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))) AS Name, c.Email
-FROM dbo.WN_Customers c
-WHERE EXISTS (
-    SELECT 1
-    FROM dbo.WN_Bookings b
-    LEFT JOIN dbo.WN_Spaces s ON s.Id = b.SpaceId
-    WHERE b.CustomerCode = c.Code
-      AND ISNULL(b.IsDeleted, 0) = 0
-      AND b.BookingStatusId IN (1, 2, 5, 33)
-      AND (b.EndOn IS NULL OR CAST(b.EndOn AS DATE) >= @Today)
-      AND (@LocationIds IS NULL OR s.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@LocationIds, ','))))
-ORDER BY COALESCE(NULLIF(LTRIM(RTRIM(c.Company)), ''), NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Email)", c);
+            await using var cmd = new SqlCommand("dbo.WN_Customers_GetWithActiveBookings", c) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.Add("@Today", System.Data.SqlDbType.Date).Value = today.Date;
             cmd.Parameters.Add("@LocationIds", System.Data.SqlDbType.NVarChar, 4000).Value = (object?)locationIds ?? DBNull.Value;
             var list = new List<ActiveBookingCustomer>();

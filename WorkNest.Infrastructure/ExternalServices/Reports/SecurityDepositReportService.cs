@@ -27,10 +27,10 @@ namespace WorkNest.Infrastructure.ExternalServices.Reports
 
         /// <summary>
         /// Runs the SEC_LOC_02 procedure <paramref name="scoped"/> with @LocationIds; when it is missing (2812) runs
-        /// <paramref name="old"/> for callers without a scope, and throws for a location-bound caller.
+        /// <paramref name="old"/> for callers without a scope, and throws for a location-bound caller (or when there is no <paramref name="old"/>).
         /// </summary>
         private static async Task<SqlDataReader> ExecuteScopedAsync(SqlConnection connection, string scoped, string? locationIds,
-            Action<SqlParameterCollection> addParameters, Func<SqlCommand> old)
+            Action<SqlParameterCollection> addParameters, Func<SqlCommand>? old)
         {
             try
             {
@@ -41,7 +41,7 @@ namespace WorkNest.Infrastructure.ExternalServices.Reports
             }
             catch (SqlException ex) when (ex.Number == 2812) // procedure missing: SEC_LOC_02 not run
             {
-                if (locationIds != null) throw new LocationScopeUpdateMissingException(ex);
+                if (locationIds != null || old == null) throw new LocationScopeUpdateMissingException(ex);
             }
             return await old().ExecuteReaderAsync();
         }
@@ -144,14 +144,8 @@ namespace WorkNest.Infrastructure.ExternalServices.Reports
             await using var connection = new SqlConnection(_connectionString);
             await connection.OpenAsync();
 
-            const string sql = @"
-                SELECT Id, Code, FirstName, LastName, Company 
-                FROM dbo.WN_Customers WITH (NOLOCK)
-                WHERE IsActive = 1
-                ORDER BY FirstName, LastName;";
-
             await using var reader = await ExecuteScopedAsync(connection, "dbo.WN_SecurityDeposit_CustomerLookupScoped",
-                LocationScopeLists.Csv(locationIds), _ => { }, () => new SqlCommand(sql, connection));
+                LocationScopeLists.Csv(locationIds), _ => { }, null);
             while (await reader.ReadAsync())
             {
                 var id = reader.GetInt32(0);

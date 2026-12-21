@@ -1,0 +1,653 @@
+// SQLMOVE_13 (Database/Optimization/SQLMOVE_13_booking_ends.sql): BookingEndRepository and BookingRoomEndRepository. old = the SQL the
+// C# sends today, new = the procedure. Each side runs in its own transaction, always rolled back. SAC400 has no room ends, no room
+// schedule rows and no scheduled booking ends, so "seed" inserts sample rows (fixed ids 990001-990005, on real bookings, booking details
+// and invoices) inside each side's transaction. Audit-trigger rows of WN_Bookings are part of the snapshots. Values are never printed.
+{
+  "cases": [
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingEndRepository.GetOpenEndAsync: WN_BookingEnds_GetOpen",
+      "old": {
+        "sql": "SELECT TOP 1 Id, BookingId, EndDate, State, RequestedOn, RequestedByUserId FROM dbo.WN_BookingEnds WITH (NOLOCK)\n                WHERE BookingId = @b AND State = 'Scheduled' ORDER BY Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEnds_GetOpen"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT 584 AS b UNION ALL SELECT 583 UNION ALL SELECT 557 UNION ALL SELECT 596 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingEndRepository.GetDueEndsAsync: WN_BookingEnds_GetDue",
+      "old": {
+        "sql": "SELECT Id, BookingId, EndDate, State, RequestedOn, RequestedByUserId FROM dbo.WN_BookingEnds WITH (NOLOCK)\n                WHERE State = 'Scheduled' AND (EndDate < @today OR (EndDate = @today AND CAST(RequestedOn AS DATE) = @today)) ORDER BY Id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEnds_GetDue"
+      },
+      "params": {
+        "today": "Date"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21' AS DATE) AS today UNION ALL SELECT CAST('2026-12-20' AS DATE) UNION ALL SELECT CAST('2027-01-01' AS DATE) UNION ALL SELECT CAST('2026-01-01' AS DATE)"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingEndRepository.ApplyStopAsync (end row): WN_BookingEnds_Insert",
+      "ignoreColumns": [
+        "Id"
+      ],
+      "old": {
+        "sql": "DECLARE @ids TABLE (Id INT);\n                    INSERT INTO dbo.WN_BookingEnds (BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson)\n                    OUTPUT INSERTED.Id INTO @ids\n                    SELECT b.Id, @EndDate, @Reason, 'Scheduled', @UserId, @Now, b.EndOn, @Snapshot FROM dbo.WN_Bookings b WHERE b.Id = @b;\n                    SELECT TOP 1 Id FROM @ids;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEnds_Insert"
+      },
+      "params": {
+        "b": "Int",
+        "EndDate": "Date",
+        "Reason": "NVarChar(500)",
+        "UserId": "Int",
+        "Now": "DateTime2",
+        "Snapshot": "NVarChar(MAX)"
+      },
+      "snapshot": "SELECT BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingEnds ORDER BY BookingId, State",
+      "paramSql": "SELECT 845 AS b, CAST('2027-03-31' AS DATE) AS EndDate, N'moving out' AS Reason, 106 AS UserId, CAST('2026-12-21 11:30:00' AS DATETIME2) AS Now, N'[{\"RowNo\":4}]' AS Snapshot UNION ALL SELECT 844, CAST('2027-01-15' AS DATE), NULL, NULL, CAST('2026-12-21 11:30:00' AS DATETIME2), N'[]' UNION ALL SELECT 584, CAST('2026-12-31' AS DATE), N'double submit', 1, CAST('2026-12-21 11:30:00' AS DATETIME2), N'[]' UNION ALL SELECT -1, CAST('2026-12-31' AS DATE), NULL, 1, CAST('2026-12-21 11:30:00' AS DATETIME2), N'[]'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "BookingEndRepository.ApplyStopAsync (EndOn): WN_Bookings_MoveEndOn",
+      "old": {
+        "sql": "UPDATE dbo.WN_Bookings SET EndOn = COALESCE(DATEADD(DAY, DATEDIFF(DAY, CAST(EndOn AS DATE), @EndDate), EndOn), CAST(@EndDate AS DATETIME2)),\n                        UpdatedOn = SYSDATETIME(), UpdatedById = @UserId WHERE Id = @b"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_MoveEndOn"
+      },
+      "params": {
+        "b": "Int",
+        "EndDate": "Date",
+        "UserId": "Int"
+      },
+      "snapshot": "SELECT Id, EndOn, UpdatedById, CASE WHEN DATEDIFF(SECOND, UpdatedOn, SYSDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_Bookings WHERE Id = @b; SELECT Operation, RecordId, JSON_VALUE(OldValues, '$.EndOn') AS OldEnd, JSON_VALUE(NewValues, '$.EndOn') AS NewEnd, JSON_VALUE(NewValues, '$.BookingStatusId') AS NewStatus, JSON_VALUE(NewValues, '$.UpdatedById') AS NewBy FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 2 Id AS b, CAST('2027-02-14' AS DATE) AS EndDate, 106 AS UserId FROM dbo.WN_Bookings WHERE EndOn IS NOT NULL AND CAST(EndOn AS TIME) <> '00:00' ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 1 Id, CAST('2027-02-14' AS DATE) AS EndDate, NULL AS UserId FROM dbo.WN_Bookings WHERE EndOn IS NULL ORDER BY Id DESC) n UNION ALL SELECT 845, CAST('2026-12-25' AS DATE), 1 UNION ALL SELECT -1, CAST('2027-01-01' AS DATE), 1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingEndRepository.UndoStopAsync (lock the end): WN_BookingEnds_GetScheduledForUndo",
+      "old": {
+        "sql": "SELECT BookingId, EndDate, PreviousEndOn, ScheduleSnapshotJson FROM dbo.WN_BookingEnds WITH (UPDLOCK, HOLDLOCK) WHERE Id = @id AND State = 'Scheduled'"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEnds_GetScheduledForUndo"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT 990001 AS id UNION ALL SELECT 990002 UNION ALL SELECT 990003 UNION ALL SELECT 1 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "BookingEndRepository.UndoStopAsync (EndOn back): WN_Bookings_RestoreEndOn",
+      "old": {
+        "sql": "UPDATE dbo.WN_Bookings SET EndOn = @e, UpdatedOn = SYSDATETIME(), UpdatedById = @u\n                            WHERE Id = @b AND EndOn IS NOT NULL AND CAST(EndOn AS DATE) = @EndDate; SELECT @@ROWCOUNT;"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_RestoreEndOn"
+      },
+      "params": {
+        "b": "Int",
+        "e": "DateTime2",
+        "EndDate": "Date",
+        "u": "Int"
+      },
+      "snapshot": "SELECT Id, EndOn, UpdatedById, CASE WHEN DATEDIFF(SECOND, UpdatedOn, SYSDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_Bookings WHERE Id = @b; SELECT Operation, RecordId, JSON_VALUE(OldValues, '$.EndOn') AS OldEnd, JSON_VALUE(NewValues, '$.EndOn') AS NewEnd, JSON_VALUE(NewValues, '$.BookingStatusId') AS NewStatus, JSON_VALUE(NewValues, '$.UpdatedById') AS NewBy FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 2 Id AS b, CAST('2027-09-30 18:00:00.1234567' AS DATETIME2) AS e, CAST(EndOn AS DATE) AS EndDate, 106 AS u FROM dbo.WN_Bookings WHERE EndOn IS NOT NULL ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 1 Id, CAST(NULL AS DATETIME2) AS e, CAST(EndOn AS DATE) AS EndDate, NULL AS u FROM dbo.WN_Bookings WHERE EndOn IS NOT NULL ORDER BY Id) n UNION ALL SELECT 845, CAST('2027-01-01' AS DATETIME2), CAST('2020-01-01' AS DATE), 1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingEndRepository.UndoStopAsync (end cancelled): WN_BookingEnds_Cancel",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingEnds SET State = 'Cancelled', CancelledOn = @Now, CancelledByUserId = @u WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEnds_Cancel"
+      },
+      "params": {
+        "id": "Int",
+        "Now": "DateTime2",
+        "u": "Int"
+      },
+      "snapshot": "SELECT Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingEnds ORDER BY Id",
+      "paramSql": "SELECT 990001 AS id, CAST('2026-12-21 11:30:00' AS DATETIME2) AS Now, 106 AS u UNION ALL SELECT 990002, CAST('2026-12-21 11:30:00' AS DATETIME2), NULL UNION ALL SELECT -1, CAST('2026-12-21 11:30:00' AS DATETIME2), 1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingEndRepository.SaveInvoiceResultAsync: WN_BookingEnds_SaveInvoiceResult",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingEnds SET InvoiceResultJson = @inv WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEnds_SaveInvoiceResult"
+      },
+      "params": {
+        "id": "Int",
+        "inv": "NVarChar(MAX)"
+      },
+      "snapshot": "SELECT Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingEnds ORDER BY Id",
+      "paramSql": "SELECT 990001 AS id, N'{\"invoices\":[1534],\"note\":\"é\"}' AS inv UNION ALL SELECT 1, REPLICATE(CAST(N'x' AS NVARCHAR(MAX)), 9000) UNION ALL SELECT -1, N'{}'"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingEndRepository.GetInvoiceResultAsync: WN_BookingEnds_GetInvoiceResult",
+      "old": {
+        "sql": "SELECT InvoiceResultJson FROM dbo.WN_BookingEnds WITH (NOLOCK) WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEnds_GetInvoiceResult"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT 1 AS id UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 990001 UNION ALL SELECT 990002 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingEndRepository.GetScheduledEndDatesAsync: WN_BookingEnds_GetScheduledEndDates",
+      "old": {
+        "sql": "IF OBJECT_ID(N'dbo.WN_BookingEnds', N'U') IS NOT NULL\n                    SELECT BookingId, MAX(EndDate) AS EndDate FROM dbo.WN_BookingEnds WITH (NOLOCK)\n                    WHERE State = 'Scheduled' AND BookingId IN ({Ids}) GROUP BY BookingId;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEnds_GetScheduledEndDates"
+      },
+      "params": {
+        "Ids": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT '584,583,557' AS Ids UNION ALL SELECT '596' UNION ALL SELECT '1,2,3,584' UNION ALL SELECT '845'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingEndRepository.SupersedeAsync: WN_BookingEnds_Supersede",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingEnds SET State = 'Cancelled', CancelledOn = @Now, DoorResultJson = @json\n                WHERE Id = @id AND State = 'Scheduled'; SELECT @@ROWCOUNT;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEnds_Supersede"
+      },
+      "params": {
+        "id": "Int",
+        "Now": "DateTime2",
+        "json": "NVarChar(MAX)"
+      },
+      "snapshot": "SELECT Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingEnds ORDER BY Id",
+      "paramSql": "SELECT 990002 AS id, CAST('2026-12-21 11:30:00' AS DATETIME2) AS Now, N'{\"cancelled\":true,\"reason\":\"stale\"}' AS json UNION ALL SELECT 1, CAST('2026-12-21 11:30:00' AS DATETIME2), N'{}' UNION ALL SELECT -1, CAST('2026-12-21 11:30:00' AS DATETIME2), N'{}'"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingEndRepository.MarkDoneAsync (who asked): WN_BookingEnds_GetRequestedBy",
+      "old": {
+        "sql": "SELECT RequestedByUserId FROM dbo.WN_BookingEnds WITH (NOLOCK) WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEnds_GetRequestedBy"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT 990001 AS id UNION ALL SELECT 990002 UNION ALL SELECT 1 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingEndRepository.MarkDoneAsync (end done): WN_BookingEnds_MarkDone",
+      "old": {
+        "sql": "DECLARE @t TABLE (BookingId INT, UserId INT); UPDATE dbo.WN_BookingEnds SET State = 'Done', DoneOn = @Now, InvoiceResultJson = COALESCE(@inv, InvoiceResultJson), DoorResultJson = @door\n                        OUTPUT INSERTED.BookingId, INSERTED.RequestedByUserId INTO @t\n                        WHERE Id = @id AND State = 'Scheduled'; SELECT TOP 1 BookingId, UserId FROM @t;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEnds_MarkDone"
+      },
+      "params": {
+        "id": "Int",
+        "Now": "DateTime2",
+        "inv": "NVarChar(MAX)",
+        "door": "NVarChar(MAX)"
+      },
+      "snapshot": "SELECT Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingEnds ORDER BY Id",
+      "paramSql": "SELECT 990001 AS id, CAST('2026-12-21 11:30:00' AS DATETIME2) AS Now, CAST(NULL AS NVARCHAR(MAX)) AS inv, N'{\"doors\":[1,2]}' AS door UNION ALL SELECT 990002, CAST('2026-12-21 11:30:00' AS DATETIME2), N'{\"new\":1}', N'{}' UNION ALL SELECT 990003, CAST('2026-12-21 11:30:00' AS DATETIME2), NULL, N'{}' UNION ALL SELECT 1, CAST('2026-12-21 11:30:00' AS DATETIME2), NULL, N'{}' UNION ALL SELECT -1, CAST('2026-12-21 11:30:00' AS DATETIME2), NULL, N'{}'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "BookingEndRepository.MarkDoneAsync (booking ended): WN_Bookings_SetEndedIfActive",
+      "old": {
+        "sql": "UPDATE dbo.WN_Bookings SET BookingStatusId = 88, UpdatedOn = SYSDATETIME(), UpdatedById = @u\n                        WHERE Id = @b AND IsDeleted = 0 AND BookingStatusId IN (1, 2, 5, 33)"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_SetEndedIfActive"
+      },
+      "params": {
+        "b": "Int",
+        "u": "Int"
+      },
+      "snapshot": "SELECT Id, BookingStatusId, UpdatedById, CASE WHEN DATEDIFF(SECOND, UpdatedOn, SYSDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_Bookings WHERE Id = @b; SELECT Operation, RecordId, JSON_VALUE(OldValues, '$.EndOn') AS OldEnd, JSON_VALUE(NewValues, '$.EndOn') AS NewEnd, JSON_VALUE(NewValues, '$.BookingStatusId') AS NewStatus, JSON_VALUE(NewValues, '$.UpdatedById') AS NewBy FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 845 AS b, 106 AS u UNION ALL SELECT 844, NULL UNION ALL SELECT 596, 1 UNION ALL SELECT * FROM (SELECT TOP 1 Id, 1 AS u FROM dbo.WN_Bookings WHERE IsDeleted = 1 ORDER BY Id DESC) d UNION ALL SELECT -1, 1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.GetRoomRowsAsync: WN_BookingRoomSchedule_GetRoomRows",
+      "old": {
+        "sql": "SELECT s.Id, s.RowNo, s.PeriodStart, s.PeriodEnd, s.MonthFraction, s.MonthlyRent, s.ServiceCharge, s.RoomRent, s.DiscountType,\n                s.DiscountValue, s.DiscountAmount, s.OfferDiscount, s.RentAfterDiscount, s.Tax, s.SecurityDeposit, s.Total, i.Id AS LiveInvoiceId, i.InvoiceNumber\n                FROM dbo.WN_BookingRoomSchedule s WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = s.InvoiceId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)\n                WHERE s.BookingId = @b AND s.BookingDetailId = @d ORDER BY s.RowNo"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomSchedule_GetRoomRows"
+      },
+      "params": {
+        "b": "Int",
+        "d": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT 584 AS b, 677 AS d UNION ALL SELECT 583, 676 UNION ALL SELECT 584, 676 UNION ALL SELECT -1, -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.ReadRoomRowAsync: WN_BookingRoomSchedule_GetRowForUpdate",
+      "old": {
+        "sql": "SELECT s.Id, s.RowNo, s.PeriodStart, s.PeriodEnd, s.MonthFraction, s.MonthlyRent, s.ServiceCharge, s.RoomRent, s.DiscountType,\n                s.DiscountValue, s.DiscountAmount, s.OfferDiscount, s.RentAfterDiscount, s.Tax, s.SecurityDeposit, s.Total,\n                    CAST(CASE WHEN s.InvoiceId IS NOT NULL AND EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = s.InvoiceId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)) THEN 1 ELSE 0 END AS BIT) AS Invoiced\n                FROM dbo.WN_BookingRoomSchedule s WITH (UPDLOCK, HOLDLOCK)\n                WHERE s.BookingId = @b AND s.BookingDetailId = @d AND s.RowNo = @RowNo"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomSchedule_GetRowForUpdate"
+      },
+      "params": {
+        "b": "Int",
+        "d": "Int",
+        "RowNo": "Int"
+      },
+      "paramSql": "SELECT 584 AS b, 677 AS d, 1 AS RowNo UNION ALL SELECT 584, 677, 2 UNION ALL SELECT 584, 677, 3 UNION ALL SELECT 583, 676, 1 UNION ALL SELECT 584, 677, 9"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.DeleteRoomRowAsync: WN_BookingRoomSchedule_DeleteById",
+      "old": {
+        "sql": "DELETE FROM dbo.WN_BookingRoomSchedule WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomSchedule_DeleteById"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "snapshot": "SELECT Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId FROM dbo.WN_BookingRoomSchedule WHERE Id >= 990001 ORDER BY Id; SELECT BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId FROM dbo.WN_BookingRoomSchedule WHERE Id < 990001 AND BookingDetailId IN (677, 676) ORDER BY BookingDetailId, RowNo",
+      "paramSql": "SELECT 990003 AS id UNION ALL SELECT 990004 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.ReplaceRoomRowAsync (InvoiceId kept): WN_BookingRoomSchedule_ReplaceRow",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingRoomSchedule SET PeriodStart = @PeriodStart, PeriodEnd = @PeriodEnd, MonthFraction = @MonthFraction,\n                    MonthlyRent = @MonthlyRent, ServiceCharge = @ServiceCharge, RoomRent = @RoomRent, DiscountType = @DiscountType, DiscountValue = @DiscountValue,\n                    DiscountAmount = @DiscountAmount, OfferDiscount = @OfferDiscount, RentAfterDiscount = @RentAfterDiscount, Tax = @Tax,\n                    SecurityDeposit = @SecurityDeposit, Total = @Total\n                WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomSchedule_ReplaceRow"
+      },
+      "params": {
+        "id": "Int",
+        "ClearInvoice": "Bit",
+        "PeriodStart": "Date",
+        "PeriodEnd": "Date",
+        "DiscountType": "NVarChar(40)",
+        "MonthFraction": "Decimal",
+        "MonthlyRent": "Decimal",
+        "ServiceCharge": "Decimal",
+        "RoomRent": "Decimal",
+        "DiscountValue": "Decimal",
+        "DiscountAmount": "Decimal",
+        "RentAfterDiscount": "Decimal",
+        "Tax": "Decimal",
+        "Total": "Decimal",
+        "OfferDiscount": "Decimal",
+        "SecurityDeposit": "Decimal"
+      },
+      "snapshot": "SELECT Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId FROM dbo.WN_BookingRoomSchedule WHERE Id >= 990001 ORDER BY Id; SELECT BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId FROM dbo.WN_BookingRoomSchedule WHERE Id < 990001 AND BookingDetailId IN (677, 676) ORDER BY BookingDetailId, RowNo",
+      "paramSql": "SELECT 990003 AS id, CAST(0 AS BIT) AS ClearInvoice, CAST('2027-01-01' AS DATE) AS PeriodStart, CAST('2027-01-10' AS DATE) AS PeriodEnd, N'Amount' AS DiscountType, CAST(0.3225806451 AS DECIMAL(28,10)) AS MonthFraction, CAST(50000 AS DECIMAL(28,10)) AS MonthlyRent, CAST(5000 AS DECIMAL(28,10)) AS ServiceCharge, CAST(45000 AS DECIMAL(28,10)) AS RoomRent, CAST(0 AS DECIMAL(28,10)) AS DiscountValue, CAST(0 AS DECIMAL(28,10)) AS DiscountAmount, CAST(14516.129 AS DECIMAL(28,10)) AS RentAfterDiscount, CAST(2322.58064 AS DECIMAL(28,10)) AS Tax, CAST(16838.709 AS DECIMAL(28,10)) AS Total, CAST(NULL AS DECIMAL(28,10)) AS OfferDiscount, CAST(NULL AS DECIMAL(28,10)) AS SecurityDeposit UNION ALL SELECT 990001, CAST(0 AS BIT), CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-20' AS DATE) AS PeriodEnd, N'Percentage' AS DiscountType, CAST(0.6451612903 AS DECIMAL(28,10)) AS MonthFraction, CAST(50000.005 AS DECIMAL(28,10)) AS MonthlyRent, CAST(5000 AS DECIMAL(28,10)) AS ServiceCharge, CAST(45000 AS DECIMAL(28,10)) AS RoomRent, CAST(12.34567 AS DECIMAL(28,10)) AS DiscountValue, CAST(2903.225 AS DECIMAL(28,10)) AS DiscountAmount, CAST(26129.03 AS DECIMAL(28,10)) AS RentAfterDiscount, CAST(4180.645 AS DECIMAL(28,10)) AS Tax, CAST(30309.675 AS DECIMAL(28,10)) AS Total, CAST(250.555 AS DECIMAL(28,10)) AS OfferDiscount, CAST(100000 AS DECIMAL(28,10)) AS SecurityDeposit UNION ALL SELECT 990004, CAST(0 AS BIT), CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-20' AS DATE) AS PeriodEnd, N'Fixed' AS DiscountType, CAST(1 AS DECIMAL(28,10)) AS MonthFraction, CAST(1 AS DECIMAL(28,10)) AS MonthlyRent, CAST(1 AS DECIMAL(28,10)) AS ServiceCharge, CAST(1 AS DECIMAL(28,10)) AS RoomRent, CAST(0 AS DECIMAL(28,10)) AS DiscountValue, CAST(0 AS DECIMAL(28,10)) AS DiscountAmount, CAST(1 AS DECIMAL(28,10)) AS RentAfterDiscount, CAST(0 AS DECIMAL(28,10)) AS Tax, CAST(1 AS DECIMAL(28,10)) AS Total, CAST(NULL AS DECIMAL(28,10)) AS OfferDiscount, CAST(NULL AS DECIMAL(28,10)) AS SecurityDeposit UNION ALL SELECT -1, CAST(0 AS BIT), CAST('2027-01-01' AS DATE) AS PeriodStart, CAST('2027-01-10' AS DATE) AS PeriodEnd, N'Amount' AS DiscountType, CAST(0.3225806451 AS DECIMAL(28,10)) AS MonthFraction, CAST(50000 AS DECIMAL(28,10)) AS MonthlyRent, CAST(5000 AS DECIMAL(28,10)) AS ServiceCharge, CAST(45000 AS DECIMAL(28,10)) AS RoomRent, CAST(0 AS DECIMAL(28,10)) AS DiscountValue, CAST(0 AS DECIMAL(28,10)) AS DiscountAmount, CAST(14516.129 AS DECIMAL(28,10)) AS RentAfterDiscount, CAST(2322.58064 AS DECIMAL(28,10)) AS Tax, CAST(16838.709 AS DECIMAL(28,10)) AS Total, CAST(NULL AS DECIMAL(28,10)) AS OfferDiscount, CAST(NULL AS DECIMAL(28,10)) AS SecurityDeposit"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.ReplaceRoomRowAsync (InvoiceId cleared, the undo): WN_BookingRoomSchedule_ReplaceRow",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingRoomSchedule SET PeriodStart = @PeriodStart, PeriodEnd = @PeriodEnd, MonthFraction = @MonthFraction,\n                    MonthlyRent = @MonthlyRent, ServiceCharge = @ServiceCharge, RoomRent = @RoomRent, DiscountType = @DiscountType, DiscountValue = @DiscountValue,\n                    DiscountAmount = @DiscountAmount, OfferDiscount = @OfferDiscount, RentAfterDiscount = @RentAfterDiscount, Tax = @Tax,\n                    SecurityDeposit = @SecurityDeposit, Total = @Total, InvoiceId = NULL\n                WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomSchedule_ReplaceRow"
+      },
+      "params": {
+        "id": "Int",
+        "ClearInvoice": "Bit",
+        "PeriodStart": "Date",
+        "PeriodEnd": "Date",
+        "DiscountType": "NVarChar(40)",
+        "MonthFraction": "Decimal",
+        "MonthlyRent": "Decimal",
+        "ServiceCharge": "Decimal",
+        "RoomRent": "Decimal",
+        "DiscountValue": "Decimal",
+        "DiscountAmount": "Decimal",
+        "RentAfterDiscount": "Decimal",
+        "Tax": "Decimal",
+        "Total": "Decimal",
+        "OfferDiscount": "Decimal",
+        "SecurityDeposit": "Decimal"
+      },
+      "snapshot": "SELECT Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId FROM dbo.WN_BookingRoomSchedule WHERE Id >= 990001 ORDER BY Id; SELECT BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId FROM dbo.WN_BookingRoomSchedule WHERE Id < 990001 AND BookingDetailId IN (677, 676) ORDER BY BookingDetailId, RowNo",
+      "paramSql": "SELECT 990002 AS id, CAST(1 AS BIT) AS ClearInvoice, CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-20' AS DATE) AS PeriodEnd, N'Percentage' AS DiscountType, CAST(0.6451612903 AS DECIMAL(28,10)) AS MonthFraction, CAST(50000.005 AS DECIMAL(28,10)) AS MonthlyRent, CAST(5000 AS DECIMAL(28,10)) AS ServiceCharge, CAST(45000 AS DECIMAL(28,10)) AS RoomRent, CAST(12.34567 AS DECIMAL(28,10)) AS DiscountValue, CAST(2903.225 AS DECIMAL(28,10)) AS DiscountAmount, CAST(26129.03 AS DECIMAL(28,10)) AS RentAfterDiscount, CAST(4180.645 AS DECIMAL(28,10)) AS Tax, CAST(30309.675 AS DECIMAL(28,10)) AS Total, CAST(250.555 AS DECIMAL(28,10)) AS OfferDiscount, CAST(100000 AS DECIMAL(28,10)) AS SecurityDeposit UNION ALL SELECT 990001, CAST(1 AS BIT), CAST('2027-01-01' AS DATE) AS PeriodStart, CAST('2027-01-10' AS DATE) AS PeriodEnd, N'Amount' AS DiscountType, CAST(0.3225806451 AS DECIMAL(28,10)) AS MonthFraction, CAST(50000 AS DECIMAL(28,10)) AS MonthlyRent, CAST(5000 AS DECIMAL(28,10)) AS ServiceCharge, CAST(45000 AS DECIMAL(28,10)) AS RoomRent, CAST(0 AS DECIMAL(28,10)) AS DiscountValue, CAST(0 AS DECIMAL(28,10)) AS DiscountAmount, CAST(14516.129 AS DECIMAL(28,10)) AS RentAfterDiscount, CAST(2322.58064 AS DECIMAL(28,10)) AS Tax, CAST(16838.709 AS DECIMAL(28,10)) AS Total, CAST(NULL AS DECIMAL(28,10)) AS OfferDiscount, CAST(NULL AS DECIMAL(28,10)) AS SecurityDeposit UNION ALL SELECT -1, CAST(1 AS BIT), CAST('2027-01-01' AS DATE) AS PeriodStart, CAST('2027-01-10' AS DATE) AS PeriodEnd, N'Amount' AS DiscountType, CAST(0.3225806451 AS DECIMAL(28,10)) AS MonthFraction, CAST(50000 AS DECIMAL(28,10)) AS MonthlyRent, CAST(5000 AS DECIMAL(28,10)) AS ServiceCharge, CAST(45000 AS DECIMAL(28,10)) AS RoomRent, CAST(0 AS DECIMAL(28,10)) AS DiscountValue, CAST(0 AS DECIMAL(28,10)) AS DiscountAmount, CAST(14516.129 AS DECIMAL(28,10)) AS RentAfterDiscount, CAST(2322.58064 AS DECIMAL(28,10)) AS Tax, CAST(16838.709 AS DECIMAL(28,10)) AS Total, CAST(NULL AS DECIMAL(28,10)) AS OfferDiscount, CAST(NULL AS DECIMAL(28,10)) AS SecurityDeposit"
+    },
+    {
+      "name": "BookingRoomEndRepository.ApplyRoomStopAsync (LockBookingSql): WN_Bookings_LockById",
+      "old": {
+        "sql": "SELECT 1 FROM dbo.WN_Bookings WITH (UPDLOCK, HOLDLOCK) WHERE Id = @b;"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_LockById"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT 845 AS b UNION ALL SELECT 584 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.ApplyRoomStopAsync (end row): WN_BookingRoomEnds_Insert",
+      "ignoreColumns": [
+        "Id"
+      ],
+      "old": {
+        "sql": "DECLARE @ids TABLE (Id INT);\n                    INSERT INTO dbo.WN_BookingRoomEnds (BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, State, ScheduleSnapshotJson, CreatedBy, CreatedOn)\n                    OUTPUT INSERTED.Id INTO @ids\n                    VALUES (@b, @d, @EndDate, @Reason, @Action, @Amount, @InvoiceId, 'Scheduled', @Snapshot, @UserId, @Now);\n                    SELECT TOP 1 Id FROM @ids;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomEnds_Insert"
+      },
+      "params": {
+        "b": "Int",
+        "d": "Int",
+        "EndDate": "Date",
+        "Reason": "NVarChar(500)",
+        "Action": "VarChar(10)",
+        "Amount": "Decimal(18,2)",
+        "InvoiceId": "Int",
+        "Snapshot": "NVarChar(MAX)",
+        "UserId": "Int",
+        "Now": "DateTime2"
+      },
+      "snapshot": "SELECT Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingRoomEnds WHERE Id >= 990001 ORDER BY Id; SELECT BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingRoomEnds WHERE Id < 990001 ORDER BY BookingDetailId",
+      "paramSql": "SELECT 845 AS b, 944 AS d, CAST('2027-01-31' AS DATE) AS EndDate, N'room back' AS Reason, 'Adjust' AS Action, CAST(25000.75 AS DECIMAL(18,2)) AS Amount, 1534 AS InvoiceId, N'[{\"RowNo\":5}]' AS Snapshot, 106 AS UserId, CAST('2026-12-21 11:30:00' AS DATETIME2) AS Now\n     UNION ALL SELECT 844, 943, CAST('2027-02-28' AS DATE), NULL, 'Keep', 0, NULL, N'[]', NULL, CAST('2026-12-21 11:30:00' AS DATETIME2)\n     UNION ALL SELECT 584, 677, CAST('2026-12-31' AS DATE), NULL, 'Keep', 0, NULL, N'[]', 1, CAST('2026-12-21 11:30:00' AS DATETIME2)\n     UNION ALL SELECT 598, 686, CAST('2027-01-31' AS DATE), NULL, 'Weird', 0, NULL, N'[]', 1, CAST('2026-12-21 11:30:00' AS DATETIME2)"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.ApplyRoomStopAsync (deposit request on the end): WN_BookingRoomEnds_SetDepositAdjustment",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingRoomEnds SET DepositAdjustmentId = @a WHERE Id = @e"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomEnds_SetDepositAdjustment"
+      },
+      "params": {
+        "e": "Int",
+        "a": "Int"
+      },
+      "snapshot": "SELECT Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingRoomEnds WHERE Id >= 990001 ORDER BY Id; SELECT BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingRoomEnds WHERE Id < 990001 ORDER BY BookingDetailId",
+      "paramSql": "SELECT 990001 AS e, 77 AS a UNION ALL SELECT 990005, NULL UNION ALL SELECT -1, 1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.UndoRoomStopAsync (lock the end): WN_BookingRoomEnds_GetScheduledForUndo",
+      "old": {
+        "sql": "SELECT BookingId, BookingDetailId, ScheduleSnapshotJson FROM dbo.WN_BookingRoomEnds WITH (UPDLOCK, HOLDLOCK) WHERE Id = @id AND State = 'Scheduled'"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomEnds_GetScheduledForUndo"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT 990001 AS id UNION ALL SELECT 990002 UNION ALL SELECT 990003 UNION ALL SELECT 990004 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.UndoRoomStopAsync (row put back): WN_BookingRoomSchedule_Insert",
+      "old": {
+        "sql": "INSERT INTO dbo.WN_BookingRoomSchedule (BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge,\n                            RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId)\n                        VALUES (@b, @d, @RowNo, @PeriodStart, @PeriodEnd, @MonthFraction, @MonthlyRent, @ServiceCharge,\n                            @RoomRent, @DiscountType, @DiscountValue, @DiscountAmount, @OfferDiscount, @RentAfterDiscount, @Tax, @SecurityDeposit, @Total, NULL)"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomSchedule_Insert"
+      },
+      "params": {
+        "b": "Int",
+        "d": "Int",
+        "RowNo": "Int",
+        "PeriodStart": "Date",
+        "PeriodEnd": "Date",
+        "DiscountType": "NVarChar(40)",
+        "MonthFraction": "Decimal",
+        "MonthlyRent": "Decimal",
+        "ServiceCharge": "Decimal",
+        "RoomRent": "Decimal",
+        "DiscountValue": "Decimal",
+        "DiscountAmount": "Decimal",
+        "RentAfterDiscount": "Decimal",
+        "Tax": "Decimal",
+        "Total": "Decimal",
+        "OfferDiscount": "Decimal",
+        "SecurityDeposit": "Decimal"
+      },
+      "snapshot": "SELECT BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId FROM dbo.WN_BookingRoomSchedule WHERE BookingDetailId IN (677, 676) ORDER BY BookingDetailId, RowNo",
+      "paramSql": "SELECT 584 AS b, 677 AS d, 4 AS RowNo, CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-20' AS DATE) AS PeriodEnd, N'Percentage' AS DiscountType, CAST(0.6451612903 AS DECIMAL(28,10)) AS MonthFraction, CAST(50000.005 AS DECIMAL(28,10)) AS MonthlyRent, CAST(5000 AS DECIMAL(28,10)) AS ServiceCharge, CAST(45000 AS DECIMAL(28,10)) AS RoomRent, CAST(12.34567 AS DECIMAL(28,10)) AS DiscountValue, CAST(2903.225 AS DECIMAL(28,10)) AS DiscountAmount, CAST(26129.03 AS DECIMAL(28,10)) AS RentAfterDiscount, CAST(4180.645 AS DECIMAL(28,10)) AS Tax, CAST(30309.675 AS DECIMAL(28,10)) AS Total, CAST(250.555 AS DECIMAL(28,10)) AS OfferDiscount, CAST(100000 AS DECIMAL(28,10)) AS SecurityDeposit UNION ALL SELECT 583, 676, 2, CAST('2027-01-01' AS DATE) AS PeriodStart, CAST('2027-01-10' AS DATE) AS PeriodEnd, N'Amount' AS DiscountType, CAST(0.3225806451 AS DECIMAL(28,10)) AS MonthFraction, CAST(50000 AS DECIMAL(28,10)) AS MonthlyRent, CAST(5000 AS DECIMAL(28,10)) AS ServiceCharge, CAST(45000 AS DECIMAL(28,10)) AS RoomRent, CAST(0 AS DECIMAL(28,10)) AS DiscountValue, CAST(0 AS DECIMAL(28,10)) AS DiscountAmount, CAST(14516.129 AS DECIMAL(28,10)) AS RentAfterDiscount, CAST(2322.58064 AS DECIMAL(28,10)) AS Tax, CAST(16838.709 AS DECIMAL(28,10)) AS Total, CAST(NULL AS DECIMAL(28,10)) AS OfferDiscount, CAST(NULL AS DECIMAL(28,10)) AS SecurityDeposit UNION ALL SELECT 584, 677, 1, CAST('2027-01-01' AS DATE) AS PeriodStart, CAST('2027-01-10' AS DATE) AS PeriodEnd, N'Amount' AS DiscountType, CAST(0.3225806451 AS DECIMAL(28,10)) AS MonthFraction, CAST(50000 AS DECIMAL(28,10)) AS MonthlyRent, CAST(5000 AS DECIMAL(28,10)) AS ServiceCharge, CAST(45000 AS DECIMAL(28,10)) AS RoomRent, CAST(0 AS DECIMAL(28,10)) AS DiscountValue, CAST(0 AS DECIMAL(28,10)) AS DiscountAmount, CAST(14516.129 AS DECIMAL(28,10)) AS RentAfterDiscount, CAST(2322.58064 AS DECIMAL(28,10)) AS Tax, CAST(16838.709 AS DECIMAL(28,10)) AS Total, CAST(NULL AS DECIMAL(28,10)) AS OfferDiscount, CAST(NULL AS DECIMAL(28,10)) AS SecurityDeposit UNION ALL SELECT 583, 676, 3, CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-20' AS DATE) AS PeriodEnd, N'Fixed' AS DiscountType, CAST(1 AS DECIMAL(28,10)) AS MonthFraction, CAST(1 AS DECIMAL(28,10)) AS MonthlyRent, CAST(1 AS DECIMAL(28,10)) AS ServiceCharge, CAST(1 AS DECIMAL(28,10)) AS RoomRent, CAST(0 AS DECIMAL(28,10)) AS DiscountValue, CAST(0 AS DECIMAL(28,10)) AS DiscountAmount, CAST(1 AS DECIMAL(28,10)) AS RentAfterDiscount, CAST(0 AS DECIMAL(28,10)) AS Tax, CAST(1 AS DECIMAL(28,10)) AS Total, CAST(NULL AS DECIMAL(28,10)) AS OfferDiscount, CAST(NULL AS DECIMAL(28,10)) AS SecurityDeposit"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.UndoRoomStopAsync (end cancelled): WN_BookingRoomEnds_Cancel",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingRoomEnds SET State = 'Cancelled', CancelledOn = @Now, CancelledByUserId = @u WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomEnds_Cancel"
+      },
+      "params": {
+        "id": "Int",
+        "Now": "DateTime2",
+        "u": "Int"
+      },
+      "snapshot": "SELECT Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingRoomEnds WHERE Id >= 990001 ORDER BY Id; SELECT BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingRoomEnds WHERE Id < 990001 ORDER BY BookingDetailId",
+      "paramSql": "SELECT 990001 AS id, CAST('2026-12-21 11:30:00' AS DATETIME2) AS Now, 106 AS u UNION ALL SELECT 990004, CAST('2026-12-21 11:30:00' AS DATETIME2), NULL UNION ALL SELECT -1, CAST('2026-12-21 11:30:00' AS DATETIME2), 1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.SaveInvoiceResultAsync: WN_BookingRoomEnds_SaveInvoiceResult",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingRoomEnds SET InvoiceResultJson = @inv WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomEnds_SaveInvoiceResult"
+      },
+      "params": {
+        "id": "Int",
+        "inv": "NVarChar(MAX)"
+      },
+      "snapshot": "SELECT Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingRoomEnds WHERE Id >= 990001 ORDER BY Id; SELECT BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingRoomEnds WHERE Id < 990001 ORDER BY BookingDetailId",
+      "paramSql": "SELECT 990001 AS id, N'{\"rebilled\":[1534]}' AS inv UNION ALL SELECT 990002, REPLICATE(CAST(N'y' AS NVARCHAR(MAX)), 9000) UNION ALL SELECT -1, N'{}'"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.GetInvoiceResultAsync: WN_BookingRoomEnds_GetInvoiceResult",
+      "old": {
+        "sql": "SELECT InvoiceResultJson FROM dbo.WN_BookingRoomEnds WITH (NOLOCK) WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomEnds_GetInvoiceResult"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT 990001 AS id UNION ALL SELECT 990002 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.GetEndAsync (by id): WN_BookingRoomEnds_Get",
+      "old": {
+        "sql": "SELECT Id, BookingId, BookingDetailId, EndDate, State, CreatedOn, DepositAction, DepositAmount, DepositAdjustmentId FROM dbo.WN_BookingRoomEnds WITH (NOLOCK) WHERE Id = @id ORDER BY Id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomEnds_Get"
+      },
+      "params": {
+        "id": "Int",
+        "b": "Int",
+        "today": "Date"
+      },
+      "ordered": true,
+      "paramSql": "SELECT 990001 AS id UNION ALL SELECT 990002 UNION ALL SELECT 990003 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.GetEndsAsync (by booking): WN_BookingRoomEnds_Get",
+      "old": {
+        "sql": "SELECT Id, BookingId, BookingDetailId, EndDate, State, CreatedOn, DepositAction, DepositAmount, DepositAdjustmentId FROM dbo.WN_BookingRoomEnds WITH (NOLOCK) WHERE BookingId = @b ORDER BY Id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomEnds_Get"
+      },
+      "params": {
+        "id": "Int",
+        "b": "Int",
+        "today": "Date"
+      },
+      "ordered": true,
+      "paramSql": "SELECT 584 AS b UNION ALL SELECT 583 UNION ALL SELECT 845 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.GetDueEndsAsync (due today): WN_BookingRoomEnds_Get",
+      "old": {
+        "sql": "SELECT Id, BookingId, BookingDetailId, EndDate, State, CreatedOn, DepositAction, DepositAmount, DepositAdjustmentId FROM dbo.WN_BookingRoomEnds WITH (NOLOCK) WHERE State = 'Scheduled' AND (EndDate < @today OR (EndDate = @today AND CAST(CreatedOn AS DATE) = @today)) ORDER BY Id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomEnds_Get"
+      },
+      "params": {
+        "id": "Int",
+        "b": "Int",
+        "today": "Date"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21' AS DATE) AS today UNION ALL SELECT CAST('2026-12-20' AS DATE) UNION ALL SELECT CAST('2027-01-01' AS DATE) UNION ALL SELECT CAST('2026-01-01' AS DATE)"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.MarkDoneAsync: WN_BookingRoomEnds_MarkDone",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingRoomEnds SET State = 'Done', DoneOn = @Now, DoorResultJson = @door WHERE Id = @id AND State = 'Scheduled'"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomEnds_MarkDone"
+      },
+      "params": {
+        "id": "Int",
+        "Now": "DateTime2",
+        "door": "NVarChar(MAX)"
+      },
+      "snapshot": "SELECT Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingRoomEnds WHERE Id >= 990001 ORDER BY Id; SELECT BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingRoomEnds WHERE Id < 990001 ORDER BY BookingDetailId",
+      "paramSql": "SELECT 990004 AS id, CAST('2026-12-21 11:30:00' AS DATETIME2) AS Now, N'{\"doors\":[3]}' AS door UNION ALL SELECT 990002, CAST('2026-12-21 11:30:00' AS DATETIME2), N'{}' UNION ALL SELECT 990003, CAST('2026-12-21 11:30:00' AS DATETIME2), N'{}' UNION ALL SELECT -1, CAST('2026-12-21 11:30:00' AS DATETIME2), N'{}'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.SupersedeAsync: WN_BookingRoomEnds_Supersede",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingRoomEnds SET State = 'Cancelled', CancelledOn = @Now, DoorResultJson = @json\n                WHERE Id = @id AND State = 'Scheduled'; SELECT @@ROWCOUNT;"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomEnds_Supersede"
+      },
+      "params": {
+        "id": "Int",
+        "Now": "DateTime2",
+        "json": "NVarChar(MAX)"
+      },
+      "snapshot": "SELECT Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingRoomEnds WHERE Id >= 990001 ORDER BY Id; SELECT BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId FROM dbo.WN_BookingRoomEnds WHERE Id < 990001 ORDER BY BookingDetailId",
+      "paramSql": "SELECT 990005 AS id, CAST('2026-12-21 11:30:00' AS DATETIME2) AS Now, N'{\"cancelled\":true}' AS json UNION ALL SELECT 990002, CAST('2026-12-21 11:30:00' AS DATETIME2), N'{}' UNION ALL SELECT -1, CAST('2026-12-21 11:30:00' AS DATETIME2), N'{}'"
+    },
+    {
+      "name": "BookingRoomEndRepository.GetDepositRequestStatusAsync: WN_SecurityDepositAdjustments_GetStatus",
+      "old": {
+        "sql": "SELECT Status FROM dbo.WN_SecurityDepositAdjustments WITH (NOLOCK) WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_SecurityDepositAdjustments_GetStatus"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Id AS id FROM dbo.WN_SecurityDepositAdjustments ORDER BY Id DESC) a UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingEnds ON;\nINSERT INTO dbo.WN_BookingEnds (Id, BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson, InvoiceResultJson) VALUES\n (990001, 584, '2026-12-20', N'seed end', 'Scheduled', 106, '2026-12-10 09:00', '2027-06-30 23:59:59', N'[{\"RowNo\":1}]', NULL),\n (990002, 583, '2026-12-21', NULL, 'Scheduled', NULL, '2026-12-21 09:00', NULL, NULL, N'{\"rebill\":7}'),\n (990003, 557, '2026-12-28', N'later', 'Scheduled', 3, '2026-12-11 10:00', '2027-01-31 00:00', N'[]', NULL);\nSET IDENTITY_INSERT dbo.WN_BookingEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\nINSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, Reason, DepositAction, DepositAmount, DepositInvoiceId, DepositAdjustmentId, State, ScheduleSnapshotJson, InvoiceResultJson, DoorResultJson, CreatedBy, CreatedOn, DoneOn, CancelledOn, CancelledByUserId) VALUES\n (990001, 584, 677, '2026-12-20', N'seed room end', 'Keep', 0, NULL, NULL, 'Scheduled', N'[{\"RowNo\":2}]', NULL, NULL, 106, '2026-12-10 09:00', NULL, NULL, NULL),\n (990002, 583, 676, '2026-12-15', NULL, 'Refund', 1500.50, NULL, NULL, 'Done', NULL, N'{\"rebilled\":[1]}', N'{\"doors\":1}', 3, '2026-12-01 09:00', '2026-12-16 00:10', NULL, NULL),\n (990003, 584, 677, '2026-12-05', N'old', 'Adjust', 200, 1534, NULL, 'Cancelled', NULL, NULL, NULL, NULL, '2026-12-01 08:00', NULL, '2026-12-02 08:00', 1),\n (990004, 557, 662, '2026-12-21', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-21 08:00', NULL, NULL, NULL),\n (990005, 551, 656, '2026-12-25', NULL, 'Keep', 0, NULL, NULL, 'Scheduled', NULL, NULL, NULL, 1, '2026-12-20 08:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomEndRepository.IsRoomEndedAsync: WN_BookingRoomEnds_IsRoomEnded",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingRoomEnds WITH (NOLOCK) WHERE BookingDetailId = @d AND State = 'Done') THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomEnds_IsRoomEnded"
+      },
+      "params": {
+        "d": "Int"
+      },
+      "paramSql": "SELECT 676 AS d UNION ALL SELECT 677 UNION ALL SELECT 662 UNION ALL SELECT -1"
+    }
+  ]
+}

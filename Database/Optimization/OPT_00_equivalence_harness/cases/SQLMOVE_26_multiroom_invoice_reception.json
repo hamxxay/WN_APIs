@@ -1,0 +1,140 @@
+// SQLMOVE_26 (Database/Optimization/SQLMOVE_26_multiroom_invoice_reception.sql): MultiRoomInvoiceRepository.cs and ReceptionRepository.cs, in their
+// installed form (rule 8 lifted). old = built from the C# strings; new = the procedure. Seeds (rolled back) make multi-room bookings, room invoice
+// lines, tour dates and check-ins, which SAC400 does not have.
+{
+  "cases": [
+    {
+      "name": "MultiRoomInvoiceRepository.IsMultiRoomAsync: reuses WN_Bookings_IsMultiRoom (rule 2)",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @Id AND DiscountMode IS NOT NULL) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_IsMultiRoom"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Bookings SET DiscountMode = N'PerRoom' WHERE Id IN (311, 595);",
+      "paramSql": "SELECT x.Id FROM (VALUES (311), (595), (561), (845), (-1)) x(Id)"
+    },
+    {
+      "name": "MultiRoomInvoiceRepository.GetInvoiceRoomLinesAsync: WN_InvoiceLines_GetRoomLines",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT l.BookingDetailId, COALESCE(s.Name, bd.SpaceName) AS SpaceName, l.Description, l.Quantity, l.UnitPrice, l.DiscountAmount\n                FROM dbo.WN_InvoiceLines l WITH (NOLOCK)\n                LEFT JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = l.BookingDetailId\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = bd.SpaceId\n                WHERE l.InvoiceId = @Id AND l.ChargeTypeId = 1\n                  AND EXISTS (SELECT 1 FROM dbo.WN_InvoiceLines x WITH (NOLOCK) WHERE x.InvoiceId = @Id AND x.BookingDetailId IS NOT NULL)\n                ORDER BY l.SortOrder, l.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceLines_GetRoomLines"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "seed": "UPDATE l SET BookingDetailId = (SELECT TOP 1 d.Id FROM dbo.WN_BookingDetails d ORDER BY d.Id DESC)\n  FROM dbo.WN_InvoiceLines l WHERE l.Id IN (SELECT TOP 2 x.Id FROM dbo.WN_InvoiceLines x WHERE x.InvoiceId = (SELECT MAX(InvoiceId) FROM dbo.WN_InvoiceLines WHERE ChargeTypeId = 1) AND x.ChargeTypeId = 1 ORDER BY x.Id);\n  UPDATE l SET BookingDetailId = 194 FROM dbo.WN_InvoiceLines l WHERE l.Id = (SELECT MIN(Id) FROM dbo.WN_InvoiceLines WHERE ChargeTypeId <> 1);",
+      "paramSql": "SELECT * FROM (SELECT MAX(InvoiceId) AS Id FROM dbo.WN_InvoiceLines WHERE ChargeTypeId = 1) a UNION ALL SELECT * FROM (SELECT TOP 1 InvoiceId FROM dbo.WN_InvoiceLines WHERE Id = (SELECT MIN(Id) FROM dbo.WN_InvoiceLines WHERE ChargeTypeId <> 1)) b UNION ALL SELECT * FROM (SELECT TOP 2 Id FROM dbo.WN_Invoices ORDER BY Id) c UNION ALL SELECT -1"
+    },
+    {
+      "name": "ReceptionRepository.GetToursForDayAsync: WN_Reception_GetTours",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT c.Id, c.PublicId, c.Name, c.PhoneNumber, c.Email, c.StatusId, l.Name AS LocationName,\n                       c.PreferredDate, c.PreferredTime\n                  FROM dbo.WN_Contacts c WITH (NOLOCK)\n                  LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = c.LocationId\n                 WHERE c.ContactType = N'book_tour'\n                   AND c.PreferredDate = @Day\n                   AND (@Locs IS NULL OR c.LocationId IS NULL OR c.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@Locs, ',')))\n                 ORDER BY c.CreatedOn DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_Reception_GetTours"
+      },
+      "params": {
+        "Day": "DateTime2",
+        "Locs": "NVarChar(MAX)"
+      },
+      "seed": "UPDATE c SET PreferredDate = CASE WHEN c.Id % 3 = 0 THEN '2026-12-22' WHEN c.Id % 3 = 1 THEN '2026-12-23' ELSE NULL END, PreferredTime = N'10:30',\n  LocationId = CASE WHEN c.Id % 4 = 0 THEN NULL ELSE c.LocationId END\n  FROM dbo.WN_Contacts c WHERE c.ContactType = N'book_tour';",
+      "paramSql": "SELECT CAST('2026-12-22' AS DATETIME2) AS Day, CAST(NULL AS NVARCHAR(MAX)) AS Locs UNION ALL SELECT '2026-12-23', NULL UNION ALL SELECT '2026-12-22', N'1' UNION ALL SELECT '2026-12-23', N'1,4' UNION ALL SELECT '2026-12-22', N'-1' UNION ALL SELECT '2020-01-01', NULL"
+    },
+    {
+      "name": "ReceptionRepository.GetMeetingBookingsAsync: WN_Reception_GetMeetingBookings",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT b.Id, b.SpaceId, s.Name AS SpaceName, s.LocationId, b.UserId, u.Name AS CustomerName,\n                       b.StartOn, b.EndOn, b.BookingStatusId, b.IsFree, cb.Name AS BookedBy,\n                       b.MeetingCheckedInAt AS CheckedInAt, b.MeetingCheckedOutAt AS CheckedOutAt\n                  FROM dbo.WN_Bookings b WITH (NOLOCK)\n                  JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n                  JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId\n                  LEFT JOIN dbo.WN_Users cb WITH (NOLOCK) ON cb.Id = b.CreatedById\n                 WHERE b.IsDeleted = 0 AND st.CategoryId = 2 AND b.BookingStatusId IN (1, 2, 5, 6, 33)\n                   AND b.StartOn < @To AND b.EndOn > @From AND (@Locs IS NULL OR s.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@Locs, ',')))\n                 ORDER BY b.StartOn, b.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Reception_GetMeetingBookings"
+      },
+      "params": {
+        "From": "DateTime2",
+        "To": "DateTime2",
+        "Locs": "NVarChar(MAX)"
+      },
+      "seed": "UPDATE dbo.WN_Bookings SET MeetingCheckedInAt = '2026-12-06T10:00:00', MeetingCheckedOutAt = '2026-12-06T11:00:00' WHERE Id = 597;",
+      "paramSql": "SELECT CAST('2026-10-01' AS DATETIME2) AS [From], CAST('2027-01-01' AS DATETIME2) AS [To], CAST(NULL AS NVARCHAR(MAX)) AS Locs UNION ALL SELECT '2026-10-01', '2027-01-01', N'1' UNION ALL SELECT '2026-10-01', '2027-01-01', N'1,4' UNION ALL SELECT '2026-10-01', '2027-01-01', N'-1' UNION ALL SELECT '2026-12-06', '2026-12-07', NULL UNION ALL SELECT '2020-01-01', '2020-02-01', NULL"
+    },
+    {
+      "name": "ReceptionRepository.GetMeetingBookingAsync: WN_Reception_GetMeetingBooking",
+      "old": {
+        "sql": "SELECT b.Id, b.SpaceId, s.Name AS SpaceName, s.LocationId, b.UserId, u.Name AS CustomerName,\n                       b.StartOn, b.EndOn, b.BookingStatusId, b.IsFree, cb.Name AS BookedBy,\n                       b.MeetingCheckedInAt AS CheckedInAt, b.MeetingCheckedOutAt AS CheckedOutAt\n                  FROM dbo.WN_Bookings b WITH (NOLOCK)\n                  JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n                  JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId\n                  LEFT JOIN dbo.WN_Users cb WITH (NOLOCK) ON cb.Id = b.CreatedById WHERE b.Id = @Id AND b.IsDeleted = 0 AND st.CategoryId = 2"
+      },
+      "new": {
+        "proc": "dbo.WN_Reception_GetMeetingBooking"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "paramSql": "SELECT x.Id FROM (VALUES (597), (587), (585), (570), (845), (-1)) x(Id)"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "name": "ReceptionRepository.SetCheckInAsync (count read): WN_Bookings_SetMeetingCheckIn",
+      "old": {
+        "sql": "UPDATE dbo.WN_Bookings SET MeetingCheckedInAt = @At, MeetingCheckedInById = @By\n                 WHERE Id = @Id AND IsDeleted = 0 AND BookingStatusId = 33 AND MeetingCheckedInAt IS NULL"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_SetMeetingCheckIn"
+      },
+      "params": {
+        "At": "DateTime2",
+        "By": "Int",
+        "Id": "Int"
+      },
+      "snapshot": "SELECT Id, MeetingCheckedInAt, MeetingCheckedInById, MeetingCheckedOutAt, MeetingCheckedOutById FROM dbo.WN_Bookings WHERE Id IN (597, 587, 585, 570) ORDER BY Id",
+      "seed": "UPDATE dbo.WN_Bookings SET MeetingCheckedInAt = '2026-11-19T09:00:00' WHERE Id = 587;",
+      "paramSql": "SELECT CAST('2026-12-21T10:00:00' AS DATETIME2) AS [At], 82 AS [By], 597 AS Id UNION ALL SELECT '2026-12-21T10:00:00', NULL, 587 UNION ALL SELECT '2026-12-21T10:00:00', 82, 585 UNION ALL SELECT '2026-12-21T10:00:00', 82, -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "name": "ReceptionRepository.SetCheckOutAsync (count read): WN_Bookings_SetMeetingCheckOut",
+      "old": {
+        "sql": "UPDATE dbo.WN_Bookings SET MeetingCheckedOutAt = @At, MeetingCheckedOutById = @By\n                 WHERE Id = @Id AND IsDeleted = 0 AND MeetingCheckedInAt IS NOT NULL AND MeetingCheckedOutAt IS NULL"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_SetMeetingCheckOut"
+      },
+      "params": {
+        "At": "DateTime2",
+        "By": "Int",
+        "Id": "Int"
+      },
+      "snapshot": "SELECT Id, MeetingCheckedInAt, MeetingCheckedInById, MeetingCheckedOutAt, MeetingCheckedOutById FROM dbo.WN_Bookings WHERE Id IN (597, 587, 585, 570) ORDER BY Id",
+      "seed": "UPDATE dbo.WN_Bookings SET MeetingCheckedInAt = '2026-11-19T09:00:00' WHERE Id IN (587, 570); UPDATE dbo.WN_Bookings SET MeetingCheckedOutAt = '2026-11-19T10:00:00' WHERE Id = 570;",
+      "paramSql": "SELECT CAST('2026-12-21T10:00:00' AS DATETIME2) AS [At], 82 AS [By], 587 AS Id UNION ALL SELECT '2026-12-21T10:00:00', NULL, 570 UNION ALL SELECT '2026-12-21T10:00:00', 82, 597 UNION ALL SELECT '2026-12-21T10:00:00', 82, -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "name": "ReceptionRepository.SaveTourExtrasAsync (count read): WN_Contacts_SaveTourExtras",
+      "old": {
+        "sql": "UPDATE dbo.WN_Contacts SET PreferredDate = @D, PreferredTime = @T, Company = @C, SpaceType = @S WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Contacts_SaveTourExtras"
+      },
+      "params": {
+        "D": "Date",
+        "T": "NVarChar(20)",
+        "C": "NVarChar(200)",
+        "S": "NVarChar(100)",
+        "Id": "Int"
+      },
+      "snapshot": "SELECT Id, PreferredDate, PreferredTime, Company, SpaceType FROM dbo.WN_Contacts WHERE Id IN (SELECT TOP 3 Id FROM dbo.WN_Contacts ORDER BY Id DESC) ORDER BY Id",
+      "paramSql": "SELECT * FROM (SELECT TOP 2 CAST('2026-12-24' AS DATE) AS D, CAST(N'11:00' AS NVARCHAR(20)) AS T, CAST(N'harness co' AS NVARCHAR(200)) AS C, CAST(N'Office' AS NVARCHAR(100)) AS S, Id FROM dbo.WN_Contacts ORDER BY Id DESC) x UNION ALL SELECT NULL, NULL, NULL, NULL, (SELECT MIN(Id) FROM (SELECT TOP 3 Id FROM dbo.WN_Contacts ORDER BY Id DESC) y) UNION ALL SELECT '2026-12-24', N'x', N'y', N'z', -1"
+    }
+  ]
+}

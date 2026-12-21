@@ -116,10 +116,7 @@ namespace WorkNest.Infrastructure.Repositories
             {
                 await using var c = new SqlConnection(_connectionString);
                 await c.OpenAsync();
-                await using var cmd = new SqlCommand(@"
-                    SELECT DISTINCT ba.PersonId, CAST(NULL AS NVARCHAR(100)) AS CnicOrPassport FROM dbo.WN_BookingAttendants ba WITH (NOLOCK) WHERE ba.CustomerId=@CustomerId
-                    UNION ALL
-                    SELECT CAST(NULL AS INT), c.CnicOrPassport FROM dbo.WN_Customers c WITH (NOLOCK) WHERE c.Id=@CustomerId;", c);
+                await using var cmd = new SqlCommand("dbo.WN_Attendance_GetOwnPeopleKeys", c) { CommandType = CommandType.StoredProcedure };
                 cmd.Parameters.Add("@CustomerId", SqlDbType.Int).Value = customerId;
                 var keys = new AttendanceOwnPeopleKeys();
                 await using var r = await cmd.ExecuteReaderAsync();
@@ -143,19 +140,14 @@ namespace WorkNest.Infrastructure.Repositories
             var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (employeeNos.Count == 0) return names;
             var list = string.Join(",", employeeNos.Select(n => n.Trim()).Where(n => n.Length > 0 && !n.Contains(',')).Distinct());
-            var sources = new[]
-            {
-                "SELECT u.employee_no AS EmployeeNo, u.name AS Name FROM dbo.WN_HIK_Users u WITH (NOLOCK) WHERE u.employee_no IN (SELECT LTRIM(RTRIM(value)) FROM STRING_SPLIT(@Nos, N','))",
-                "SELECT pm.MachineID, p.Name FROM dbo.WN_HIK_PersonMap pm WITH (NOLOCK) JOIN dbo.WN_Persons p WITH (NOLOCK) ON p.PersonId=pm.PersonId WHERE pm.MachineID IN (SELECT LTRIM(RTRIM(value)) FROM STRING_SPLIT(@Nos, N','))",
-                "SELECT k.employee_no, k.name FROM dbo.WN_HIK_KnownUsers k WITH (NOLOCK) WHERE k.employee_no IN (SELECT LTRIM(RTRIM(value)) FROM STRING_SPLIT(@Nos, N','))"
-            };
-            foreach (var sql in sources)
+            var sources = new[] { "dbo.WN_HIK_Users_GetNamesByNos", "dbo.WN_HIK_PersonMap_GetNamesByNos", "dbo.WN_HIK_KnownUsers_GetNamesByNos" };
+            foreach (var proc in sources)
             {
                 try
                 {
                     await using var c = new SqlConnection(_connectionString);
                     await c.OpenAsync();
-                    await using var cmd = new SqlCommand(sql, c);
+                    await using var cmd = new SqlCommand(proc, c) { CommandType = CommandType.StoredProcedure };
                     cmd.Parameters.Add("@Nos", SqlDbType.NVarChar, -1).Value = list;
                     await using var r = await cmd.ExecuteReaderAsync();
                     while (await r.ReadAsync())

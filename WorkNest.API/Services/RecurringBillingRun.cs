@@ -115,7 +115,7 @@ namespace WorkNest.API.Services
             }
 
             // Check if an Issued notice exists with ExitDate on or before nextPeriodStart
-            using (var noticeCmd = new SqlCommand("SELECT TOP 1 ExitDate FROM dbo.WN_NoticePeriods WITH (NOLOCK) WHERE BookingId = @BookingId AND Status = 'Issued' ORDER BY Id DESC", conn))
+            using (var noticeCmd = new SqlCommand("dbo.WN_NoticePeriods_GetIssuedExitDate", conn) { CommandType = CommandType.StoredProcedure })
             {
                 noticeCmd.Parameters.AddWithValue("@BookingId", b.BookingId);
                 var exitDateObj = await noticeCmd.ExecuteScalarAsync(stoppingToken);

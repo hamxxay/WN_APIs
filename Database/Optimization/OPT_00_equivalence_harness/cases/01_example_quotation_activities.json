@@ -1,0 +1,33 @@
+// Example of a phase 4 case on real SAC400 data: DbRepository.GetQuotationActivitiesAsync (inline SQL built with interpolation).
+// "old" is the SQL text exactly as the C# builds it ({...} = the interpolated values). "new" is a TEMPORARY stand-in procedure
+// (#WN_QuotationActivities_GetList) with the planned parameters, so the example creates nothing on SAC400. When the real procedure
+// dbo.WN_QuotationActivities_GetList is written, change "new" to { "proc": "dbo.WN_QuotationActivities_GetList" } and drop "setup".
+// Inputs come from real rows (paramSql); values are never printed.
+{
+  "cases": [
+    {
+      "name": "GetQuotationActivitiesAsync(quotationId, 20): no location filter",
+      "setup": [
+        "CREATE PROCEDURE #WN_QuotationActivities_GetList @QuotationId INT = NULL, @Limit INT, @LocationIds NVARCHAR(MAX) = NULL AS SET NOCOUNT ON; SELECT TOP (@Limit) a.* FROM dbo.WN_QuotationActivities a WHERE (@QuotationId IS NULL OR a.QuotationId = @QuotationId) AND (@LocationIds IS NULL OR EXISTS (SELECT 1 FROM dbo.WN_Quotations q WITH (NOLOCK) JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE q.Id = a.QuotationId AND s.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@LocationIds, ',')))) ORDER BY a.CreatedDate DESC OPTION (RECOMPILE);"
+      ],
+      "old": { "sql": "SELECT TOP ({Limit}) a.* FROM dbo.WN_QuotationActivities a WHERE a.QuotationId = {QuotationId} ORDER BY a.CreatedDate DESC" },
+      "new": { "proc": "#WN_QuotationActivities_GetList" },
+      "params": { "QuotationId": "Int", "Limit": "Int", "LocationIds": "NVarChar(MAX)" },
+      "paramSql": "SELECT TOP 15 a.QuotationId, 20 AS Limit, CAST(NULL AS NVARCHAR(MAX)) AS LocationIds FROM dbo.WN_QuotationActivities a GROUP BY a.QuotationId ORDER BY COUNT(*) DESC, a.QuotationId",
+      "ordered": true,
+      "orderKeys": [ "CreatedDate" ]
+    },
+    {
+      "name": "GetQuotationActivitiesAsync(quotationId, 50, locationIds): with location filter",
+      "setup": [
+        "CREATE PROCEDURE #WN_QuotationActivities_GetList @QuotationId INT = NULL, @Limit INT, @LocationIds NVARCHAR(MAX) = NULL AS SET NOCOUNT ON; SELECT TOP (@Limit) a.* FROM dbo.WN_QuotationActivities a WHERE (@QuotationId IS NULL OR a.QuotationId = @QuotationId) AND (@LocationIds IS NULL OR EXISTS (SELECT 1 FROM dbo.WN_Quotations q WITH (NOLOCK) JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE q.Id = a.QuotationId AND s.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@LocationIds, ',')))) ORDER BY a.CreatedDate DESC OPTION (RECOMPILE);"
+      ],
+      "old": { "sql": "SELECT TOP ({Limit}) a.* FROM dbo.WN_QuotationActivities a WHERE a.QuotationId = {QuotationId} AND EXISTS (SELECT 1 FROM dbo.WN_Quotations q WITH (NOLOCK)\n                    JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId\n                    WHERE q.Id = a.QuotationId AND s.LocationId IN ({LocationIds})) ORDER BY a.CreatedDate DESC" },
+      "new": { "proc": "#WN_QuotationActivities_GetList" },
+      "params": { "QuotationId": "Int", "Limit": "Int", "LocationIds": "NVarChar(MAX)" },
+      "paramSql": "SELECT TOP 15 a.QuotationId, 50 AS Limit, l.Ids AS LocationIds FROM dbo.WN_QuotationActivities a CROSS JOIN (SELECT STRING_AGG(CAST(Id AS NVARCHAR(12)), ',') AS Ids FROM (SELECT TOP 2 Id FROM dbo.WN_Locations ORDER BY Id) t) l GROUP BY a.QuotationId, l.Ids ORDER BY COUNT(*) DESC, a.QuotationId",
+      "ordered": true,
+      "orderKeys": [ "CreatedDate" ]
+    }
+  ]
+}

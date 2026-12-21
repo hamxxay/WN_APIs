@@ -1,0 +1,283 @@
+// SQLMOVE_05 (Database/Optimization/SQLMOVE_05_hik_unifi.sql): door-device (HIK), mobile-access and UniFi reads.
+// old = the SQL text DbRepository.cs sends today; new = the procedure. Id lists the C# interpolated, or sent as @Id0.., are written as a literal list.
+// GetHikDeviceSnapshotsAsync has two variants per query (no location filter / one location): one case each.
+// Inputs from real SAC400 rows; values are never printed.
+{
+  "cases": [
+    {
+      "name": "GetHikDeviceSnapshotsAsync cache, all machines: WN_HIK_Devices_GetCachedRosters (@Location NULL)",
+      "old": {
+        "sql": "SELECT d.Id, dc.Users_snapshot\r\n                                 FROM dbo.WN_HIK_Devices d WITH (NOLOCK)\r\n                                 LEFT JOIN dbo.WN_HIK_DevCache dc WITH (NOLOCK) ON dc.Device_id = d.Id ORDER BY d.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Devices_GetCachedRosters"
+      },
+      "paramSets": [
+        {}
+      ],
+      "ordered": true
+    },
+    {
+      "name": "GetHikDeviceSnapshotsAsync cache, one location: WN_HIK_Devices_GetCachedRosters (@Location)",
+      "old": {
+        "sql": "SELECT d.Id, dc.Users_snapshot\r\n                                 FROM dbo.WN_HIK_Devices d WITH (NOLOCK)\r\n                                 LEFT JOIN dbo.WN_HIK_DevCache dc WITH (NOLOCK) ON dc.Device_id = d.Id WHERE d.Location = @Location ORDER BY d.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Devices_GetCachedRosters"
+      },
+      "params": {
+        "Location": "NVarChar(4000)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 12 Location FROM (SELECT DISTINCT Location FROM dbo.WN_HIK_Devices WHERE Location IS NOT NULL AND LTRIM(Location) <> N'') x ORDER BY Location) a UNION ALL SELECT N'Machine 2' UNION ALL SELECT N'no such location'",
+      "ordered": true
+    },
+    {
+      "name": "GetHikDeviceSnapshotsAsync grants, all machines: WN_HIK_Devices_GetGrantRosters (@Location NULL)",
+      "old": {
+        "sql": "SELECT \r\n                            d.Id AS device_id,\r\n                            e.employee_no,\r\n                            e.name,\r\n                            e.card_no,\r\n                            e.valid_begin,\r\n                            e.valid_end,\r\n                            e.status,\r\n                            e.kind\r\n                        FROM dbo.WN_HIK_Devices d WITH (NOLOCK)\r\n                        LEFT JOIN dbo.WN_HIK_AccessGrants g WITH (NOLOCK) ON g.device_id = d.Id\r\n                        LEFT JOIN dbo.WN_HIK_Employees e WITH (NOLOCK) ON e.id = g.employee_id ORDER BY d.Id, e.employee_no"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Devices_GetGrantRosters"
+      },
+      "paramSets": [
+        {}
+      ],
+      "ordered": true
+    },
+    {
+      "name": "GetHikDeviceSnapshotsAsync grants, one location: WN_HIK_Devices_GetGrantRosters (@Location)",
+      "old": {
+        "sql": "SELECT \r\n                            d.Id AS device_id,\r\n                            e.employee_no,\r\n                            e.name,\r\n                            e.card_no,\r\n                            e.valid_begin,\r\n                            e.valid_end,\r\n                            e.status,\r\n                            e.kind\r\n                        FROM dbo.WN_HIK_Devices d WITH (NOLOCK)\r\n                        LEFT JOIN dbo.WN_HIK_AccessGrants g WITH (NOLOCK) ON g.device_id = d.Id\r\n                        LEFT JOIN dbo.WN_HIK_Employees e WITH (NOLOCK) ON e.id = g.employee_id WHERE d.Location = @Location ORDER BY d.Id, e.employee_no"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Devices_GetGrantRosters"
+      },
+      "params": {
+        "Location": "NVarChar(4000)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 12 Location FROM (SELECT DISTINCT Location FROM dbo.WN_HIK_Devices WHERE Location IS NOT NULL AND LTRIM(Location) <> N'') x ORDER BY Location) a UNION ALL SELECT N'Machine 2' UNION ALL SELECT N'no such location'",
+      "ordered": true
+    },
+    {
+      "name": "GetMobileAccessVerificationsDbAsync: WN_MobileAccessVerifications_GetLatest",
+      "old": {
+        "sql": "\r\n                    SELECT PersonId, AccountEmail, VerifiedAt, ExpiresAt, LastUnlockAt, UnlockCount\r\n                      FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY PersonId ORDER BY VerifiedAt DESC) rn\r\n                              FROM dbo.WN_MobileAccessVerifications WITH (NOLOCK)\r\n                             WHERE PersonId IN ({PersonIds})) x\r\n                     WHERE rn = 1;"
+      },
+      "new": {
+        "proc": "dbo.WN_MobileAccessVerifications_GetLatest"
+      },
+      "params": {
+        "PersonIds": "VarChar(MAX)"
+      },
+      "paramSets": [
+        {
+          "PersonIds": "999999999"
+        }
+      ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST(PersonId AS VARCHAR(MAX)), ',') FROM dbo.WN_MobileAccessVerifications) AS PersonIds UNION ALL SELECT (SELECT STRING_AGG(CAST(PersonId AS VARCHAR(MAX)), ',') FROM dbo.WN_BookingAttendants) UNION ALL SELECT * FROM (SELECT TOP 5 CAST(PersonId AS VARCHAR(MAX)) AS PersonIds FROM dbo.WN_MobileAccessVerifications ORDER BY PersonId) x"
+    },
+    {
+      "name": "GetHikCnicMapAsync: WN_HIK_Users_GetCnicMap",
+      "old": {
+        "sql": "SELECT employee_no, name, cnic\r\n                  FROM dbo.WN_HIK_Users WITH (NOLOCK)\r\n                  WHERE employee_no IS NOT NULL AND cnic IS NOT NULL AND cnic <> ''"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Users_GetCnicMap"
+      },
+      "paramSets": [
+        {}
+      ]
+    },
+    {
+      "name": "GetHikBookedRoomsDbAsync: WN_HIK_PersonMap_GetBookedRooms",
+      "old": {
+        "sql": "\r\n                SELECT DISTINCT\r\n                    hpm.MachineID AS employee_no,\r\n                    ISNULL(bd.SpaceName, N'') AS space,\r\n                    bd.SpaceCode AS space_code,\r\n                    bd.EndDateTime AS booking_end,\r\n                    COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email, bd.CustomerEmail) AS customer\r\n                FROM dbo.WN_HIK_PersonMap hpm WITH (NOLOCK)\r\n                JOIN dbo.WN_BookingAttendants ba WITH (NOLOCK) ON ba.PersonId = hpm.PersonId\r\n                JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = ba.BookingDetailId AND bd.IsDeleted = 0\r\n                OUTER APPLY (SELECT TOP 1 Company, FirstName, LastName, Email FROM dbo.WN_Customers WITH (NOLOCK)\r\n                             WHERE Code = bd.CustomerCode OR Email = bd.CustomerEmail) cu\r\n                WHERE ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_PersonMap_GetBookedRooms"
+      },
+      "paramSets": [
+        {}
+      ]
+    },
+    {
+      "name": "GetHikStaffTagMapDbAsync: WN_HIK_Users_GetTagMap",
+      "old": {
+        "sql": "SELECT u.employee_no, t.Name\r\n                  FROM dbo.WN_HIK_Users u WITH (NOLOCK)\r\n                  JOIN dbo.WN_HIK_Tags t WITH (NOLOCK) ON t.Id = u.tag_id"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Users_GetTagMap"
+      },
+      "paramSets": [
+        {}
+      ]
+    },
+    {
+      "name": "GetNextHikEmployeeNoAsync: WN_HIK_Employees_GetMaxNumber",
+      "old": {
+        "sql": "SELECT MAX(n) FROM (\r\n                    SELECT TRY_CAST(employee_no AS INT) AS n FROM dbo.WN_HIK_Employees WITH (NOLOCK)\r\n                  ) t WHERE n IS NOT NULL AND n < 8500"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Employees_GetMaxNumber"
+      },
+      "paramSets": [
+        {}
+      ]
+    },
+    {
+      "name": "GetHikPendingOpDeviceIdsForEmployeeDbAsync: WN_HIK_PendingOps_GetDeviceIdsByEmployee (WN_HIK_PendingOps is empty on SAC400)",
+      "old": {
+        "sql": "SELECT DISTINCT device_id FROM dbo.WN_HIK_PendingOps WITH (NOLOCK) WHERE employee_no = @Emp;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_PendingOps_GetDeviceIdsByEmployee"
+      },
+      "params": {
+        "Emp": "NVarChar(4000)"
+      },
+      "paramSets": [
+        {
+          "Emp": ""
+        }
+      ],
+      "paramSql": "SELECT TOP 10 employee_no AS Emp FROM dbo.WN_HIK_Employees WHERE employee_no IS NOT NULL ORDER BY id DESC"
+    },
+    {
+      "name": "GetHikDeviceConnectionsDbAsync: WN_HIK_Devices_GetConnections",
+      "old": {
+        "sql": "\r\n                SELECT Id, Device_Name, Host, Host2, Port, Use_https, Username, Password, Online, Code\r\n                FROM dbo.WN_HIK_Devices WITH (NOLOCK)\r\n                WHERE Id IN ({DeviceIds});"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Devices_GetConnections"
+      },
+      "params": {
+        "DeviceIds": "VarChar(MAX)"
+      },
+      "paramSets": [
+        {
+          "DeviceIds": "999999999"
+        },
+        {
+          "DeviceIds": "1,2,3,-1"
+        }
+      ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_HIK_Devices) AS DeviceIds UNION ALL SELECT * FROM (SELECT TOP 8 CAST(Id AS VARCHAR(MAX)) AS DeviceIds FROM dbo.WN_HIK_Devices ORDER BY Id DESC) x"
+    },
+    {
+      "name": "GetHikPendingOpPayloadDbAsync: WN_HIK_PendingOps_GetLatestPayload (WN_HIK_PendingOps is empty on SAC400)",
+      "old": {
+        "sql": "\r\n                SELECT TOP 1 payload FROM dbo.WN_HIK_PendingOps WITH (NOLOCK)\r\n                WHERE device_id = @DeviceId AND op = @Op AND ISNULL(employee_no, '') = @Emp\r\n                ORDER BY id DESC;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_PendingOps_GetLatestPayload"
+      },
+      "params": {
+        "DeviceId": "Int",
+        "Op": "NVarChar(4000)",
+        "Emp": "NVarChar(4000)"
+      },
+      "paramSets": [
+        {
+          "DeviceId": 1,
+          "Op": "grant",
+          "Emp": ""
+        },
+        {
+          "DeviceId": 1,
+          "Op": "revoke",
+          "Emp": "1001"
+        }
+      ],
+      "paramSql": "SELECT TOP 10 d.Id AS DeviceId, o.Op, e.employee_no AS Emp FROM dbo.WN_HIK_Devices d CROSS JOIN (VALUES (N'grant'), (N'revoke')) o(Op) CROSS JOIN (SELECT TOP 2 employee_no FROM dbo.WN_HIK_Employees WHERE employee_no IS NOT NULL ORDER BY id DESC) e ORDER BY d.Id"
+    },
+    {
+      "name": "GetHikStaffDbAsync: WN_HIK_Users_GetStaff (all staff, one, unknown)",
+      "old": {
+        "sql": "\r\n                SELECT u.employee_no, u.name, u.cnic, u.tag_id, t.Name AS tag,\r\n                       (SELECT COUNT(1) FROM dbo.WN_HIK_PendingOps po WITH (NOLOCK) WHERE po.employee_no = u.employee_no) AS pending_ops\r\n                FROM dbo.WN_HIK_Users u WITH (NOLOCK)\r\n                LEFT JOIN dbo.WN_HIK_Tags t WITH (NOLOCK) ON t.Id = u.tag_id\r\n                WHERE u.tag_id IS NOT NULL AND (@Emp IS NULL OR u.employee_no = @Emp)\r\n                ORDER BY u.name;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Users_GetStaff"
+      },
+      "params": {
+        "Emp": "NVarChar(32)"
+      },
+      "paramSets": [
+        {
+          "Emp": null
+        },
+        {
+          "Emp": "no such staff"
+        }
+      ],
+      "paramSql": "SELECT TOP 10 employee_no AS Emp FROM dbo.WN_HIK_Users WHERE tag_id IS NOT NULL ORDER BY employee_no",
+      "ordered": true,
+      "orderKeys": [
+        "name",
+        "employee_no"
+      ]
+    },
+    {
+      "name": "GetHikEntranceDeviceIdsDbAsync: WN_HIK_Devices_GetEntranceIds",
+      "old": {
+        "sql": "\r\n                SELECT d.Id\r\n                FROM dbo.WN_HIK_Devices d WITH (NOLOCK)\r\n                JOIN dbo.WN_HIK_Groups g WITH (NOLOCK) ON g.Id = d.Group_id\r\n                WHERE g.Name LIKE N'Entrance%';"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Devices_GetEntranceIds"
+      },
+      "paramSets": [
+        {}
+      ]
+    },
+    {
+      "name": "GetUnifiHistoryDbAsync: WN_UNIFI_History_GetSince",
+      "old": {
+        "sql": "\r\n                SELECT SampledAt, Wifi, Wired, Guest, Online, Offline, SitesJson\r\n                FROM dbo.WN_UNIFI_History WITH (NOLOCK)\r\n                WHERE SampledAt >= DATEADD(DAY, -@Days, SYSUTCDATETIME())\r\n                ORDER BY SampledAt;"
+      },
+      "new": {
+        "proc": "dbo.WN_UNIFI_History_GetSince"
+      },
+      "params": {
+        "Days": "Int"
+      },
+      "paramSets": [
+        {
+          "Days": 0
+        },
+        {
+          "Days": 1
+        },
+        {
+          "Days": 7
+        },
+        {
+          "Days": 30
+        },
+        {
+          "Days": 365
+        },
+        {
+          "Days": 3650
+        }
+      ],
+      "ordered": true
+    },
+    {
+      "name": "GetUnifiSettingDbAsync: WN_UNIFI_Settings_GetValue",
+      "old": {
+        "sql": "SELECT SettingValue FROM dbo.WN_UNIFI_Settings WITH (NOLOCK) WHERE SettingKey = @Key;"
+      },
+      "new": {
+        "proc": "dbo.WN_UNIFI_Settings_GetValue"
+      },
+      "params": {
+        "Key": "NVarChar(50)"
+      },
+      "paramSets": [
+        {
+          "Key": "no such key"
+        }
+      ],
+      "paramSql": "SELECT SettingKey AS [Key] FROM dbo.WN_UNIFI_Settings"
+    }
+  ]
+}

@@ -1,0 +1,137 @@
+// SQLMOVE_25 (Database/Optimization/SQLMOVE_25_rooms_combined_employees.sql): BookingRoomsRepository.cs, CombinedInvoiceRepository.cs and
+// AccessOfficerRepository.Employees.cs, in their installed form (rule 8 lifted). old = built from the C# strings; new = the procedure.
+// Seeds (rolled back) make multi-room bookings, room rent rows and a "keep separate" customer, which SAC400 does not have.
+{
+  "cases": [
+    {
+      "name": "BookingRoomsRepository.IsMultiRoomAsync: WN_Bookings_IsMultiRoom",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @Id AND DiscountMode IS NOT NULL) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_IsMultiRoom"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Bookings SET DiscountMode = N'PerRoom', DiscountPercent = 7.5 WHERE Id IN (311, 595);\n  UPDATE dbo.WN_Bookings SET DiscountMode = N'Total' WHERE Id = 561;\n  UPDATE d SET SpaceId = (SELECT TOP 1 Id FROM dbo.WN_Spaces ORDER BY Id DESC), RoomStatus = CASE WHEN d.Id % 2 = 0 THEN N'Ended' ELSE NULL END, RoomEndDate = CASE WHEN d.Id % 2 = 0 THEN '2026-12-31' END\n    FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (311, 595, 561, 845);",
+      "paramSql": "SELECT x.Id FROM (VALUES (311), (595), (561), (845), (592), (-1)) x(Id)"
+    },
+    {
+      "name": "BookingRoomsRepository.IsMultiRoomDetailAsync: WN_BookingDetails_IsMultiRoom",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n                    JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid WHERE d.Id = @Id AND b.DiscountMode IS NOT NULL) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingDetails_IsMultiRoom"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Bookings SET DiscountMode = N'PerRoom', DiscountPercent = 7.5 WHERE Id IN (311, 595);\n  UPDATE dbo.WN_Bookings SET DiscountMode = N'Total' WHERE Id = 561;\n  UPDATE d SET SpaceId = (SELECT TOP 1 Id FROM dbo.WN_Spaces ORDER BY Id DESC), RoomStatus = CASE WHEN d.Id % 2 = 0 THEN N'Ended' ELSE NULL END, RoomEndDate = CASE WHEN d.Id % 2 = 0 THEN '2026-12-31' END\n    FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (311, 595, 561, 845);",
+      "paramSql": "SELECT * FROM (SELECT d.Id FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (311, 595, 561, 845, 592)) x UNION ALL SELECT -1"
+    },
+    {
+      "name": "BookingRoomsRepository.GetRoomsOfBookingsAsync: WN_Bookings_GetRooms",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT b.Id, b.DiscountMode, b.DiscountPercent, d.Id, d.SpaceId, COALESCE(s.Name, d.SpaceName), COALESCE(s.Code, d.SpaceCode), d.Seats, d.MonthlyRent,\n                    d.DiscountType, d.DiscountValue, d.RoomStatus, d.RoomEndDate\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                JOIN dbo.WN_BookingDetails d WITH (NOLOCK) ON d.BookingGuid = b.IdGUID\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = d.SpaceId\n                WHERE b.Id IN ({Ids}) AND b.DiscountMode IS NOT NULL AND d.SpaceId IS NOT NULL AND ISNULL(d.IsDeleted, 0) = 0\n                ORDER BY b.Id, d.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_GetRooms"
+      },
+      "params": {
+        "Ids": "VarChar(MAX)"
+      },
+      "seed": "UPDATE dbo.WN_Bookings SET DiscountMode = N'PerRoom', DiscountPercent = 7.5 WHERE Id IN (311, 595);\n  UPDATE dbo.WN_Bookings SET DiscountMode = N'Total' WHERE Id = 561;\n  UPDATE d SET SpaceId = (SELECT TOP 1 Id FROM dbo.WN_Spaces ORDER BY Id DESC), RoomStatus = CASE WHEN d.Id % 2 = 0 THEN N'Ended' ELSE NULL END, RoomEndDate = CASE WHEN d.Id % 2 = 0 THEN '2026-12-31' END\n    FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (311, 595, 561, 845);",
+      "paramSql": "SELECT CAST('311,595,561,845,592' AS VARCHAR(MAX)) AS Ids UNION ALL SELECT '311' UNION ALL SELECT '595' UNION ALL SELECT '592' UNION ALL SELECT '-1'"
+    },
+    {
+      "name": "BookingRoomsRepository.IsMultiRoomQuotationAsync: WN_Quotations_GetDiscountMode",
+      "old": {
+        "sql": "SELECT DiscountMode FROM dbo.WN_Quotations WITH (NOLOCK) WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_GetDiscountMode"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "paramSql": "SELECT x.Id FROM (VALUES (291), (290), (288), (287), (280), (1), (-1)) x(Id)"
+    },
+    {
+      "name": "CombinedInvoiceRepository.GetSettingsAsync (a customer code): WN_Combine_GetSettings",
+      "old": {
+        "sql": "SELECT (SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WITH (NOLOCK)\n                WHERE SettingKey = N'CombineInvoices' AND LOWER(LTRIM(RTRIM(SettingValue))) IN (N'true', N'1')) THEN 1 ELSE 0 END), CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Customers WITH (NOLOCK) WHERE Code = @Code AND KeepInvoicesSeparate = 1) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_Combine_GetSettings"
+      },
+      "params": {
+        "Code": "NVarChar(50)"
+      },
+      "seed": "DELETE FROM dbo.WN_BookingSchedule WHERE BookingId = 561 AND InvoiceId IS NULL;\n  INSERT INTO dbo.WN_BookingRoomSchedule (BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, Total)\n  VALUES (561, 666, 2, '2027-02-01', '2027-02-28', 1, 1000, 0, 1000, N'Amount', 0, 0, 1000, 0, 1000), (561, 666, 1, '2027-01-01', '2027-01-31', 1, 1000, 0, 1000, N'Amount', 0, 0, 1000, 0, 1000);\n  UPDATE dbo.WN_Customers SET KeepInvoicesSeparate = 1 WHERE Code = N'WN00018'; UPDATE dbo.WN_BillingSettings SET SettingValue = N' True ' WHERE SettingKey = N'CombineInvoices';",
+      "paramSql": "SELECT CAST(N'WN00018' AS NVARCHAR(50)) AS Code UNION ALL SELECT N'WN00003' UNION ALL SELECT N'NOPE'"
+    },
+    {
+      "name": "CombinedInvoiceRepository.GetSettingsAsync (no code: keep = 0): WN_Combine_GetSettings",
+      "old": {
+        "sql": "SELECT (SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WITH (NOLOCK)\n                WHERE SettingKey = N'CombineInvoices' AND LOWER(LTRIM(RTRIM(SettingValue))) IN (N'true', N'1')) THEN 1 ELSE 0 END), 0"
+      },
+      "new": {
+        "proc": "dbo.WN_Combine_GetSettings"
+      },
+      "params": {
+        "Code": "NVarChar(50)"
+      },
+      "seed": "DELETE FROM dbo.WN_BookingSchedule WHERE BookingId = 561 AND InvoiceId IS NULL;\n  INSERT INTO dbo.WN_BookingRoomSchedule (BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, Total)\n  VALUES (561, 666, 2, '2027-02-01', '2027-02-28', 1, 1000, 0, 1000, N'Amount', 0, 0, 1000, 0, 1000), (561, 666, 1, '2027-01-01', '2027-01-31', 1, 1000, 0, 1000, N'Amount', 0, 0, 1000, 0, 1000);\n  UPDATE dbo.WN_Customers SET KeepInvoicesSeparate = 1 WHERE Code = N'WN00018';",
+      "paramSql": "SELECT CAST(NULL AS NVARCHAR(50)) AS Code UNION ALL SELECT N''"
+    },
+    {
+      "name": "CombinedInvoiceRepository.GetCandidatesAsync: WN_Combine_GetCandidates",
+      "ordered": true,
+      "old": {
+        "sql": "\n                DECLARE @Code NVARCHAR(50) = (SELECT NULLIF(LTRIM(RTRIM(CustomerCode)), N'') FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @BookingId);\n                SELECT b.Id AS BookingId, b.CustomerCode, loc.LocationId, b.BookingStatusId, b.EndOn, b.BookingKind,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule bs WITH (NOLOCK) WHERE bs.BookingId = b.Id) OR EXISTS (SELECT 1 FROM dbo.WN_BookingRoomSchedule rs WITH (NOLOCK) WHERE rs.BookingId = b.Id) THEN 1 ELSE 0 END AS HasRentSchedule,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)\n                                          WHERE i.BookingId = b.Id AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)\n                                            AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7)) THEN 1 ELSE 0 END AS FirstInvoiceMade,\n                       CASE WHEN bnx.PeriodStart IS NOT NULL THEN bnx.PeriodStart ELSE rnx.PeriodStart END AS NextPeriodStart,\n                       CASE WHEN bnx.PeriodStart IS NOT NULL THEN bnx.PeriodEnd ELSE rnx.PeriodEnd END AS NextPeriodEnd,\n                       ISNULL(NULLIF(b.BillingPeriodMonths, 0), 3) AS BillingCycleMonths,\n                       CAST(ISNULL(b.SendWHTInvoice, 0) AS INT) AS SendsWhtInvoice, b.WHTaxId,\n                       ra.AccountReceivableId AS ReceivableAccountId,\n                       (SELECT TOP 1 np.ExitDate FROM dbo.WN_NoticePeriods np WITH (NOLOCK)\n                         WHERE np.BookingId = b.Id AND np.Status = 'Issued' AND np.ExitDate IS NOT NULL ORDER BY np.Id DESC) AS NoticeExitDate\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n                LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n                LEFT JOIN dbo.WN_Floors f WITH (NOLOCK) ON f.Id = b.FloorId\n                CROSS APPLY (SELECT COALESCE(s.LocationId, f.LocationId) AS LocationId) loc\n                OUTER APPLY (\n                    SELECT MAX(NULLIF(m.AccountReceivableId, 0)) AS AccountReceivableId\n                    FROM dbo.WN_ChargeTypeAccountMapping m WITH (NOLOCK)\n                    WHERE m.LocationId = loc.LocationId AND m.ChargeTypeId = 1\n                      AND m.EffectiveFrom <= @Today AND (m.EffectiveTo IS NULL OR m.EffectiveTo >= @Today)) map\n                OUTER APPLY (\n                    SELECT TOP 1 bs.PeriodStart, bs.PeriodEnd\n                    FROM dbo.WN_BookingSchedule bs WITH (NOLOCK)\n                    LEFT JOIN dbo.WN_Invoices si WITH (NOLOCK) ON si.Id = bs.InvoiceId\n                    WHERE bs.BookingId = b.Id AND (bs.InvoiceId IS NULL OR ISNULL(si.StatusId, 0) IN (5, 40, 86))\n                    ORDER BY bs.RowNo) bnx\n                OUTER APPLY (\n                    SELECT TOP 1 rs.PeriodStart, rs.PeriodEnd\n                    FROM dbo.WN_BookingRoomSchedule rs WITH (NOLOCK)\n                    LEFT JOIN dbo.WN_Invoices ri WITH (NOLOCK) ON ri.Id = rs.InvoiceId\n                    WHERE rs.BookingId = b.Id AND (rs.InvoiceId IS NULL OR ISNULL(ri.StatusId, 0) IN (5, 40, 86))\n                    ORDER BY rs.PeriodStart, rs.RowNo) rnx\n                OUTER APPLY dbo.WN_Invoice_ResolveAccounts(b.Id, @Today) ra\n                WHERE b.Id = @BookingId\n                   OR (@Code IS NOT NULL AND b.CustomerCode = @Code AND ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN (1, 2, 5, 33)\n                       AND ISNULL(b.BookingKind, N'') <> N'DayPass'\n                       AND (b.EndOn IS NULL OR CAST(b.EndOn AS DATE) > @Today))\n                ORDER BY b.Id;"
+      },
+      "new": {
+        "proc": "dbo.WN_Combine_GetCandidates"
+      },
+      "params": {
+        "BookingId": "Int",
+        "Today": "Date"
+      },
+      "seed": "UPDATE dbo.WN_Bookings SET DiscountMode = N'PerRoom', DiscountPercent = 7.5 WHERE Id IN (311, 595);\n  UPDATE dbo.WN_Bookings SET DiscountMode = N'Total' WHERE Id = 561;\n  UPDATE d SET SpaceId = (SELECT TOP 1 Id FROM dbo.WN_Spaces ORDER BY Id DESC), RoomStatus = CASE WHEN d.Id % 2 = 0 THEN N'Ended' ELSE NULL END, RoomEndDate = CASE WHEN d.Id % 2 = 0 THEN '2026-12-31' END\n    FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (311, 595, 561, 845);DELETE FROM dbo.WN_BookingSchedule WHERE BookingId = 561 AND InvoiceId IS NULL;\n  INSERT INTO dbo.WN_BookingRoomSchedule (BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, Total)\n  VALUES (561, 666, 2, '2027-02-01', '2027-02-28', 1, 1000, 0, 1000, N'Amount', 0, 0, 1000, 0, 1000), (561, 666, 1, '2027-01-01', '2027-01-31', 1, 1000, 0, 1000, N'Amount', 0, 0, 1000, 0, 1000);\n  UPDATE dbo.WN_Customers SET KeepInvoicesSeparate = 1 WHERE Code = N'WN00018';",
+      "paramSql": "SELECT 561 AS BookingId, CAST('2026-12-21' AS DATE) AS Today UNION ALL SELECT 845, '2026-12-21' UNION ALL SELECT 595, '2026-12-21' UNION ALL SELECT 595, '2026-01-01' UNION ALL SELECT 592, '2026-12-21' UNION ALL SELECT -1, '2026-12-21'"
+    },
+    {
+      "name": "CombinedInvoiceRepository.GetPreviewRowsAsync: WN_Combine_GetPreviewRows",
+      "ordered": true,
+      "old": {
+        "sql": "\n                SELECT b.Id AS BookingId, b.CustomerCode, loc.LocationId, b.BookingStatusId, b.EndOn, b.BookingKind,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule bs WITH (NOLOCK) WHERE bs.BookingId = b.Id) OR EXISTS (SELECT 1 FROM dbo.WN_BookingRoomSchedule rs WITH (NOLOCK) WHERE rs.BookingId = b.Id) THEN 1 ELSE 0 END AS HasRentSchedule,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)\n                                          WHERE i.BookingId = b.Id AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)\n                                            AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7)) THEN 1 ELSE 0 END AS FirstInvoiceMade,\n                       CASE WHEN bnx.PeriodStart IS NOT NULL THEN bnx.PeriodStart ELSE rnx.PeriodStart END AS NextPeriodStart,\n                       CASE WHEN bnx.PeriodStart IS NOT NULL THEN bnx.PeriodEnd ELSE rnx.PeriodEnd END AS NextPeriodEnd,\n                       ISNULL(NULLIF(b.BillingPeriodMonths, 0), 3) AS BillingCycleMonths,\n                       CAST(ISNULL(b.SendWHTInvoice, 0) AS INT) AS SendsWhtInvoice, b.WHTaxId,\n                       ra.AccountReceivableId AS ReceivableAccountId,\n                       (SELECT TOP 1 np.ExitDate FROM dbo.WN_NoticePeriods np WITH (NOLOCK)\n                         WHERE np.BookingId = b.Id AND np.Status = 'Issued' AND np.ExitDate IS NOT NULL ORDER BY np.Id DESC) AS NoticeExitDate,\n                       LTRIM(RTRIM(CONCAT(cu.FirstName, N' ', cu.LastName))) AS CustomerName, cu.Company AS CustomerCompany,\n                       l.Name AS LocationName, ISNULL(NULLIF(s.Name, N''), s.Code) AS SpaceName, CAST(ISNULL(cu.KeepInvoicesSeparate, 0) AS INT) AS KeepsSeparate\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n                LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n                LEFT JOIN dbo.WN_Floors f WITH (NOLOCK) ON f.Id = b.FloorId\n                CROSS APPLY (SELECT COALESCE(s.LocationId, f.LocationId) AS LocationId) loc\n                OUTER APPLY (\n                    SELECT MAX(NULLIF(m.AccountReceivableId, 0)) AS AccountReceivableId\n                    FROM dbo.WN_ChargeTypeAccountMapping m WITH (NOLOCK)\n                    WHERE m.LocationId = loc.LocationId AND m.ChargeTypeId = 1\n                      AND m.EffectiveFrom <= @Today AND (m.EffectiveTo IS NULL OR m.EffectiveTo >= @Today)) map\n                OUTER APPLY (\n                    SELECT TOP 1 bs.PeriodStart, bs.PeriodEnd\n                    FROM dbo.WN_BookingSchedule bs WITH (NOLOCK)\n                    LEFT JOIN dbo.WN_Invoices si WITH (NOLOCK) ON si.Id = bs.InvoiceId\n                    WHERE bs.BookingId = b.Id AND (bs.InvoiceId IS NULL OR ISNULL(si.StatusId, 0) IN (5, 40, 86))\n                    ORDER BY bs.RowNo) bnx\n                OUTER APPLY (\n                    SELECT TOP 1 rs.PeriodStart, rs.PeriodEnd\n                    FROM dbo.WN_BookingRoomSchedule rs WITH (NOLOCK)\n                    LEFT JOIN dbo.WN_Invoices ri WITH (NOLOCK) ON ri.Id = rs.InvoiceId\n                    WHERE rs.BookingId = b.Id AND (rs.InvoiceId IS NULL OR ISNULL(ri.StatusId, 0) IN (5, 40, 86))\n                    ORDER BY rs.PeriodStart, rs.RowNo) rnx\n                OUTER APPLY dbo.WN_Invoice_ResolveAccounts(b.Id, @Today) ra\n                OUTER APPLY (SELECT TOP 1 c0.FirstName, c0.LastName, c0.Company, c0.KeepInvoicesSeparate\n                             FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = b.CustomerCode ORDER BY c0.Id) cu\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = loc.LocationId\n                WHERE ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN (1, 2, 5, 33)\n                       AND ISNULL(b.BookingKind, N'') <> N'DayPass'\n                       AND (b.EndOn IS NULL OR CAST(b.EndOn AS DATE) > @Today)\n                   AND b.CustomerCode IN (SELECT b2.CustomerCode FROM dbo.WN_Bookings b2 WITH (NOLOCK)\n                                          WHERE NULLIF(LTRIM(RTRIM(b2.CustomerCode)), N'') IS NOT NULL AND ISNULL(b2.IsDeleted, 0) = 0 AND b2.BookingStatusId IN (1, 2, 5, 33)\n                       AND ISNULL(b2.BookingKind, N'') <> N'DayPass'\n                       AND (b2.EndOn IS NULL OR CAST(b2.EndOn AS DATE) > @Today)\n                                          GROUP BY b2.CustomerCode HAVING COUNT(*) >= 2)\n                ORDER BY b.Id;"
+      },
+      "new": {
+        "proc": "dbo.WN_Combine_GetPreviewRows"
+      },
+      "params": {
+        "Today": "Date"
+      },
+      "seed": "UPDATE dbo.WN_Bookings SET DiscountMode = N'PerRoom', DiscountPercent = 7.5 WHERE Id IN (311, 595);\n  UPDATE dbo.WN_Bookings SET DiscountMode = N'Total' WHERE Id = 561;\n  UPDATE d SET SpaceId = (SELECT TOP 1 Id FROM dbo.WN_Spaces ORDER BY Id DESC), RoomStatus = CASE WHEN d.Id % 2 = 0 THEN N'Ended' ELSE NULL END, RoomEndDate = CASE WHEN d.Id % 2 = 0 THEN '2026-12-31' END\n    FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (311, 595, 561, 845);DELETE FROM dbo.WN_BookingSchedule WHERE BookingId = 561 AND InvoiceId IS NULL;\n  INSERT INTO dbo.WN_BookingRoomSchedule (BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, Total)\n  VALUES (561, 666, 2, '2027-02-01', '2027-02-28', 1, 1000, 0, 1000, N'Amount', 0, 0, 1000, 0, 1000), (561, 666, 1, '2027-01-01', '2027-01-31', 1, 1000, 0, 1000, N'Amount', 0, 0, 1000, 0, 1000);\n  UPDATE dbo.WN_Customers SET KeepInvoicesSeparate = 1 WHERE Code = N'WN00018';",
+      "paramSql": "SELECT CAST('2026-12-21' AS DATE) AS Today UNION ALL SELECT '2026-01-01' UNION ALL SELECT '2030-01-01'"
+    },
+    {
+      "name": "AccessOfficerRepository.EmployeesAsync: WN_AccessOfficer_GetEmployees",
+      "ordered": true,
+      "old": {
+        "sql": "\nSET NOCOUNT ON;\nDECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);\nDECLARE @All BIT = CASE WHEN NULLIF(LTRIM(RTRIM(@LocationIds)), N'') IS NULL THEN 1 ELSE 0 END;\nDECLARE @Scope TABLE (Id INT PRIMARY KEY);\nINSERT INTO @Scope (Id)\nSELECT DISTINCT TRY_CAST(value AS INT) FROM STRING_SPLIT(ISNULL(@LocationIds, N''), N',') WHERE TRY_CAST(value AS INT) > 0;\nDECLARE @M TABLE (BookingDetailId INT NOT NULL, PersonId INT NOT NULL, OnRoom BIT NOT NULL, PRIMARY KEY (BookingDetailId, PersonId));\nINSERT INTO @M (BookingDetailId, PersonId, OnRoom)\nSELECT ba.BookingDetailId, ba.PersonId, 1\n  FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)\n WHERE ba.AssignedTo IS NULL OR ba.AssignedTo >= @Today\n GROUP BY ba.BookingDetailId, ba.PersonId;\nINSERT INTO @M (BookingDetailId, PersonId, OnRoom)\nSELECT x.BookingDetailId, x.PersonId, 0\n  FROM (SELECT COALESCE(r.BookingDetailId, rl.Id) AS BookingDetailId, r.PersonId\n          FROM dbo.WN_BookingEmployeeRequests r WITH (NOLOCK)\n          JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = r.BookingId\n         OUTER APPLY (SELECT TOP 1 d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n                       WHERE d.BookingGuid = b.IdGUID AND ISNULL(d.IsDeleted, 0) = 0\n                       ORDER BY CASE WHEN d.FeeType LIKE N'%Rent%' THEN 0 ELSE 1 END, d.Id DESC) rl\n         WHERE r.Status = N'Pending') x\n WHERE x.BookingDetailId IS NOT NULL\n   AND NOT EXISTS (SELECT 1 FROM @M m WHERE m.BookingDetailId = x.BookingDetailId AND m.PersonId = x.PersonId)\n GROUP BY x.BookingDetailId, x.PersonId;\nSELECT m.PersonId, p.Name, p.IdType, p.IdNumber, p.Phone, p.Email,\n       COALESCE(cu.Customer, NULLIF(LTRIM(RTRIM(bd.CustomerName)), N''), bd.CustomerEmail) AS Customer,\n       b.Id AS BookingId, m.BookingDetailId,\n       COALESCE(NULLIF(LTRIM(RTRIM(s.Name)), N''), NULLIF(LTRIM(RTRIM(bd.SpaceName)), N''), bd.SpaceCode) AS Room,\n       bd.SpaceCode, bd.SpaceName, s.LocationId, l.Name AS Location,\n       COALESCE(bd.StartDateTime, b.StartOn) AS StartOn,\n       req.AddedAt, req.AddedByEmail, CAST(CASE WHEN req.Id IS NULL THEN 0 ELSE 1 END AS BIT) AS AddedByCustomer,\n       m.OnRoom,\n       CAST(CASE WHEN m.OnRoom = 1 THEN ISNULL(acc.IsEnabled, 1) ELSE 0 END AS BIT) AS AccessEnabled,\n       hpm.MachineID AS MachineId\n  FROM @M m\n  JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = m.BookingDetailId\n  JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid\n  JOIN dbo.WN_Persons p WITH (NOLOCK) ON p.PersonId = m.PersonId\n  LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = COALESCE(bd.SpaceId, b.SpaceId)\n  LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId\n  LEFT JOIN dbo.WN_HIK_PersonMap hpm WITH (NOLOCK) ON hpm.PersonId = m.PersonId\n OUTER APPLY (SELECT TOP 1 a.IsEnabled FROM dbo.WN_AccessStatus a WITH (NOLOCK)\n               WHERE a.BookingDetailId = m.BookingDetailId AND a.PersonId = m.PersonId ORDER BY a.Id DESC) acc\n OUTER APPLY (SELECT TOP 1 r.Id, r.AddedAt, u.Email AS AddedByEmail\n                FROM dbo.WN_BookingEmployeeRequests r WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = r.AddedByUserId\n               WHERE r.BookingId = b.Id AND r.PersonId = m.PersonId\n               ORDER BY r.Id DESC) req\n OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(LTRIM(RTRIM(c.Company)), N''),\n                                    NULLIF(LTRIM(RTRIM(CONCAT(c.FirstName, N' ', c.LastName))), N''), c.Email) AS Customer\n                FROM dbo.WN_Customers c WITH (NOLOCK)\n               WHERE (NULLIF(b.CustomerCode, N'') IS NOT NULL AND c.Code = b.CustomerCode)\n                  OR (NULLIF(b.CustomerCode, N'') IS NULL AND c.UserId = b.UserId)\n               ORDER BY c.Id) cu\n WHERE b.BookingStatusId = 33 AND ISNULL(b.IsDeleted, 0) = 0 AND ISNULL(bd.IsDeleted, 0) = 0\n   AND COALESCE(bd.EndDateTime, b.EndOn) >= @Today\n   AND (@All = 1 OR s.LocationId IN (SELECT Id FROM @Scope))\n ORDER BY req.AddedAt DESC, COALESCE(bd.StartDateTime, b.StartOn) DESC, m.BookingDetailId DESC, m.PersonId;"
+      },
+      "new": {
+        "proc": "dbo.WN_AccessOfficer_GetEmployees"
+      },
+      "params": {
+        "LocationIds": "NVarChar(MAX)"
+      },
+      "seed": "UPDATE dbo.WN_Bookings SET DiscountMode = N'PerRoom', DiscountPercent = 7.5 WHERE Id IN (311, 595);\n  UPDATE dbo.WN_Bookings SET DiscountMode = N'Total' WHERE Id = 561;\n  UPDATE d SET SpaceId = (SELECT TOP 1 Id FROM dbo.WN_Spaces ORDER BY Id DESC), RoomStatus = CASE WHEN d.Id % 2 = 0 THEN N'Ended' ELSE NULL END, RoomEndDate = CASE WHEN d.Id % 2 = 0 THEN '2026-12-31' END\n    FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid WHERE b.Id IN (311, 595, 561, 845);",
+      "paramSql": "SELECT CAST(NULL AS NVARCHAR(MAX)) AS LocationIds UNION ALL SELECT N'' UNION ALL SELECT N'1' UNION ALL SELECT N'1,4' UNION ALL SELECT N'4' UNION ALL SELECT N'0,-3'"
+    }
+  ]
+}

@@ -33,6 +33,8 @@ namespace WorkNest.Infrastructure.Repositories
         private static SqlCommand Cmd(string sql, SqlConnection c, SqlTransaction? tx = null) =>
             new(sql, c, tx) { CommandTimeout = CommandTimeoutSeconds };
 
+        private static SqlCommand Proc(string name, SqlConnection c, SqlTransaction? tx = null) => new(name, c, tx) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
+
         private static async Task<T> Guard<T>(Func<Task<T>> action)
         {
             try { return await action(); }
@@ -46,7 +48,7 @@ namespace WorkNest.Infrastructure.Repositories
             Guard<IReadOnlyList<(long, int, string?)>>(async () =>
             {
                 await using var c = await OpenAsync(ct);
-                await using var cmd = Cmd("SELECT NetworkId, LocationId, NetworkName FROM dbo.WN_GWN_NetworkLocations WITH (NOLOCK) ORDER BY NetworkId, LocationId;", c);
+                await using var cmd = Proc("dbo.WN_GWN_NetworkLocations_GetAll", c);
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 var list = new List<(long, int, string?)>();
                 while (await r.ReadAsync(ct))
@@ -60,15 +62,14 @@ namespace WorkNest.Infrastructure.Repositories
             {
                 await using var c = await OpenAsync(ct);
                 await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
-                await using (var del = Cmd("DELETE FROM dbo.WN_GWN_NetworkLocations WHERE NetworkId = @NetworkId;", c, tx))
+                await using (var del = Proc("dbo.WN_GWN_NetworkLocations_DeleteByNetwork", c, tx))
                 {
                     del.Parameters.Add("@NetworkId", SqlDbType.BigInt).Value = networkId;
                     await del.ExecuteNonQueryAsync(ct);
                 }
                 foreach (var locationId in locationIds.Where(id => id > 0).Distinct())
                 {
-                    await using var ins = Cmd(@"INSERT INTO dbo.WN_GWN_NetworkLocations (NetworkId, LocationId, NetworkName, UpdatedBy, UpdatedAt)
-                                                VALUES (@NetworkId, @LocationId, @NetworkName, @UpdatedBy, SYSUTCDATETIME());", c, tx);
+                    await using var ins = Proc("dbo.WN_GWN_NetworkLocations_Insert", c, tx);
                     ins.Parameters.Add("@NetworkId", SqlDbType.BigInt).Value = networkId;
                     ins.Parameters.Add("@LocationId", SqlDbType.Int).Value = locationId;
                     ins.Parameters.Add("@NetworkName", SqlDbType.NVarChar, 200).Value = Db(networkName, 200);
@@ -82,7 +83,7 @@ namespace WorkNest.Infrastructure.Repositories
         public Task<Dictionary<string, string>> GetAliasesAsync(CancellationToken ct = default) => Guard(async () =>
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd("SELECT Mac, Alias FROM dbo.WN_GWN_ClientAliases WITH (NOLOCK);", c);
+            await using var cmd = Proc("dbo.WN_GWN_ClientAliases_GetAll", c);
             await using var r = await cmd.ExecuteReaderAsync(ct);
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             while (await r.ReadAsync(ct))
@@ -93,10 +94,7 @@ namespace WorkNest.Infrastructure.Repositories
         public Task SetAliasAsync(string mac, string alias, string? updatedBy, CancellationToken ct = default) => Guard(async () =>
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd(@"
-                UPDATE dbo.WN_GWN_ClientAliases SET Alias = @Alias, UpdatedBy = @By, UpdatedAt = SYSUTCDATETIME() WHERE Mac = @Mac;
-                IF @@ROWCOUNT = 0
-                    INSERT INTO dbo.WN_GWN_ClientAliases (Mac, Alias, UpdatedBy, UpdatedAt) VALUES (@Mac, @Alias, @By, SYSUTCDATETIME());", c);
+            await using var cmd = Proc("dbo.WN_GWN_ClientAliases_Set", c);   // update, else insert
             cmd.Parameters.Add("@Mac", SqlDbType.Char, 17).Value = mac;
             cmd.Parameters.Add("@Alias", SqlDbType.NVarChar, 100).Value = alias.Length > 100 ? alias[..100] : alias;
             cmd.Parameters.Add("@By", SqlDbType.NVarChar, 256).Value = Db(updatedBy, 256);
@@ -107,7 +105,7 @@ namespace WorkNest.Infrastructure.Repositories
         public Task DeleteAliasAsync(string mac, CancellationToken ct = default) => Guard(async () =>
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd("DELETE FROM dbo.WN_GWN_ClientAliases WHERE Mac = @Mac;", c);
+            await using var cmd = Proc("dbo.WN_GWN_ClientAliases_Delete", c);
             cmd.Parameters.Add("@Mac", SqlDbType.Char, 17).Value = mac;
             await cmd.ExecuteNonQueryAsync(ct);
             return true;
@@ -116,9 +114,7 @@ namespace WorkNest.Infrastructure.Repositories
         public Task AddActionAsync(GwnActionLogEntry entry, CancellationToken ct = default) => Guard(async () =>
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd(@"
-                INSERT INTO dbo.WN_GWN_ActionLog (NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message)
-                VALUES (@NetworkId, @Action, @Target, @ByEmail, @ByUserId, @Ok, @Message);", c);
+            await using var cmd = Proc("dbo.WN_GWN_ActionLog_Insert", c);
             cmd.Parameters.Add("@NetworkId", SqlDbType.BigInt).Value = entry.NetworkId;
             cmd.Parameters.Add("@Action", SqlDbType.NVarChar, 30).Value = entry.Action;
             cmd.Parameters.Add("@Target", SqlDbType.NVarChar, 64).Value = entry.Target.Length > 64 ? entry.Target[..64] : entry.Target;
@@ -133,11 +129,7 @@ namespace WorkNest.Infrastructure.Repositories
         public Task<List<GwnActionLogDto>> GetActionsAsync(long? networkId, int top, CancellationToken ct = default) => Guard(async () =>
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd(@"
-                SELECT TOP (@Top) Id, NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CreatedAt
-                  FROM dbo.WN_GWN_ActionLog WITH (NOLOCK)
-                 WHERE @NetworkId IS NULL OR NetworkId = @NetworkId
-                 ORDER BY Id DESC;", c);
+            await using var cmd = Proc("dbo.WN_GWN_ActionLog_GetList", c);   // @NetworkId NULL = every network
             cmd.Parameters.Add("@Top", SqlDbType.Int).Value = Math.Clamp(top, 1, 500);
             cmd.Parameters.Add("@NetworkId", SqlDbType.BigInt).Value = (object?)networkId ?? DBNull.Value;
             await using var r = await cmd.ExecuteReaderAsync(ct);

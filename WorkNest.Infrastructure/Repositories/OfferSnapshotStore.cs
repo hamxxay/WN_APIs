@@ -6,20 +6,26 @@ namespace WorkNest.Infrastructure.Repositories
 {
     /// <summary>
     /// Reads and writes the 10 offer snapshot columns (script OFFER_01_offers) of dbo.WN_Quotations / WN_Bookings / WN_Invoices
-    /// with plain SQL on a connection the caller already has. Defensive: SQL error 207 (a column is missing) or 208 (a table is
+    /// through one procedure per table (SQLMOVE_27) on a connection the caller already has. Defensive: SQL error 207 (a column is missing) or 208 (a table is
     /// missing) means the script has not run on this server, so a read answers "no offer" and a write is skipped (returns false).
     /// </summary>
     public static class OfferSnapshotStore
     {
-        public const string Columns =
-            "OfferId, OfferName, OfferDiscountType, OfferDiscountValue, OfferApplyTo, OfferApplyToDeposit, OfferDiscountAmount, ManualDiscountAmount, FinalMonthlyRent, FinalSecurityDeposit";
-
-        public static string TableOf(OfferEntity e) => e switch
+        private static string ReadProc(OfferEntity e) => e switch
         {
-            OfferEntity.Quotation => "dbo.WN_Quotations",
-            OfferEntity.Booking => "dbo.WN_Bookings",
-            _ => "dbo.WN_Invoices"
+            OfferEntity.Quotation => "dbo.WN_Quotations_GetOfferSnapshots",
+            OfferEntity.Booking => "dbo.WN_Bookings_GetOfferSnapshots",
+            _ => "dbo.WN_Invoices_GetOfferSnapshots"
         };
+
+        private static string WriteProc(OfferEntity e) => e switch
+        {
+            OfferEntity.Quotation => "dbo.WN_Quotations_SetOfferSnapshot",
+            OfferEntity.Booking => "dbo.WN_Bookings_SetOfferSnapshot",
+            _ => "dbo.WN_Invoices_SetOfferSnapshot"
+        };
+
+        private static SqlCommand Proc(string name, SqlConnection c, SqlTransaction? tx = null) => new(name, c, tx) { CommandType = CommandType.StoredProcedure, CommandTimeout = 15 };
 
         private static bool ColumnsMissing(SqlException ex) => ex.Number is 207 or 208 or 2812;
 
@@ -33,9 +39,9 @@ namespace WorkNest.Infrastructure.Repositories
             if (list.Count == 0) return result;
             try
             {
-                // ids are ints (never text), so the inline list is safe.
-                string sql = $"SELECT Id, {Columns} FROM {TableOf(entity)} WITH (NOLOCK) WHERE OfferId IS NOT NULL AND Id IN ({string.Join(",", list)})";
-                await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 15 };
+                // ids are ints: a comma list. Columns: Id, then the 10 snapshot columns in order.
+                await using var cmd = Proc(ReadProc(entity), c);
+                cmd.Parameters.Add("@Ids", SqlDbType.VarChar, -1).Value = string.Join(",", list);
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 while (await r.ReadAsync(ct))
                 {
@@ -83,11 +89,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             try
             {
-                string sql = $@"UPDATE {TableOf(entity)} SET OfferId = @OfferId, OfferName = @OfferName, OfferDiscountType = @OfferDiscountType,
-                    OfferDiscountValue = @OfferDiscountValue, OfferApplyTo = @OfferApplyTo, OfferApplyToDeposit = @OfferApplyToDeposit,
-                    OfferDiscountAmount = @OfferDiscountAmount, ManualDiscountAmount = @ManualDiscountAmount,
-                    FinalMonthlyRent = @FinalMonthlyRent, FinalSecurityDeposit = @FinalSecurityDeposit WHERE Id = @Id";
-                await using var cmd = new SqlCommand(sql, c, tx) { CommandTimeout = 15 };
+                await using var cmd = Proc(WriteProc(entity), c, tx);
                 AddParams(cmd, snapshot);
                 cmd.Parameters.Add("@Id", SqlDbType.Int).Value = id;
                 await cmd.ExecuteNonQueryAsync(ct);
@@ -101,12 +103,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             try
             {
-                const string sql = @"UPDATE b SET b.OfferId = q.OfferId, b.OfferName = q.OfferName, b.OfferDiscountType = q.OfferDiscountType,
-                    b.OfferDiscountValue = q.OfferDiscountValue, b.OfferApplyTo = q.OfferApplyTo, b.OfferApplyToDeposit = q.OfferApplyToDeposit,
-                    b.OfferDiscountAmount = q.OfferDiscountAmount, b.ManualDiscountAmount = q.ManualDiscountAmount,
-                    b.FinalMonthlyRent = q.FinalMonthlyRent, b.FinalSecurityDeposit = q.FinalSecurityDeposit
-                    FROM dbo.WN_Bookings b JOIN dbo.WN_Quotations q ON q.Id = @QuotationId WHERE b.Id = @BookingId";
-                await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 15 };
+                await using var cmd = Proc("dbo.WN_Bookings_CopyOfferSnapshotFromQuotation", c);
                 cmd.Parameters.Add("@QuotationId", SqlDbType.Int).Value = quotationId;
                 cmd.Parameters.Add("@BookingId", SqlDbType.Int).Value = bookingId;
                 await cmd.ExecuteNonQueryAsync(ct);
@@ -120,12 +117,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             try
             {
-                const string sql = @"UPDATE n SET n.OfferId = q.OfferId, n.OfferName = q.OfferName, n.OfferDiscountType = q.OfferDiscountType,
-                    n.OfferDiscountValue = q.OfferDiscountValue, n.OfferApplyTo = q.OfferApplyTo, n.OfferApplyToDeposit = q.OfferApplyToDeposit,
-                    n.OfferDiscountAmount = q.OfferDiscountAmount, n.ManualDiscountAmount = q.ManualDiscountAmount,
-                    n.FinalMonthlyRent = q.FinalMonthlyRent, n.FinalSecurityDeposit = q.FinalSecurityDeposit
-                    FROM dbo.WN_Quotations n JOIN dbo.WN_Quotations q ON q.Id = @SourceId WHERE n.Id = @NewId";
-                await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 15 };
+                await using var cmd = Proc("dbo.WN_Quotations_CopyOfferSnapshot", c);
                 cmd.Parameters.Add("@SourceId", SqlDbType.Int).Value = sourceQuotationId;
                 cmd.Parameters.Add("@NewId", SqlDbType.Int).Value = newQuotationId;
                 await cmd.ExecuteNonQueryAsync(ct);
@@ -134,15 +126,13 @@ namespace WorkNest.Infrastructure.Repositories
             catch (SqlException ex) when (ColumnsMissing(ex)) { return false; }
         }
 
-        /// <summary>Clears the 10 columns of a booking (a booking that must carry no offer).</summary>
+        /// <summary>Clears the 10 columns of a booking (a booking that must carry no offer). Bookings only (dbo.WN_Bookings_ClearOfferSnapshot).</summary>
         public static async Task<bool> ClearAsync(SqlConnection c, OfferEntity entity, int id, CancellationToken ct = default)
         {
+            if (entity != OfferEntity.Booking) throw new ArgumentOutOfRangeException(nameof(entity), "Only a booking's offer snapshot is cleared.");
             try
             {
-                string sql = $@"UPDATE {TableOf(entity)} SET OfferId = NULL, OfferName = NULL, OfferDiscountType = NULL, OfferDiscountValue = NULL,
-                    OfferApplyTo = NULL, OfferApplyToDeposit = NULL, OfferDiscountAmount = NULL, ManualDiscountAmount = NULL,
-                    FinalMonthlyRent = NULL, FinalSecurityDeposit = NULL WHERE Id = @Id";
-                await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 15 };
+                await using var cmd = Proc("dbo.WN_Bookings_ClearOfferSnapshot", c);
                 cmd.Parameters.Add("@Id", SqlDbType.Int).Value = id;
                 await cmd.ExecuteNonQueryAsync(ct);
                 return true;

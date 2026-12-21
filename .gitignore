@@ -3,6 +3,8 @@ appsettings.Development.json
 appsettings.*.json
 !appsettings.json
 Database/*
+# Stored-procedure move (phase 4): deploy scripts and the equivalence harness
+!Database/Optimization/
 
 
 publish/appsettings.json

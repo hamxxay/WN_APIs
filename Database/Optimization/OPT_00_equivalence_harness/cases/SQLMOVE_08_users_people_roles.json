@@ -1,0 +1,176 @@
+// SQLMOVE_08 (Database/Optimization/SQLMOVE_08_users_people_roles.sql): user, person and role writes.
+// old = the SQL the C# sends today (SetUserLocationsAsync: its statements in order, the per-location INSERT in a loop as the
+// C# foreach does; its lock SELECT, whose value the C# throws away, keeps the value in a variable); new = the procedure. Each side runs in its own transaction, always rolled back. Audit-trigger rows
+// (WN_AuditLog, triggers enabled on SAC400) are part of the snapshot. Rows affected are not read by these C# methods.
+// Where a path needs a state SAC400 does not have (an empty user name, an inactive or missing role), both sides set it
+// first inside their own transaction. Values are never printed.
+{
+  "cases": [
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SyncUserAsync, existing user (SET RoleId first): WN_Users_FillDefaults",
+      "old": {
+        "sql": "UPDATE dbo.WN_Users SET UserName = CASE WHEN @Id % 2 = 0 THEN NULL ELSE UserName END, RoleId = CASE WHEN @Id % 3 = 0 THEN NULL ELSE RoleId END WHERE Id = @Id;\r\nUPDATE dbo.WN_Users SET RoleId = ISNULL(RoleId, @RoleId), UserName = ISNULL(UserName, @UserName), CompanyId = COALESCE(@CompanyId, CompanyId) WHERE Id = @Id"
+      },
+      "new": {
+        "sql": "UPDATE dbo.WN_Users SET UserName = CASE WHEN @Id % 2 = 0 THEN NULL ELSE UserName END, RoleId = CASE WHEN @Id % 3 = 0 THEN NULL ELSE RoleId END WHERE Id = @Id;\r\nEXEC dbo.WN_Users_FillDefaults @Id = @Id, @RoleId = @RoleId, @UserName = @UserName, @CompanyId = @CompanyId;"
+      },
+      "params": {
+        "Id": "Int",
+        "RoleId": "Int",
+        "UserName": "NVarChar(4000)",
+        "CompanyId": "Int"
+      },
+      "snapshot": "SELECT Id, RoleId, UserName, CompanyId FROM dbo.WN_Users WHERE Id = @Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Users' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 12 Id, 1 AS RoleId, N'harness-user' AS UserName, CAST(NULL AS INT) AS CompanyId FROM dbo.WN_Users ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 6 Id, 2 AS RoleId, N'harness-user-2' AS UserName, (SELECT MIN(CompanyId) FROM dbo.WN_Users) AS CompanyId FROM dbo.WN_Users ORDER BY Id) b UNION ALL SELECT -1, 1, N'x', NULL",
+      "maxSets": 20
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SyncUserAsync, new user (SET UserName first): WN_Users_FillDefaults (rule 4: the same statement)",
+      "old": {
+        "sql": "UPDATE dbo.WN_Users SET UserName = CASE WHEN @Id % 2 = 0 THEN NULL ELSE UserName END, RoleId = CASE WHEN @Id % 3 = 0 THEN NULL ELSE RoleId END WHERE Id = @Id;\r\nUPDATE dbo.WN_Users SET UserName = ISNULL(UserName, @UserName), RoleId = ISNULL(RoleId, @RoleId), CompanyId = COALESCE(@CompanyId, CompanyId) WHERE Id = @Id"
+      },
+      "new": {
+        "sql": "UPDATE dbo.WN_Users SET UserName = CASE WHEN @Id % 2 = 0 THEN NULL ELSE UserName END, RoleId = CASE WHEN @Id % 3 = 0 THEN NULL ELSE RoleId END WHERE Id = @Id;\r\nEXEC dbo.WN_Users_FillDefaults @Id = @Id, @RoleId = @RoleId, @UserName = @UserName, @CompanyId = @CompanyId;"
+      },
+      "params": {
+        "Id": "Int",
+        "RoleId": "Int",
+        "UserName": "NVarChar(4000)",
+        "CompanyId": "Int"
+      },
+      "snapshot": "SELECT Id, RoleId, UserName, CompanyId FROM dbo.WN_Users WHERE Id = @Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Users' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 12 Id, 1 AS RoleId, N'harness-user' AS UserName, CAST(NULL AS INT) AS CompanyId FROM dbo.WN_Users ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 6 Id, 2 AS RoleId, N'harness-user-2' AS UserName, (SELECT MIN(CompanyId) FROM dbo.WN_Users) AS CompanyId FROM dbo.WN_Users ORDER BY Id) b UNION ALL SELECT -1, 1, N'x', NULL",
+      "maxSets": 20
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DeleteUserAsync / SetUserStatusAsync cleanup: WN_Users_ClearManagerOfReports (rule 4: the same statement)",
+      "old": {
+        "sql": "UPDATE dbo.WN_Users SET ManagerId = NULL WHERE ManagerId = @Id;"
+      },
+      "new": {
+        "proc": "dbo.WN_Users_ClearManagerOfReports"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "snapshot": "SELECT Id, ManagerId FROM dbo.WN_Users ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Users' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT DISTINCT ManagerId AS Id FROM dbo.WN_Users WHERE ManagerId IS NOT NULL UNION ALL SELECT * FROM (SELECT TOP 2 Id FROM dbo.WN_Users ORDER BY Id) x UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SetUserLocationsAsync: WN_UserLocations_Set (same list, other list, all, none, unknown user)",
+      "old": {
+        "sql": "DECLARE @Lock INT; SELECT @Lock = Id FROM dbo.WN_Users WITH (UPDLOCK, HOLDLOCK) WHERE Id = @UserId;\r\nDELETE FROM dbo.WN_UserLocations WHERE UserId = @UserId\r\nDECLARE @LocationId INT;\r\nDECLARE loc CURSOR LOCAL FAST_FORWARD FOR SELECT DISTINCT TRY_CAST(value AS INT) FROM STRING_SPLIT(@LocationIds, ',') WHERE TRY_CAST(value AS INT) IS NOT NULL;\r\nOPEN loc; FETCH NEXT FROM loc INTO @LocationId;\r\nWHILE @@FETCH_STATUS = 0\r\nBEGIN\r\nINSERT INTO dbo.WN_UserLocations (UserId, LocationId, CreatedById) VALUES (@UserId, @LocationId, @CreatedById)\r\nFETCH NEXT FROM loc INTO @LocationId;\r\nEND\r\nCLOSE loc; DEALLOCATE loc;\r\nUPDATE dbo.WN_Users SET ManagerId = NULL WHERE Id = @UserId AND RoleId <> 16;\r\n\n                    UPDATE executive\n                    SET ManagerId = NULL\n                    FROM dbo.WN_Users executive\n                    WHERE executive.Id = @UserId\n                      AND executive.ManagerId IS NOT NULL\n                      AND NOT EXISTS (\n                        SELECT 1\n                        FROM dbo.WN_Users manager\n                        WHERE manager.Id = executive.ManagerId AND manager.IsActive = 1 AND manager.RoleId = 18\n                          AND (\n                            (manager.LocationId IS NOT NULL AND manager.LocationId = executive.LocationId)\n                            OR (manager.LocationId IS NOT NULL AND EXISTS (\n                                SELECT 1 FROM dbo.WN_UserLocations executiveLocation\n                                WHERE executiveLocation.UserId = executive.Id AND executiveLocation.LocationId = manager.LocationId))\n                            OR (executive.LocationId IS NOT NULL AND EXISTS (\n                                SELECT 1 FROM dbo.WN_UserLocations managerLocation\n                                WHERE managerLocation.UserId = manager.Id AND managerLocation.LocationId = executive.LocationId))\n                            OR EXISTS (\n                                SELECT 1\n                                FROM dbo.WN_UserLocations executiveLocation\n                                JOIN dbo.WN_UserLocations managerLocation ON managerLocation.LocationId = executiveLocation.LocationId\n                                WHERE executiveLocation.UserId = executive.Id AND managerLocation.UserId = manager.Id)\n                          )\n                      );\r\n\n                    UPDATE report\n                    SET ManagerId = NULL\n                    FROM dbo.WN_Users report\n                    WHERE report.ManagerId = @UserId\n                      AND (\n                        NOT EXISTS (SELECT 1 FROM dbo.WN_Users manager\n                                    WHERE manager.Id = @UserId AND manager.IsActive = 1 AND manager.RoleId = 18)\n                        OR NOT EXISTS (\n                            SELECT 1\n                            FROM dbo.WN_Users manager\n                            WHERE manager.Id = @UserId\n                              AND (\n                                (manager.LocationId IS NOT NULL AND manager.LocationId = report.LocationId)\n                                OR (manager.LocationId IS NOT NULL AND EXISTS (\n                                    SELECT 1 FROM dbo.WN_UserLocations reportLocation\n                                    WHERE reportLocation.UserId = report.Id AND reportLocation.LocationId = manager.LocationId))\n                                OR (report.LocationId IS NOT NULL AND EXISTS (\n                                    SELECT 1 FROM dbo.WN_UserLocations managerLocation\n                                    WHERE managerLocation.UserId = @UserId AND managerLocation.LocationId = report.LocationId))\n                                OR EXISTS (\n                                    SELECT 1\n                                    FROM dbo.WN_UserLocations reportLocation\n                                    JOIN dbo.WN_UserLocations managerLocation ON managerLocation.LocationId = reportLocation.LocationId\n                                    WHERE reportLocation.UserId = report.Id AND managerLocation.UserId = @UserId)\n                              )\n                        )\n                      );"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_UserLocations_Set @UserId = @UserId, @LocationIds = @LocationIds, @CreatedById = @CreatedById;"
+      },
+      "params": {
+        "UserId": "Int",
+        "LocationIds": "VarChar(MAX)",
+        "CreatedById": "Int"
+      },
+      "snapshot": "SELECT UserId, LocationId, CreatedById FROM dbo.WN_UserLocations WHERE UserId = @UserId ORDER BY LocationId; SELECT Id, ManagerId FROM dbo.WN_Users ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Users' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 6 u.Id AS UserId, CAST(ISNULL((SELECT STRING_AGG(CAST(LocationId AS VARCHAR(MAX)), ',') FROM dbo.WN_UserLocations x WHERE x.UserId = u.Id), '') AS VARCHAR(MAX)) AS LocationIds, CAST(1 AS INT) AS CreatedById FROM dbo.WN_Users u WHERE u.Id IN (SELECT UserId FROM dbo.WN_UserLocations) OR u.ManagerId IS NOT NULL OR u.Id IN (SELECT ManagerId FROM dbo.WN_Users) ORDER BY u.Id) a\n UNION ALL SELECT * FROM (SELECT TOP 6 u.Id AS UserId, CAST('999998,999999' AS VARCHAR(MAX)) AS LocationIds, CAST(NULL AS INT) AS CreatedById FROM dbo.WN_Users u WHERE u.ManagerId IS NOT NULL OR u.Id IN (SELECT ManagerId FROM dbo.WN_Users) OR u.RoleId IN (16, 17, 18) ORDER BY u.Id) b\n UNION ALL SELECT * FROM (SELECT TOP 4 u.Id AS UserId, CAST((SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Locations) AS VARCHAR(MAX)) AS LocationIds, CAST(1 AS INT) AS CreatedById FROM dbo.WN_Users u WHERE u.RoleId IN (16, 17, 18) ORDER BY u.Id DESC) c\n UNION ALL SELECT * FROM (SELECT TOP 4 u.Id AS UserId, CAST('' AS VARCHAR(MAX)) AS LocationIds, CAST(NULL AS INT) AS CreatedById FROM dbo.WN_Users u WHERE u.Id IN (SELECT UserId FROM dbo.WN_UserLocations) ORDER BY u.Id) d\n UNION ALL SELECT -1, CAST('1,1,2' AS VARCHAR(MAX)), NULL",
+      "maxSets": 30
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SetUserLocationsAsync, manager links: WN_UserLocations_Set (a report moved away from / next to its manager)",
+      "old": {
+        "sql": "DECLARE @Lock INT; SELECT @Lock = Id FROM dbo.WN_Users WITH (UPDLOCK, HOLDLOCK) WHERE Id = @UserId;\r\nDELETE FROM dbo.WN_UserLocations WHERE UserId = @UserId\r\nDECLARE @LocationId INT;\r\nDECLARE loc CURSOR LOCAL FAST_FORWARD FOR SELECT DISTINCT TRY_CAST(value AS INT) FROM STRING_SPLIT(@LocationIds, ',') WHERE TRY_CAST(value AS INT) IS NOT NULL;\r\nOPEN loc; FETCH NEXT FROM loc INTO @LocationId;\r\nWHILE @@FETCH_STATUS = 0\r\nBEGIN\r\nINSERT INTO dbo.WN_UserLocations (UserId, LocationId, CreatedById) VALUES (@UserId, @LocationId, @CreatedById)\r\nFETCH NEXT FROM loc INTO @LocationId;\r\nEND\r\nCLOSE loc; DEALLOCATE loc;\r\nUPDATE dbo.WN_Users SET ManagerId = NULL WHERE Id = @UserId AND RoleId <> 16;\r\n\n                    UPDATE executive\n                    SET ManagerId = NULL\n                    FROM dbo.WN_Users executive\n                    WHERE executive.Id = @UserId\n                      AND executive.ManagerId IS NOT NULL\n                      AND NOT EXISTS (\n                        SELECT 1\n                        FROM dbo.WN_Users manager\n                        WHERE manager.Id = executive.ManagerId AND manager.IsActive = 1 AND manager.RoleId = 18\n                          AND (\n                            (manager.LocationId IS NOT NULL AND manager.LocationId = executive.LocationId)\n                            OR (manager.LocationId IS NOT NULL AND EXISTS (\n                                SELECT 1 FROM dbo.WN_UserLocations executiveLocation\n                                WHERE executiveLocation.UserId = executive.Id AND executiveLocation.LocationId = manager.LocationId))\n                            OR (executive.LocationId IS NOT NULL AND EXISTS (\n                                SELECT 1 FROM dbo.WN_UserLocations managerLocation\n                                WHERE managerLocation.UserId = manager.Id AND managerLocation.LocationId = executive.LocationId))\n                            OR EXISTS (\n                                SELECT 1\n                                FROM dbo.WN_UserLocations executiveLocation\n                                JOIN dbo.WN_UserLocations managerLocation ON managerLocation.LocationId = executiveLocation.LocationId\n                                WHERE executiveLocation.UserId = executive.Id AND managerLocation.UserId = manager.Id)\n                          )\n                      );\r\n\n                    UPDATE report\n                    SET ManagerId = NULL\n                    FROM dbo.WN_Users report\n                    WHERE report.ManagerId = @UserId\n                      AND (\n                        NOT EXISTS (SELECT 1 FROM dbo.WN_Users manager\n                                    WHERE manager.Id = @UserId AND manager.IsActive = 1 AND manager.RoleId = 18)\n                        OR NOT EXISTS (\n                            SELECT 1\n                            FROM dbo.WN_Users manager\n                            WHERE manager.Id = @UserId\n                              AND (\n                                (manager.LocationId IS NOT NULL AND manager.LocationId = report.LocationId)\n                                OR (manager.LocationId IS NOT NULL AND EXISTS (\n                                    SELECT 1 FROM dbo.WN_UserLocations reportLocation\n                                    WHERE reportLocation.UserId = report.Id AND reportLocation.LocationId = manager.LocationId))\n                                OR (report.LocationId IS NOT NULL AND EXISTS (\n                                    SELECT 1 FROM dbo.WN_UserLocations managerLocation\n                                    WHERE managerLocation.UserId = @UserId AND managerLocation.LocationId = report.LocationId))\n                                OR EXISTS (\n                                    SELECT 1\n                                    FROM dbo.WN_UserLocations reportLocation\n                                    JOIN dbo.WN_UserLocations managerLocation ON managerLocation.LocationId = reportLocation.LocationId\n                                    WHERE reportLocation.UserId = report.Id AND managerLocation.UserId = @UserId)\n                              )\n                        )\n                      );"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_UserLocations_Set @UserId = @UserId, @LocationIds = @LocationIds, @CreatedById = @CreatedById;"
+      },
+      "params": {
+        "UserId": "Int",
+        "LocationIds": "VarChar(MAX)",
+        "CreatedById": "Int"
+      },
+      "snapshot": "SELECT UserId, LocationId, CreatedById FROM dbo.WN_UserLocations WHERE UserId = @UserId ORDER BY LocationId; SELECT Id, ManagerId FROM dbo.WN_Users ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Users' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT u.Id AS UserId, CAST(ISNULL(CAST(m.LocationId AS VARCHAR(20)), '') AS VARCHAR(MAX)) AS LocationIds, CAST(1 AS INT) AS CreatedById FROM dbo.WN_Users u JOIN dbo.WN_Users m ON m.Id = u.ManagerId UNION ALL SELECT u.Id, CAST('999999' AS VARCHAR(MAX)), CAST(1 AS INT) FROM dbo.WN_Users u WHERE u.ManagerId IS NOT NULL UNION ALL SELECT m.Id, CAST('999999' AS VARCHAR(MAX)), CAST(1 AS INT) FROM dbo.WN_Users m WHERE m.Id IN (SELECT ManagerId FROM dbo.WN_Users)"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "UpdatePersonAsync: WN_Persons_UpdateContact",
+      "old": {
+        "sql": "UPDATE dbo.WN_Persons SET Name = @Name, Email = @Email, Phone = @Phone WHERE PersonId = @PersonId;"
+      },
+      "new": {
+        "proc": "dbo.WN_Persons_UpdateContact"
+      },
+      "params": {
+        "PersonId": "Int",
+        "Name": "NVarChar(4000)",
+        "Email": "NVarChar(4000)",
+        "Phone": "NVarChar(4000)"
+      },
+      "snapshot": "SELECT PersonId, Name, Email, Phone, IdType, IdNumber FROM dbo.WN_Persons WHERE PersonId = @PersonId; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Persons' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 5 PersonId, N'Harness Name' AS Name, N'harness@example.invalid' AS Email, N'03000000000' AS Phone FROM dbo.WN_Persons ORDER BY PersonId DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 PersonId, N'' AS Name, N'' AS Email, N'' AS Phone FROM dbo.WN_Persons ORDER BY PersonId) b UNION ALL SELECT -1, N'x', N'x', N'x'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "GetRolesAsync ensure step, role exists and active: WN_Roles_EnsureNetworkEngineer",
+      "old": {
+        "sql": "\r\n                    IF OBJECT_ID(N'dbo.WN_Roles', N'U') IS NOT NULL\r\n                    BEGIN\r\n                        IF NOT EXISTS (SELECT 1 FROM dbo.WN_Roles WHERE Id = 20 OR RoleName = N'network_engineer')\r\n                            INSERT INTO dbo.WN_Roles (Id, RoleName, DisplayName, IsActive, CreatedAt)\r\n                            VALUES (20, N'network_engineer', N'Network Engineer', 1, SYSUTCDATETIME());\r\n                        ELSE\r\n                            UPDATE dbo.WN_Roles SET IsActive = 1 WHERE (Id = 20 OR RoleName = N'network_engineer') AND IsActive = 0;\r\n                    END"
+      },
+      "new": {
+        "proc": "dbo.WN_Roles_EnsureNetworkEngineer"
+      },
+      "snapshot": "SELECT Id, RoleName, DisplayName, IsActive, CASE WHEN DATEDIFF(SECOND, CreatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedNow FROM dbo.WN_Roles ORDER BY Id; SELECT Operation, RecordId, OldValues, JSON_VALUE(NewValues, '$.IsActive') AS NewActive, JSON_VALUE(NewValues, '$.RoleName') AS NewRole FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Roles' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSets": [
+        {}
+      ]
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "GetRolesAsync ensure step, role inactive (re-activated): WN_Roles_EnsureNetworkEngineer",
+      "old": {
+        "sql": "UPDATE dbo.WN_Roles SET IsActive = 0 WHERE Id = 20;\r\n                    IF OBJECT_ID(N'dbo.WN_Roles', N'U') IS NOT NULL\r\n                    BEGIN\r\n                        IF NOT EXISTS (SELECT 1 FROM dbo.WN_Roles WHERE Id = 20 OR RoleName = N'network_engineer')\r\n                            INSERT INTO dbo.WN_Roles (Id, RoleName, DisplayName, IsActive, CreatedAt)\r\n                            VALUES (20, N'network_engineer', N'Network Engineer', 1, SYSUTCDATETIME());\r\n                        ELSE\r\n                            UPDATE dbo.WN_Roles SET IsActive = 1 WHERE (Id = 20 OR RoleName = N'network_engineer') AND IsActive = 0;\r\n                    END"
+      },
+      "new": {
+        "sql": "UPDATE dbo.WN_Roles SET IsActive = 0 WHERE Id = 20;\r\nEXEC dbo.WN_Roles_EnsureNetworkEngineer;"
+      },
+      "snapshot": "SELECT Id, RoleName, DisplayName, IsActive, CASE WHEN DATEDIFF(SECOND, CreatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedNow FROM dbo.WN_Roles ORDER BY Id; SELECT Operation, RecordId, OldValues, JSON_VALUE(NewValues, '$.IsActive') AS NewActive, JSON_VALUE(NewValues, '$.RoleName') AS NewRole FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Roles' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSets": [
+        {}
+      ]
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "GetRolesAsync ensure step, role missing (added): WN_Roles_EnsureNetworkEngineer",
+      "old": {
+        "sql": "DELETE FROM dbo.WN_Roles WHERE Id = 20 OR RoleName = N'network_engineer';\r\n                    IF OBJECT_ID(N'dbo.WN_Roles', N'U') IS NOT NULL\r\n                    BEGIN\r\n                        IF NOT EXISTS (SELECT 1 FROM dbo.WN_Roles WHERE Id = 20 OR RoleName = N'network_engineer')\r\n                            INSERT INTO dbo.WN_Roles (Id, RoleName, DisplayName, IsActive, CreatedAt)\r\n                            VALUES (20, N'network_engineer', N'Network Engineer', 1, SYSUTCDATETIME());\r\n                        ELSE\r\n                            UPDATE dbo.WN_Roles SET IsActive = 1 WHERE (Id = 20 OR RoleName = N'network_engineer') AND IsActive = 0;\r\n                    END"
+      },
+      "new": {
+        "sql": "DELETE FROM dbo.WN_Roles WHERE Id = 20 OR RoleName = N'network_engineer';\r\nEXEC dbo.WN_Roles_EnsureNetworkEngineer;"
+      },
+      "snapshot": "SELECT Id, RoleName, DisplayName, IsActive, CASE WHEN DATEDIFF(SECOND, CreatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedNow FROM dbo.WN_Roles ORDER BY Id; SELECT Operation, RecordId, OldValues, JSON_VALUE(NewValues, '$.IsActive') AS NewActive, JSON_VALUE(NewValues, '$.RoleName') AS NewRole FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Roles' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSets": [
+        {}
+      ]
+    }
+  ]
+}

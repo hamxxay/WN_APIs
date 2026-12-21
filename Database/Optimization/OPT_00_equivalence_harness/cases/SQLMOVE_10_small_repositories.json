@@ -1,0 +1,495 @@
+// SQLMOVE_10 (Database/Optimization/SQLMOVE_10_small_repositories.sql): the last movable statement of DbRepository.cs and
+// the small repositories. old = the SQL the C# sends today (ids interpolated as the C# does, {v:...} for the customer pairs),
+// new = the procedure, or an EXEC of it where its parameter names differ. Each side runs in its own transaction, always
+// rolled back. Session context is not transactional: those cases clear it before each side and compare it, with its value
+// types, instead of a rollback check. Rule 2 reuses are proved here too. Values are never printed.
+{
+  "cases": [
+    {
+      "name": "DbRepository.GetCombinedInvoiceBookingsDbAsync: WN_InvoiceBookings_GetCombinedIds",
+      "old": {
+        "sql": "IF OBJECT_ID(N'dbo.WN_InvoiceBookings', N'U') IS NOT NULL\n                EXEC (N'SELECT InvoiceId FROM dbo.WN_InvoiceBookings WITH (NOLOCK) WHERE InvoiceId IN ({Ids}) GROUP BY InvoiceId HAVING COUNT(*) >= 2');"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_InvoiceBookings_GetCombinedIds @InvoiceIds = @Ids;"
+      },
+      "params": {
+        "Ids": "VarChar(MAX)"
+      },
+      "orderKeys": [
+        "InvoiceId"
+      ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST(InvoiceId AS VARCHAR(MAX)), ',') FROM (SELECT DISTINCT InvoiceId FROM dbo.WN_InvoiceBookings) x) AS Ids UNION ALL SELECT (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM (SELECT TOP 40 Id FROM dbo.WN_Invoices ORDER BY Id DESC) x) UNION ALL SELECT '999999999'"
+    },
+    {
+      "name": "ReceptionRepository.GetMeetingRoomsAsync: WN_Reception_GetMeetingRooms (no filter, none, all, one location)",
+      "old": {
+        "sql": "SELECT s.Id, s.Name, s.Capacity, s.LocationId, l.Name AS LocationName\n                  FROM dbo.WN_Spaces s WITH (NOLOCK)\n                  JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n                  LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId\n                 WHERE s.IsActive = 1 AND st.CategoryId = 2 AND (@Locs IS NULL OR s.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@Locs, ',')))\n                 ORDER BY l.Name, s.Name, s.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Reception_GetMeetingRooms"
+      },
+      "params": {
+        "Locs": "NVarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST(NULL AS NVARCHAR(MAX)) AS Locs UNION ALL SELECT N'-1' UNION ALL SELECT STRING_AGG(CAST(Id AS NVARCHAR(MAX)), ',') FROM dbo.WN_Locations UNION ALL SELECT * FROM (SELECT TOP 3 CAST(Id AS NVARCHAR(MAX)) AS L FROM dbo.WN_Locations ORDER BY Id) x"
+    },
+    {
+      "name": "ReceptionRepository.GetInvoicesDueAsync: WN_Reception_GetInvoicesDue",
+      "old": {
+        "sql": "SELECT i.Id, i.InvoiceNumber, u.Name AS CustomerName, i.DueOn, i.BalanceDue\n                  FROM dbo.WN_Invoices i WITH (NOLOCK)\n                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = i.UserId\n                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId\n                  LEFT JOIN dbo.WN_Spaces sp WITH (NOLOCK) ON sp.Id = b.SpaceId\n                 WHERE i.DueOn = @Day AND i.BalanceDue > 0 AND i.StatusId NOT IN (40, 62)\n                   AND ISNULL(i.ApprovalStatus, N'') <> N'PendingApproval'\n                   AND (@Locs IS NULL OR COALESCE(i.LocationId, sp.LocationId) IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@Locs, ',')))\n                 ORDER BY i.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Reception_GetInvoicesDue"
+      },
+      "params": {
+        "Day": "Date",
+        "Locs": "NVarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSql": "SELECT d.Day, l.Locs FROM (SELECT TOP 4 CAST(DueOn AS DATE) AS Day FROM dbo.WN_Invoices WHERE BalanceDue > 0 AND DueOn IS NOT NULL GROUP BY CAST(DueOn AS DATE) ORDER BY COUNT(*) DESC) d CROSS JOIN (SELECT CAST(NULL AS NVARCHAR(MAX)) AS Locs UNION ALL SELECT N'-1' UNION ALL SELECT * FROM (SELECT TOP 2 CAST(Id AS NVARCHAR(MAX)) AS L FROM dbo.WN_Locations ORDER BY Id) x) l"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "ReceptionRepository.SetBookingCreatorAsync: WN_Bookings_SetFreeBookingCreator (free / not free)",
+      "old": {
+        "sql": "UPDATE dbo.WN_Bookings SET CreatedById = @By WHERE Id = @Id AND IsFree = 1"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_SetFreeBookingCreator"
+      },
+      "params": {
+        "Id": "Int",
+        "By": "Int"
+      },
+      "snapshot": "SELECT Id, CreatedById FROM dbo.WN_Bookings WHERE Id = @Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 3 Id, CAST(1 AS INT) AS [By] FROM dbo.WN_Bookings WHERE IsFree = 1 ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Id, CAST(1 AS INT) AS [By] FROM dbo.WN_Bookings WHERE ISNULL(IsFree, 0) = 0 ORDER BY Id DESC) b UNION ALL SELECT -1, 1"
+    },
+    {
+      "name": "BookingEmployeeRepository.EmailUsedByOtherAsync: WN_Persons_EmailUsedByOther (own e-mail / another's / unused)",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Persons o WITH (NOLOCK) WHERE o.PersonId <> @P AND LOWER(LTRIM(RTRIM(o.Email))) = @E) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_Persons_EmailUsedByOther"
+      },
+      "params": {
+        "P": "Int",
+        "E": "NVarChar(256)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 PersonId AS P, LOWER(LTRIM(RTRIM(Email))) AS E FROM dbo.WN_Persons WHERE Email IS NOT NULL AND Email <> N'' ORDER BY PersonId DESC) a UNION ALL SELECT * FROM (SELECT TOP 3 -1 AS P, LOWER(LTRIM(RTRIM(Email))) AS E FROM dbo.WN_Persons WHERE Email IS NOT NULL AND Email <> N'' ORDER BY PersonId) b UNION ALL SELECT 1, N'nobody@example.invalid'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "checkRollback": false,
+      "beforeEachSide": "EXEC sp_set_session_context N'AppUserId', NULL; EXEC sp_set_session_context N'AppUserEmail', NULL; EXEC sp_set_session_context N'SourceApp', NULL;",
+      "name": "BookingEmployeeRepository.SetPersonEmailAsync: WN_Persons_SetEmailIfFree (free e-mail / taken / unknown actor)",
+      "old": {
+        "sql": "\n                    EXEC sp_set_session_context @key = N'AppUserId', @value = @U;\n                    DECLARE @UserEmail NVARCHAR(256) = (SELECT TOP 1 Email FROM dbo.WN_Users WITH (NOLOCK) WHERE Id = @U);\n                    IF @UserEmail IS NOT NULL EXEC sp_set_session_context @key = N'AppUserEmail', @value = @UserEmail;\n                    EXEC sp_set_session_context @key = N'SourceApp', @value = N'WebAPI';\n                    UPDATE dbo.WN_Persons SET Email = @E\n                     WHERE PersonId = @P\n                       AND NOT EXISTS (SELECT 1 FROM dbo.WN_Persons o WHERE o.PersonId <> @P AND LOWER(LTRIM(RTRIM(o.Email))) = LOWER(@E));\n                    SELECT @@ROWCOUNT;"
+      },
+      "new": {
+        "proc": "dbo.WN_Persons_SetEmailIfFree"
+      },
+      "params": {
+        "U": "Int",
+        "P": "Int",
+        "E": "NVarChar(150)"
+      },
+      "snapshot": "SELECT PersonId, Email FROM dbo.WN_Persons WHERE PersonId = @P; SELECT CAST(SESSION_CONTEXT(N'AppUserId') AS INT) AS AppUserId, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserId'), 'BaseType') AS NVARCHAR(30)) AS IdType, CAST(SESSION_CONTEXT(N'AppUserEmail') AS NVARCHAR(4000)) AS AppUserEmail, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserEmail'), 'BaseType') AS NVARCHAR(30)) AS EmailType, CAST(SESSION_CONTEXT(N'SourceApp') AS NVARCHAR(50)) AS SourceApp, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'SourceApp'), 'BaseType') AS NVARCHAR(30)) AS SourceType; SELECT Operation, RecordId, OldValues, NewValues, ChangedByUserId, ChangedByUserEmail, SourceApp FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Persons' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 3 (SELECT TOP 1 Id FROM dbo.WN_Users ORDER BY Id) AS U, PersonId AS P, N'harness.' + CAST(PersonId AS NVARCHAR(12)) + N'@example.invalid' AS E FROM dbo.WN_Persons ORDER BY PersonId DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 999999999 AS U, p.PersonId AS P, (SELECT TOP 1 o.Email FROM dbo.WN_Persons o WHERE o.PersonId <> p.PersonId AND o.Email IS NOT NULL AND o.Email <> N'' ORDER BY o.PersonId) AS E FROM dbo.WN_Persons p ORDER BY p.PersonId) b"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "checkRollback": false,
+      "beforeEachSide": "EXEC sp_set_session_context N'AppUserId', NULL; EXEC sp_set_session_context N'AppUserEmail', NULL; EXEC sp_set_session_context N'SourceApp', NULL;",
+      "snapshot": "SELECT CAST(SESSION_CONTEXT(N'AppUserId') AS INT) AS AppUserId, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserId'), 'BaseType') AS NVARCHAR(30)) AS IdType, CAST(SESSION_CONTEXT(N'AppUserEmail') AS NVARCHAR(4000)) AS AppUserEmail, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserEmail'), 'BaseType') AS NVARCHAR(30)) AS EmailType, CAST(SESSION_CONTEXT(N'SourceApp') AS NVARCHAR(50)) AS SourceApp, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'SourceApp'), 'BaseType') AS NVARCHAR(30)) AS SourceType",
+      "name": "SecurityDepositAdjustmentRepository.ExecAsync (audit identity): WN_SessionContext_SetForUser",
+      "old": {
+        "sql": "EXEC sp_set_session_context N'AppUserId', @U; EXEC sp_set_session_context N'SourceApp', N'WebAPI'; DECLARE @E NVARCHAR(256) = (SELECT Email FROM dbo.WN_Users WITH (NOLOCK) WHERE Id = @U); IF @E IS NOT NULL EXEC sp_set_session_context N'AppUserEmail', @E;"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_SessionContext_SetForUser @UserId = @U;"
+      },
+      "params": {
+        "U": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Id AS U FROM dbo.WN_Users ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Id FROM dbo.WN_Users ORDER BY Id) b UNION ALL SELECT 999999999"
+    },
+    {
+      "name": "CustomInvoiceRepository.GetInvoiceLocationsAsync: WN_CustomInvoice_GetInvoiceLocations",
+      "old": {
+        "sql": "\n                    SELECT i.Id AS InvoiceId, COALESCE(i.LocationId, ci.LocationId, s.LocationId) AS LocationId\n                      FROM dbo.WN_Invoices i WITH (NOLOCK)\n                      LEFT JOIN dbo.WN_CustomInvoices ci WITH (NOLOCK) ON ci.InvoiceId = i.Id\n                      LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId\n                      LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n                     WHERE i.Id IN ({Ids});"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_CustomInvoice_GetInvoiceLocations @InvoiceIds = @Ids;"
+      },
+      "params": {
+        "Ids": "VarChar(MAX)"
+      },
+      "orderKeys": [
+        "InvoiceId"
+      ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM (SELECT TOP 500 Id FROM dbo.WN_Invoices ORDER BY Id DESC) x) AS Ids UNION ALL SELECT (SELECT STRING_AGG(CAST(InvoiceId AS VARCHAR(MAX)), ',') FROM dbo.WN_CustomInvoices) UNION ALL SELECT '999999999'"
+    },
+    {
+      "name": "CustomInvoiceRepository.GetCustomerLocationsAsync: WN_CustomInvoice_GetCustomerLocations (customers with a code / users only / unknown)",
+      "old": {
+        "sql": "\n                DECLARE @P TABLE (UserId INT NOT NULL, CustomerId INT NULL);\n                INSERT INTO @P (UserId, CustomerId) VALUES {v:Vals};\n                SELECT p.UserId, u.LocationId\n                  FROM @P p\n                  JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = p.UserId\n                 WHERE u.LocationId IS NOT NULL\n                UNION\n                SELECT p.UserId, s.LocationId\n                  FROM @P p\n                  LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = p.CustomerId\n                  JOIN dbo.WN_Bookings b WITH (NOLOCK)\n                    ON b.UserId = p.UserId OR (c.Code IS NOT NULL AND c.Code <> N'' AND b.CustomerCode = c.Code)\n                  JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n                 WHERE s.LocationId IS NOT NULL;"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_CustomInvoice_GetCustomerLocations @Pairs = @Pairs;"
+      },
+      "compareRowsAffected": false,
+      "params": {
+        "Vals": "VarChar(MAX)",
+        "Pairs": "NVarChar(MAX)"
+      },
+      "orderKeys": [
+        "UserId",
+        "LocationId"
+      ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST('(' + CAST(u AS VARCHAR(12)) + ', ' + ISNULL(CAST(c AS VARCHAR(12)), 'NULL') + ')' AS NVARCHAR(MAX)), ', ') FROM (SELECT TOP 6 b.UserId AS u, c.Id AS c FROM dbo.WN_Bookings b JOIN dbo.WN_Customers c ON c.Code = b.CustomerCode WHERE b.UserId > 0 GROUP BY b.UserId, c.Id ORDER BY b.UserId DESC) x) AS Vals,\n       (SELECT u, c FROM (SELECT TOP 6 b.UserId AS u, c.Id AS c FROM dbo.WN_Bookings b JOIN dbo.WN_Customers c ON c.Code = b.CustomerCode WHERE b.UserId > 0 GROUP BY b.UserId, c.Id ORDER BY b.UserId DESC) x FOR JSON PATH, INCLUDE_NULL_VALUES) AS Pairs\n  UNION ALL SELECT * FROM (SELECT TOP 3 '(' + CAST(Id AS VARCHAR(12)) + ', NULL)' AS Vals, N'[{\"u\":' + CAST(Id AS NVARCHAR(12)) + N',\"c\":null}]' AS Pairs FROM dbo.WN_Users ORDER BY Id DESC) y\n  UNION ALL SELECT '(999999999, NULL), (999999998, 999999997)', N'[{\"u\":999999999,\"c\":null},{\"u\":999999998,\"c\":999999997}]'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "checkRollback": false,
+      "beforeEachSide": "EXEC sp_set_session_context N'AppUserId', NULL; EXEC sp_set_session_context N'AppUserEmail', NULL; EXEC sp_set_session_context N'SourceApp', NULL;",
+      "snapshot": "SELECT CAST(SESSION_CONTEXT(N'AppUserId') AS INT) AS AppUserId, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserId'), 'BaseType') AS NVARCHAR(30)) AS IdType, CAST(SESSION_CONTEXT(N'AppUserEmail') AS NVARCHAR(4000)) AS AppUserEmail, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserEmail'), 'BaseType') AS NVARCHAR(30)) AS EmailType, CAST(SESSION_CONTEXT(N'SourceApp') AS NVARCHAR(50)) AS SourceApp, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'SourceApp'), 'BaseType') AS NVARCHAR(30)) AS SourceType",
+      "name": "CustomInvoiceRepository.SetAuditContextAsync: the existing WN_SessionContext_Set (rule 2)",
+      "old": {
+        "sql": "\n                    DECLARE @ResolvedId INT = NULL;\n\n                    IF @UserIdOrGuid IS NOT NULL AND ISNUMERIC(@UserIdOrGuid) = 1\n                    BEGIN\n                        SET @ResolvedId = CAST(@UserIdOrGuid AS INT);\n                    END\n\n                    IF @ResolvedId IS NULL\n                    BEGIN\n                        SELECT TOP 1 @ResolvedId = Id\n                        FROM dbo.WN_Users WITH (NOLOCK)\n                        WHERE (CAST(IdGUID AS NVARCHAR(64)) = @UserIdOrGuid OR Email = @UserIdOrGuid OR Email = @UserEmail);\n                    END\n\n                    IF @ResolvedId IS NOT NULL\n                    BEGIN\n                        EXEC sp_set_session_context @key = N'AppUserId', @value = @ResolvedId;\n                    END\n\n                    IF @UserEmail IS NOT NULL\n                    BEGIN\n                        EXEC sp_set_session_context @key = N'AppUserEmail', @value = @UserEmail;\n                    END\n\n                    EXEC sp_set_session_context @key = N'SourceApp', @value = N'WebAPI';"
+      },
+      "new": {
+        "proc": "dbo.WN_SessionContext_Set"
+      },
+      "params": {
+        "UserIdOrGuid": "NVarChar(4000)",
+        "UserEmail": "NVarChar(4000)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 3 CAST(Id AS NVARCHAR(4000)) AS UserIdOrGuid, Email AS UserEmail FROM dbo.WN_Users ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 CAST(IdGUID AS NVARCHAR(4000)) AS g, CAST(NULL AS NVARCHAR(4000)) AS e FROM dbo.WN_Users ORDER BY Id) b UNION ALL SELECT * FROM (SELECT TOP 2 Email AS a, Email AS b FROM dbo.WN_Users WHERE Email IS NOT NULL ORDER BY Id) c UNION ALL SELECT NULL, N'not-a-user@example.invalid'"
+    },
+    {
+      "name": "EmailSenderRepository.GetAllAsync: WN_EmailSenders_Get (all)",
+      "old": {
+        "sql": "SELECT TypeKey, Mailbox, FromName, UpdatedBy, UpdatedAt FROM dbo.WN_EmailSenders WITH (NOLOCK)"
+      },
+      "new": {
+        "proc": "dbo.WN_EmailSenders_Get"
+      },
+      "params": {
+        "TypeKey": "VarChar(40)"
+      },
+      "paramSets": [
+        {
+          "TypeKey": null
+        }
+      ],
+      "orderKeys": [
+        "TypeKey"
+      ]
+    },
+    {
+      "name": "EmailSenderRepository.SaveAsync (read back): WN_EmailSenders_Get (one type)",
+      "old": {
+        "sql": "SELECT TypeKey, Mailbox, FromName, UpdatedBy, UpdatedAt FROM dbo.WN_EmailSenders WITH (NOLOCK) WHERE TypeKey = @Key"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_EmailSenders_Get @TypeKey = @Key;"
+      },
+      "params": {
+        "Key": "VarChar(40)"
+      },
+      "paramSql": "SELECT TypeKey AS [Key] FROM dbo.WN_EmailSenders UNION ALL SELECT 'NO_SUCH_TYPE'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "EmailSenderRepository.SaveAsync, row exists: WN_EmailSenders_Save",
+      "old": {
+        "sql": "\n                    UPDATE dbo.WN_EmailSenders SET Mailbox = @Mailbox, FromName = @FromName, UpdatedBy = @By, UpdatedAt = SYSUTCDATETIME() WHERE TypeKey = @Key;\n                    IF @@ROWCOUNT = 0\n                        INSERT INTO dbo.WN_EmailSenders (TypeKey, Mailbox, FromName, UpdatedBy, UpdatedAt) VALUES (@Key, @Mailbox, @FromName, @By, SYSUTCDATETIME());"
+      },
+      "new": {
+        "proc": "dbo.WN_EmailSenders_Save"
+      },
+      "params": {
+        "Key": "VarChar(40)",
+        "Mailbox": "VarChar(20)",
+        "FromName": "NVarChar(100)",
+        "By": "NVarChar(256)"
+      },
+      "snapshot": "SELECT TypeKey, Mailbox, FromName, UpdatedBy, CASE WHEN DATEDIFF(SECOND, UpdatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_EmailSenders ORDER BY TypeKey",
+      "paramSql": "SELECT * FROM (SELECT TOP 4 TypeKey AS [Key], (SELECT TOP 1 Mailbox FROM dbo.WN_EmailSenders ORDER BY TypeKey DESC) AS Mailbox, N'Harness Sender' AS FromName, N'harness@example.invalid' AS [By] FROM dbo.WN_EmailSenders ORDER BY TypeKey) a UNION ALL SELECT * FROM (SELECT TOP 1 TypeKey AS [Key], Mailbox, CAST(NULL AS NVARCHAR(100)) AS FromName, CAST(NULL AS NVARCHAR(256)) AS [By] FROM dbo.WN_EmailSenders ORDER BY TypeKey DESC) b"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "EmailSenderRepository.SaveAsync, row is new: WN_EmailSenders_Save",
+      "old": {
+        "sql": "\n                    UPDATE dbo.WN_EmailSenders SET Mailbox = @Mailbox, FromName = @FromName, UpdatedBy = @By, UpdatedAt = SYSUTCDATETIME() WHERE TypeKey = @Key;\n                    IF @@ROWCOUNT = 0\n                        INSERT INTO dbo.WN_EmailSenders (TypeKey, Mailbox, FromName, UpdatedBy, UpdatedAt) VALUES (@Key, @Mailbox, @FromName, @By, SYSUTCDATETIME());"
+      },
+      "new": {
+        "proc": "dbo.WN_EmailSenders_Save"
+      },
+      "params": {
+        "Key": "VarChar(40)",
+        "Mailbox": "VarChar(20)",
+        "FromName": "NVarChar(100)",
+        "By": "NVarChar(256)"
+      },
+      "snapshot": "SELECT TypeKey, Mailbox, FromName, UpdatedBy, CASE WHEN DATEDIFF(SECOND, UpdatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_EmailSenders ORDER BY TypeKey",
+      "paramSql": "SELECT 'HARNESS_NEW_TYPE' AS [Key], (SELECT TOP 1 Mailbox FROM dbo.WN_EmailSenders ORDER BY TypeKey) AS Mailbox, N'Harness' AS FromName, N'harness@example.invalid' AS [By] UNION ALL SELECT 'HARNESS_NEW_TYPE2', (SELECT TOP 1 Mailbox FROM dbo.WN_EmailSenders ORDER BY TypeKey DESC), NULL, NULL"
+    },
+    {
+      "name": "AttendanceRepository.GetOwnPeopleKeysAsync: WN_Attendance_GetOwnPeopleKeys",
+      "old": {
+        "sql": "\n                    SELECT DISTINCT ba.PersonId, CAST(NULL AS NVARCHAR(100)) AS CnicOrPassport FROM dbo.WN_BookingAttendants ba WITH (NOLOCK) WHERE ba.CustomerId=@CustomerId\n                    UNION ALL\n                    SELECT CAST(NULL AS INT), c.CnicOrPassport FROM dbo.WN_Customers c WITH (NOLOCK) WHERE c.Id=@CustomerId;"
+      },
+      "new": {
+        "proc": "dbo.WN_Attendance_GetOwnPeopleKeys"
+      },
+      "params": {
+        "CustomerId": "Int"
+      },
+      "orderKeys": [
+        "PersonId",
+        "CnicOrPassport"
+      ],
+      "paramSql": "SELECT * FROM (SELECT TOP 5 CustomerId FROM dbo.WN_BookingAttendants WHERE CustomerId IS NOT NULL GROUP BY CustomerId ORDER BY COUNT(*) DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Id FROM dbo.WN_Customers ORDER BY Id DESC) b UNION ALL SELECT -1"
+    },
+    {
+      "name": "AttendanceRepository.GetEmployeeNamesAsync (machine rosters): WN_HIK_Users_GetNamesByNos",
+      "old": {
+        "sql": "SELECT u.employee_no AS EmployeeNo, u.name AS Name FROM dbo.WN_HIK_Users u WITH (NOLOCK) WHERE u.employee_no IN (SELECT LTRIM(RTRIM(value)) FROM STRING_SPLIT(@Nos, N','))"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_Users_GetNamesByNos"
+      },
+      "params": {
+        "Nos": "NVarChar(MAX)"
+      },
+      "orderKeys": [
+        "EmployeeNo",
+        "Name"
+      ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST(employee_no AS NVARCHAR(MAX)), ',') FROM (SELECT TOP 25 employee_no FROM dbo.WN_HIK_Users ORDER BY id) x) AS Nos UNION ALL SELECT (SELECT STRING_AGG(CAST(N' ' + employee_no + N' ' AS NVARCHAR(MAX)), ',') FROM (SELECT TOP 5 employee_no FROM dbo.WN_HIK_Users ORDER BY id DESC) x) UNION ALL SELECT N'no-such-machine-id'"
+    },
+    {
+      "name": "AttendanceRepository.GetEmployeeNamesAsync (dashboard persons): WN_HIK_PersonMap_GetNamesByNos",
+      "old": {
+        "sql": "SELECT pm.MachineID, p.Name FROM dbo.WN_HIK_PersonMap pm WITH (NOLOCK) JOIN dbo.WN_Persons p WITH (NOLOCK) ON p.PersonId=pm.PersonId WHERE pm.MachineID IN (SELECT LTRIM(RTRIM(value)) FROM STRING_SPLIT(@Nos, N','))"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_PersonMap_GetNamesByNos"
+      },
+      "params": {
+        "Nos": "NVarChar(MAX)"
+      },
+      "orderKeys": [
+        "MachineID",
+        "Name"
+      ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST(MachineID AS NVARCHAR(MAX)), ',') FROM (SELECT TOP 25 MachineID FROM dbo.WN_HIK_PersonMap ORDER BY PersonId) x) AS Nos UNION ALL SELECT (SELECT STRING_AGG(CAST(N' ' + MachineID + N' ' AS NVARCHAR(MAX)), ',') FROM (SELECT TOP 5 MachineID FROM dbo.WN_HIK_PersonMap ORDER BY PersonId DESC) x) UNION ALL SELECT N'no-such-machine-id'"
+    },
+    {
+      "name": "AttendanceRepository.GetEmployeeNamesAsync (permanent list): WN_HIK_KnownUsers_GetNamesByNos",
+      "old": {
+        "sql": "SELECT k.employee_no, k.name FROM dbo.WN_HIK_KnownUsers k WITH (NOLOCK) WHERE k.employee_no IN (SELECT LTRIM(RTRIM(value)) FROM STRING_SPLIT(@Nos, N','))"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_KnownUsers_GetNamesByNos"
+      },
+      "params": {
+        "Nos": "NVarChar(MAX)"
+      },
+      "orderKeys": [
+        "employee_no",
+        "name"
+      ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST(employee_no AS NVARCHAR(MAX)), ',') FROM (SELECT TOP 25 employee_no FROM dbo.WN_HIK_KnownUsers ORDER BY employee_no) x) AS Nos UNION ALL SELECT (SELECT STRING_AGG(CAST(N' ' + employee_no + N' ' AS NVARCHAR(MAX)), ',') FROM (SELECT TOP 5 employee_no FROM dbo.WN_HIK_KnownUsers ORDER BY employee_no DESC) x) UNION ALL SELECT N'no-such-machine-id'"
+    },
+    {
+      "name": "SalesManagerDashboardRepository.GetBookingStatusIdsByCodeAsync, 3 codes: WN_BookingStatuses_GetIdsByCodes",
+      "old": {
+        "sql": "SELECT CAST(Id AS INT) FROM dbo.WN_BookingStatuses WITH (NOLOCK) WHERE Code IN (@c0, @c1, @c2);"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_BookingStatuses_GetIdsByCodes @Codes = @Codes;"
+      },
+      "params": {
+        "c0": "NVarChar(50)",
+        "c1": "NVarChar(50)",
+        "c2": "NVarChar(50)",
+        "Codes": "NVarChar(MAX)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 3 a.Code AS c0, b.Code AS c1, N'NotAStatus' AS c2, N'[\"' + STRING_ESCAPE(a.Code, 'json') + '\",\"' + STRING_ESCAPE(b.Code, 'json') + '\",\"NotAStatus\"]' AS Codes FROM dbo.WN_BookingStatuses a JOIN dbo.WN_BookingStatuses b ON b.Id > a.Id ORDER BY a.Id, b.Id) x\n  UNION ALL SELECT N'Pending', N'Confirmed', N'Cancelled', N'[\"Pending\",\"Confirmed\",\"Cancelled\"]'\n  UNION ALL SELECT N'Rejected', N'NoShow', N'Rejected', N'[\"Rejected\",\"NoShow\",\"Rejected\"]'"
+    },
+    {
+      "name": "SalesManagerDashboardRepository.GetBookingStatusIdsByCodeAsync, 1 code: WN_BookingStatuses_GetIdsByCodes",
+      "old": {
+        "sql": "SELECT CAST(Id AS INT) FROM dbo.WN_BookingStatuses WITH (NOLOCK) WHERE Code IN (@c0);"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_BookingStatuses_GetIdsByCodes @Codes = @Codes;"
+      },
+      "params": {
+        "c0": "NVarChar(50)",
+        "Codes": "NVarChar(MAX)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Code AS c0, N'[\"' + STRING_ESCAPE(Code, 'json') + '\"]' AS Codes FROM dbo.WN_BookingStatuses ORDER BY Id DESC) x UNION ALL SELECT N'NotAStatus', N'[\"NotAStatus\"]'"
+    },
+    {
+      "name": "CeoDashboardRepository.GetBookingStatusIdsAsync, 3 codes: WN_BookingStatuses_GetIdsByCodesSorted",
+      "old": {
+        "sql": "SELECT Id FROM dbo.WN_BookingStatuses WHERE Code IN (@c0, @c1, @c2) ORDER BY Id"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_BookingStatuses_GetIdsByCodesSorted @Codes = @Codes;"
+      },
+      "params": {
+        "c0": "NVarChar(50)",
+        "c1": "NVarChar(50)",
+        "c2": "NVarChar(50)",
+        "Codes": "NVarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSql": "SELECT * FROM (SELECT TOP 3 a.Code AS c0, b.Code AS c1, N'NotAStatus' AS c2, N'[\"' + STRING_ESCAPE(a.Code, 'json') + '\",\"' + STRING_ESCAPE(b.Code, 'json') + '\",\"NotAStatus\"]' AS Codes FROM dbo.WN_BookingStatuses a JOIN dbo.WN_BookingStatuses b ON b.Id > a.Id ORDER BY a.Id, b.Id) x\n  UNION ALL SELECT N'Pending', N'Confirmed', N'Cancelled', N'[\"Pending\",\"Confirmed\",\"Cancelled\"]'\n  UNION ALL SELECT N'Rejected', N'NoShow', N'Rejected', N'[\"Rejected\",\"NoShow\",\"Rejected\"]'"
+    },
+    {
+      "name": "CeoDashboardRepository.GetBookingStatusIdsAsync, 1 code: WN_BookingStatuses_GetIdsByCodesSorted",
+      "old": {
+        "sql": "SELECT Id FROM dbo.WN_BookingStatuses WHERE Code IN (@c0) ORDER BY Id"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_BookingStatuses_GetIdsByCodesSorted @Codes = @Codes;"
+      },
+      "params": {
+        "c0": "NVarChar(50)",
+        "Codes": "NVarChar(MAX)"
+      },
+      "ordered": true,
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Code AS c0, N'[\"' + STRING_ESCAPE(Code, 'json') + '\"]' AS Codes FROM dbo.WN_BookingStatuses ORDER BY Id DESC) x UNION ALL SELECT N'NotAStatus', N'[\"NotAStatus\"]'"
+    },
+    {
+      "name": "RecordScopeRepository.GetNoticeBookingIdAsync: WN_NoticePeriods_GetBookingId",
+      "old": {
+        "sql": "SELECT BookingId FROM dbo.WN_NoticePeriods WITH (NOLOCK) WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_NoticePeriods_GetBookingId"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "paramSql": "SELECT Id FROM dbo.WN_NoticePeriods UNION ALL SELECT -1"
+    },
+    {
+      "name": "LoginHistoryService.HasSignedInBeforeAsync: WN_LoginHistory_HasSignedInBefore (before / at the first sign-in, by e-mail)",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_LoginHistory WITH (NOLOCK) WHERE UserId = @UserId AND EventType = 'LOGIN' AND EventAt < @BeforeUtc) OR EXISTS (SELECT 1 FROM dbo.WN_LoginHistory WITH (NOLOCK) WHERE UserId IS NULL AND @Email IS NOT NULL AND Email = @Email AND EventType = 'LOGIN' AND EventAt < @BeforeUtc) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_LoginHistory_HasSignedInBefore"
+      },
+      "params": {
+        "UserId": "Int",
+        "BeforeUtc": "DateTime2",
+        "Email": "NVarChar(256)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 3 UserId, MIN(EventAt) AS BeforeUtc, CAST(NULL AS NVARCHAR(256)) AS Email FROM dbo.WN_LoginHistory WHERE UserId IS NOT NULL AND EventType = 'LOGIN' GROUP BY UserId ORDER BY UserId) a\n     UNION ALL SELECT * FROM (SELECT TOP 3 UserId, DATEADD(SECOND, 1, MIN(EventAt)) AS BeforeUtc, CAST(NULL AS NVARCHAR(256)) AS Email FROM dbo.WN_LoginHistory WHERE UserId IS NOT NULL AND EventType = 'LOGIN' GROUP BY UserId ORDER BY UserId DESC) b\n     UNION ALL SELECT * FROM (SELECT TOP 3 -1 AS UserId, CAST('2099-01-01' AS DATETIME2) AS BeforeUtc, Email FROM dbo.WN_LoginHistory WHERE UserId IS NULL AND Email IS NOT NULL GROUP BY Email ORDER BY Email) c\n     UNION ALL SELECT -1, CAST('2099-01-01' AS DATETIME2), NULL"
+    },
+    {
+      "name": "OffersRepository.ResolveUserIdAsync: the existing WN_Users_GetIdByEmail (rule 2)",
+      "old": {
+        "sql": "SELECT TOP 1 Id FROM dbo.WN_Users WITH (NOLOCK) WHERE Email = @Email"
+      },
+      "new": {
+        "proc": "dbo.WN_Users_GetIdByEmail"
+      },
+      "params": {
+        "Email": "NVarChar(256)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 5 Email FROM dbo.WN_Users WHERE Email IS NOT NULL ORDER BY Id DESC) a UNION ALL SELECT N'not-a-user@example.invalid'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "checkRollback": false,
+      "beforeEachSide": "EXEC sp_set_session_context N'AppUserId', NULL; EXEC sp_set_session_context N'AppUserEmail', NULL; EXEC sp_set_session_context N'SourceApp', NULL;",
+      "snapshot": "SELECT CAST(SESSION_CONTEXT(N'AppUserId') AS INT) AS AppUserId, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserId'), 'BaseType') AS NVARCHAR(30)) AS IdType, CAST(SESSION_CONTEXT(N'AppUserEmail') AS NVARCHAR(4000)) AS AppUserEmail, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserEmail'), 'BaseType') AS NVARCHAR(30)) AS EmailType, CAST(SESSION_CONTEXT(N'SourceApp') AS NVARCHAR(50)) AS SourceApp, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'SourceApp'), 'BaseType') AS NVARCHAR(30)) AS SourceType",
+      "name": "BookingCustomerChangeRepository.ApplyAsync (audit identity): the existing WN_Audit_SetSessionContext (rule 2)",
+      "old": {
+        "sql": "EXEC sys.sp_set_session_context N'AppUserId', @u;\n                    EXEC sys.sp_set_session_context N'AppUserEmail', @e;\n                    EXEC sys.sp_set_session_context N'SourceApp', N'CustomerChange';"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_Audit_SetSessionContext @UserId = @u, @UserEmail = @e, @SourceApp = N'CustomerChange';"
+      },
+      "params": {
+        "u": "Int",
+        "e": "NVarChar(256)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 3 Id AS u, Email AS e FROM dbo.WN_Users ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Id AS u, CAST(NULL AS NVARCHAR(256)) AS e FROM dbo.WN_Users ORDER BY Id) b UNION ALL SELECT 999999999, N'not-a-user@example.invalid'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "checkRollback": false,
+      "beforeEachSide": "EXEC sp_set_session_context N'AppUserId', NULL; EXEC sp_set_session_context N'AppUserEmail', NULL; EXEC sp_set_session_context N'SourceApp', NULL;",
+      "snapshot": "SELECT CAST(SESSION_CONTEXT(N'AppUserId') AS INT) AS AppUserId, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserId'), 'BaseType') AS NVARCHAR(30)) AS IdType, CAST(SESSION_CONTEXT(N'AppUserEmail') AS NVARCHAR(4000)) AS AppUserEmail, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserEmail'), 'BaseType') AS NVARCHAR(30)) AS EmailType, CAST(SESSION_CONTEXT(N'SourceApp') AS NVARCHAR(50)) AS SourceApp, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'SourceApp'), 'BaseType') AS NVARCHAR(30)) AS SourceType",
+      "name": "CustomerOpeningBalanceRepository.SetAuditContextAsync: the existing WN_Audit_SetSessionContext (rule 2)",
+      "old": {
+        "sql": "EXEC sys.sp_set_session_context N'AppUserId', @u;\n                    EXEC sys.sp_set_session_context N'AppUserEmail', @e;\n                    EXEC sys.sp_set_session_context N'SourceApp', N'OpeningBalance';"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_Audit_SetSessionContext @UserId = @u, @UserEmail = @e, @SourceApp = N'OpeningBalance';"
+      },
+      "params": {
+        "u": "Int",
+        "e": "NVarChar(256)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 3 Id AS u, Email AS e FROM dbo.WN_Users ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Id AS u, CAST(NULL AS NVARCHAR(256)) AS e FROM dbo.WN_Users ORDER BY Id) b UNION ALL SELECT 999999999, N'not-a-user@example.invalid'"
+    },
+    {
+      "name": "BillingSettingsRepository.GetAllAsync: WN_BillingSettings_GetAll",
+      "old": {
+        "sql": "SELECT SettingKey, SettingValue, Description, UpdatedOn FROM dbo.WN_BillingSettings WITH (NOLOCK) ORDER BY SettingKey;"
+      },
+      "new": {
+        "proc": "dbo.WN_BillingSettings_GetAll"
+      },
+      "ordered": true,
+      "paramSets": [
+        {}
+      ]
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "BillingSettingsRepository.SetAsync: WN_BillingSettings_Set (existing key with its audit row / unknown key)",
+      "beforeEachSide": "SET XACT_ABORT OFF;",
+      "old": {
+        "sql": "SET XACT_ABORT ON;\n                BEGIN TRAN;\n                DECLARE @old TABLE (SettingKey NVARCHAR(100), SettingValue NVARCHAR(MAX), Description NVARCHAR(MAX), UpdatedOn DATETIME2);\n                UPDATE dbo.WN_BillingSettings SET SettingValue = @Value, UpdatedOn = SYSDATETIME()\n                    OUTPUT deleted.SettingKey, deleted.SettingValue, deleted.Description, deleted.UpdatedOn INTO @old\n                    WHERE SettingKey = @Key;\n                IF EXISTS (SELECT 1 FROM @old)\n                    INSERT INTO dbo.WN_AuditLog (EntityName, RecordId, Operation, OldValues, NewValues, ErrorMessage, ErrorSeverity, StackTrace,\n                                                 ChangedByUserId, ChangedByUserEmail, ChangedAt, SourceApp)\n                    SELECT N'WN_BillingSettings', @Key, 'U',\n                           (SELECT o.SettingKey, o.SettingValue FOR JSON PATH, WITHOUT_ARRAY_WRAPPER),\n                           (SELECT @Key AS SettingKey, @Value AS SettingValue FOR JSON PATH, WITHOUT_ARRAY_WRAPPER),\n                           NULL, NULL, NULL, ISNULL(@UserId, -1), @UserEmail, SYSUTCDATETIME(), N'WorkNest.API'\n                    FROM @old o;\n                COMMIT;\n                SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM @old) THEN 1 ELSE 0 END AS INT), (SELECT TOP 1 SettingValue FROM @old);"
+      },
+      "new": {
+        "proc": "dbo.WN_BillingSettings_Set"
+      },
+      "params": {
+        "Key": "NVarChar(100)",
+        "Value": "NVarChar(MAX)",
+        "UserId": "Int",
+        "UserEmail": "NVarChar(512)"
+      },
+      "snapshot": "SELECT SettingKey, SettingValue, Description, CASE WHEN DATEDIFF(SECOND, UpdatedOn, SYSDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_BillingSettings ORDER BY SettingKey; SELECT Operation, RecordId, OldValues, NewValues, ChangedByUserId, ChangedByUserEmail, SourceApp FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_BillingSettings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 5 SettingKey AS [Key], N'harness-' + SettingKey AS Value, CAST(1 AS INT) AS UserId, N'harness@example.invalid' AS UserEmail FROM dbo.WN_BillingSettings ORDER BY SettingKey) a UNION ALL SELECT * FROM (SELECT TOP 1 SettingKey AS [Key], SettingValue AS Value, CAST(NULL AS INT) AS UserId, CAST(NULL AS NVARCHAR(512)) AS UserEmail FROM dbo.WN_BillingSettings ORDER BY SettingKey DESC) b UNION ALL SELECT N'NoSuchSetting', N'x', 1, NULL"
+    }
+  ]
+}

@@ -34,13 +34,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             try
             {
-                await using var cmd = new SqlCommand(@"
-                    SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON;
-                    DECLARE @ResolvedId INT = NULL;
-                    IF @UserEmail IS NOT NULL SELECT TOP 1 @ResolvedId = Id FROM dbo.WN_Users WITH (NOLOCK) WHERE Email = @UserEmail;
-                    IF @ResolvedId IS NOT NULL EXEC sp_set_session_context @key = N'AppUserId', @value = @ResolvedId;
-                    IF @UserEmail IS NOT NULL EXEC sp_set_session_context @key = N'AppUserEmail', @value = @UserEmail;
-                    EXEC sp_set_session_context @key = N'SourceApp', @value = N'WebAPI';", c);
+                await using var cmd = new SqlCommand("SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON; EXEC dbo.WN_SessionContext_Set @UserIdOrGuid = NULL, @UserEmail = @UserEmail;", c);
                 cmd.Parameters.Add("@UserEmail", SqlDbType.NVarChar, 256).Value = (object?)userEmail ?? DBNull.Value;
                 await cmd.ExecuteNonQueryAsync(ct);
             }
@@ -53,7 +47,7 @@ namespace WorkNest.Infrastructure.Repositories
             if (string.IsNullOrWhiteSpace(email)) return null;
             try
             {
-                await using var cmd = new SqlCommand("SELECT TOP 1 Id FROM dbo.WN_Users WITH (NOLOCK) WHERE Email = @Email", c);
+                await using var cmd = new SqlCommand("dbo.WN_Users_GetIdByEmail", c) { CommandType = CommandType.StoredProcedure };
                 cmd.Parameters.Add("@Email", SqlDbType.NVarChar, 256).Value = email;
                 return await cmd.ExecuteScalarAsync(ct) is int id ? id : null;
             }

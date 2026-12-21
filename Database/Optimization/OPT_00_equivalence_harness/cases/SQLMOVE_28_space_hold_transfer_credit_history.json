@@ -1,0 +1,322 @@
+// SQLMOVE_28 (Database/Optimization/SQLMOVE_28_space_hold_transfer_credit_history.sql): SpaceHoldCheck.cs, TransferCreditStore.cs and
+// TransferRepository.ListTransferHistoryAsync, in their installed form (rule 8 lifted). old = built from the C# strings; new = the procedure.
+// Seeds (rolled back) schedule ends and room ends and put another booking on the space, which SAC400 does not have.
+{
+  "cases": [
+    {
+      "name": "SpaceHoldCheck.ForBookingEndAsync (no transaction): WN_SpaceHold_ForBookingEnd",
+      "old": {
+        "sql": "DECLARE @mine TABLE (BookingId INT, SpaceId INT, Shift NVARCHAR(20), FromOn DATETIME2, ToOn DATETIME2);\n                INSERT INTO @mine (BookingId, SpaceId, Shift, FromOn, ToOn)\n                SELECT b.Id AS BookingId, r.SpaceId AS SpaceId, ISNULL(NULLIF(b.ShiftType, N''), N'24_7') AS Shift, b.EndOn AS FromOn,\n                    CASE WHEN d.RoomEndDate IS NOT NULL AND DATEADD(DAY, 1, CAST(d.RoomEndDate AS DATETIME2)) < ISNULL(e.PreviousEndOn, CAST('9999-12-31' AS DATETIME2)) THEN DATEADD(DAY, 1, CAST(d.RoomEndDate AS DATETIME2)) ELSE ISNULL(e.PreviousEndOn, CAST('9999-12-31' AS DATETIME2)) END AS ToOn\n                FROM dbo.WN_BookingEnds e JOIN dbo.WN_Bookings b ON b.Id = e.BookingId\n                JOIN dbo.WN_BookingRooms(NULL) r ON r.BookingId = b.Id LEFT JOIN dbo.WN_BookingDetails d ON d.Id = r.BookingDetailId AND d.SpaceId IS NOT NULL\n                WHERE e.Id = @id AND e.State = 'Scheduled' AND CAST(b.EndOn AS DATE) = e.EndDate;\n                DELETE FROM @mine WHERE SpaceId IS NULL OR FromOn >= ToOn;\n                \n                SELECT TOP 1 COALESCE(NULLIF(s.Name, N''), s.Code, N'This space')\n                FROM @mine m\n                JOIN dbo.WN_BookingRooms(NULL) h ON h.SpaceId = m.SpaceId JOIN dbo.WN_Bookings bk ON bk.Id = h.BookingId\n                LEFT JOIN dbo.WN_Spaces s ON s.Id = m.SpaceId\n                WHERE bk.Id <> m.BookingId AND bk.IsDeleted = 0 AND bk.BookingStatusId IN (1, 2, 5, 33)\n                  AND h.StartDate < m.ToOn AND ISNULL(h.EndDate, CAST('9999-12-31' AS DATETIME2)) > m.FromOn\n                  AND (m.Shift = N'24_7' OR ISNULL(NULLIF(bk.ShiftType, N''), N'24_7') = N'24_7' OR m.Shift = ISNULL(NULLIF(bk.ShiftType, N''), N'24_7'))\n                ORDER BY h.StartDate;"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceHold_ForBookingEnd"
+      },
+      "params": {
+        "id": "Int",
+        "TakeLock": "Bit"
+      },
+      "seed": "UPDATE dbo.WN_BookingEnds SET State = 'Scheduled', PreviousEndOn = CASE WHEN Id = 3 THEN '2027-03-01' END;\n  UPDATE b SET EndOn = CAST(e.EndDate AS DATETIME2) FROM dbo.WN_Bookings b JOIN dbo.WN_BookingEnds e ON e.BookingId = b.Id;\n  UPDATE dbo.WN_Bookings SET SpaceId = 119, StartOn = '2026-12-20', EndOn = NULL, BookingStatusId = 33, IsDeleted = 0 WHERE Id = 845;\n  UPDATE dbo.WN_Bookings SET SpaceId = 76, StartOn = '2027-05-01', EndOn = '2027-06-01', BookingStatusId = 33, IsDeleted = 0 WHERE Id = 844;",
+      "paramSql": "SELECT x.id, CAST(0 AS BIT) AS TakeLock FROM (VALUES (1), (2), (3), (-1)) x(id)",
+      "compareRowsAffected": false
+    },
+    {
+      "name": "SpaceHoldCheck.ForBookingEndAsync (in the transaction: locks first): WN_SpaceHold_ForBookingEnd",
+      "old": {
+        "sql": "DECLARE @mine TABLE (BookingId INT, SpaceId INT, Shift NVARCHAR(20), FromOn DATETIME2, ToOn DATETIME2);\n                INSERT INTO @mine (BookingId, SpaceId, Shift, FromOn, ToOn)\n                SELECT b.Id AS BookingId, r.SpaceId AS SpaceId, ISNULL(NULLIF(b.ShiftType, N''), N'24_7') AS Shift, b.EndOn AS FromOn,\n                    CASE WHEN d.RoomEndDate IS NOT NULL AND DATEADD(DAY, 1, CAST(d.RoomEndDate AS DATETIME2)) < ISNULL(e.PreviousEndOn, CAST('9999-12-31' AS DATETIME2)) THEN DATEADD(DAY, 1, CAST(d.RoomEndDate AS DATETIME2)) ELSE ISNULL(e.PreviousEndOn, CAST('9999-12-31' AS DATETIME2)) END AS ToOn\n                FROM dbo.WN_BookingEnds e JOIN dbo.WN_Bookings b ON b.Id = e.BookingId\n                JOIN dbo.WN_BookingRooms(NULL) r ON r.BookingId = b.Id LEFT JOIN dbo.WN_BookingDetails d ON d.Id = r.BookingDetailId AND d.SpaceId IS NOT NULL\n                WHERE e.Id = @id AND e.State = 'Scheduled' AND CAST(b.EndOn AS DATE) = e.EndDate;\n                DELETE FROM @mine WHERE SpaceId IS NULL OR FromOn >= ToOn;\n                DECLARE @lock INT; SELECT @lock = COUNT(*) FROM dbo.WN_Bookings bk WITH (UPDLOCK, HOLDLOCK) WHERE bk.SpaceId IN (SELECT SpaceId FROM @mine);\n                SELECT TOP 1 COALESCE(NULLIF(s.Name, N''), s.Code, N'This space')\n                FROM @mine m\n                JOIN dbo.WN_BookingRooms(NULL) h ON h.SpaceId = m.SpaceId JOIN dbo.WN_Bookings bk ON bk.Id = h.BookingId\n                LEFT JOIN dbo.WN_Spaces s ON s.Id = m.SpaceId\n                WHERE bk.Id <> m.BookingId AND bk.IsDeleted = 0 AND bk.BookingStatusId IN (1, 2, 5, 33)\n                  AND h.StartDate < m.ToOn AND ISNULL(h.EndDate, CAST('9999-12-31' AS DATETIME2)) > m.FromOn\n                  AND (m.Shift = N'24_7' OR ISNULL(NULLIF(bk.ShiftType, N''), N'24_7') = N'24_7' OR m.Shift = ISNULL(NULLIF(bk.ShiftType, N''), N'24_7'))\n                ORDER BY h.StartDate;"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceHold_ForBookingEnd"
+      },
+      "params": {
+        "id": "Int",
+        "TakeLock": "Bit"
+      },
+      "seed": "UPDATE dbo.WN_BookingEnds SET State = 'Scheduled', PreviousEndOn = CASE WHEN Id = 3 THEN '2027-03-01' END;\n  UPDATE b SET EndOn = CAST(e.EndDate AS DATETIME2) FROM dbo.WN_Bookings b JOIN dbo.WN_BookingEnds e ON e.BookingId = b.Id;\n  UPDATE dbo.WN_Bookings SET SpaceId = 119, StartOn = '2026-12-20', EndOn = NULL, BookingStatusId = 33, IsDeleted = 0 WHERE Id = 845;\n  UPDATE dbo.WN_Bookings SET SpaceId = 76, StartOn = '2027-05-01', EndOn = '2027-06-01', BookingStatusId = 33, IsDeleted = 0 WHERE Id = 844;",
+      "paramSql": "SELECT x.id, CAST(1 AS BIT) AS TakeLock FROM (VALUES (1), (2), (3), (-1)) x(id)",
+      "compareRowsAffected": false
+    },
+    {
+      "name": "SpaceHoldCheck.ForRoomEndAsync (no transaction): WN_SpaceHold_ForRoomEnd",
+      "old": {
+        "sql": "DECLARE @mine TABLE (BookingId INT, SpaceId INT, Shift NVARCHAR(20), FromOn DATETIME2, ToOn DATETIME2);\n                INSERT INTO @mine (BookingId, SpaceId, Shift, FromOn, ToOn)\n                SELECT b.Id AS BookingId, d.SpaceId, ISNULL(NULLIF(b.ShiftType, N''), N'24_7') AS Shift,\n                    DATEADD(DAY, 1, CAST(d.RoomEndDate AS DATETIME2)) AS FromOn, ISNULL(b.EndOn, CAST('9999-12-31' AS DATETIME2)) AS ToOn\n                FROM dbo.WN_BookingRoomEnds e JOIN dbo.WN_BookingDetails d ON d.Id = e.BookingDetailId JOIN dbo.WN_Bookings b ON b.Id = e.BookingId\n                WHERE e.Id = @id AND e.State = 'Scheduled' AND d.RoomEndDate IS NOT NULL;\n                DELETE FROM @mine WHERE SpaceId IS NULL OR FromOn >= ToOn;\n                \n                SELECT TOP 1 COALESCE(NULLIF(s.Name, N''), s.Code, N'This space')\n                FROM @mine m\n                JOIN dbo.WN_BookingRooms(NULL) h ON h.SpaceId = m.SpaceId JOIN dbo.WN_Bookings bk ON bk.Id = h.BookingId\n                LEFT JOIN dbo.WN_Spaces s ON s.Id = m.SpaceId\n                WHERE bk.Id <> m.BookingId AND bk.IsDeleted = 0 AND bk.BookingStatusId IN (1, 2, 5, 33)\n                  AND h.StartDate < m.ToOn AND ISNULL(h.EndDate, CAST('9999-12-31' AS DATETIME2)) > m.FromOn\n                  AND (m.Shift = N'24_7' OR ISNULL(NULLIF(bk.ShiftType, N''), N'24_7') = N'24_7' OR m.Shift = ISNULL(NULLIF(bk.ShiftType, N''), N'24_7'))\n                ORDER BY h.StartDate;"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceHold_ForRoomEnd"
+      },
+      "params": {
+        "id": "Int",
+        "TakeLock": "Bit"
+      },
+      "seed": "UPDATE dbo.WN_BookingDetails SET SpaceId = 119, RoomEndDate = '2026-12-15', RoomStatus = N'Ended' WHERE Id = 194;\n  UPDATE dbo.WN_Bookings SET DiscountMode = N'PerRoom', EndOn = '2027-12-31' WHERE Id = 311;\n  UPDATE dbo.WN_Bookings SET SpaceId = 119, StartOn = '2026-12-20', EndOn = NULL, BookingStatusId = 33, IsDeleted = 0 WHERE Id = 845;\n  SET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\n  INSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, DepositAction, DepositAmount, State, CreatedOn)\n  VALUES (900001, 311, 194, '2026-12-15', 'Keep', 0, 'Scheduled', '2026-12-21'), (900002, 311, 194, '2026-12-15', 'Keep', 0, 'Cancelled', '2026-12-21');\n  SET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;",
+      "paramSql": "SELECT x.id, CAST(0 AS BIT) AS TakeLock FROM (VALUES (900001), (900002), (-1)) x(id)",
+      "compareRowsAffected": false
+    },
+    {
+      "name": "SpaceHoldCheck.ForRoomEndAsync (in the transaction: locks first): WN_SpaceHold_ForRoomEnd",
+      "old": {
+        "sql": "DECLARE @mine TABLE (BookingId INT, SpaceId INT, Shift NVARCHAR(20), FromOn DATETIME2, ToOn DATETIME2);\n                INSERT INTO @mine (BookingId, SpaceId, Shift, FromOn, ToOn)\n                SELECT b.Id AS BookingId, d.SpaceId, ISNULL(NULLIF(b.ShiftType, N''), N'24_7') AS Shift,\n                    DATEADD(DAY, 1, CAST(d.RoomEndDate AS DATETIME2)) AS FromOn, ISNULL(b.EndOn, CAST('9999-12-31' AS DATETIME2)) AS ToOn\n                FROM dbo.WN_BookingRoomEnds e JOIN dbo.WN_BookingDetails d ON d.Id = e.BookingDetailId JOIN dbo.WN_Bookings b ON b.Id = e.BookingId\n                WHERE e.Id = @id AND e.State = 'Scheduled' AND d.RoomEndDate IS NOT NULL;\n                DELETE FROM @mine WHERE SpaceId IS NULL OR FromOn >= ToOn;\n                DECLARE @lock INT; SELECT @lock = COUNT(*) FROM dbo.WN_Bookings bk WITH (UPDLOCK, HOLDLOCK) WHERE bk.SpaceId IN (SELECT SpaceId FROM @mine);\n                SELECT TOP 1 COALESCE(NULLIF(s.Name, N''), s.Code, N'This space')\n                FROM @mine m\n                JOIN dbo.WN_BookingRooms(NULL) h ON h.SpaceId = m.SpaceId JOIN dbo.WN_Bookings bk ON bk.Id = h.BookingId\n                LEFT JOIN dbo.WN_Spaces s ON s.Id = m.SpaceId\n                WHERE bk.Id <> m.BookingId AND bk.IsDeleted = 0 AND bk.BookingStatusId IN (1, 2, 5, 33)\n                  AND h.StartDate < m.ToOn AND ISNULL(h.EndDate, CAST('9999-12-31' AS DATETIME2)) > m.FromOn\n                  AND (m.Shift = N'24_7' OR ISNULL(NULLIF(bk.ShiftType, N''), N'24_7') = N'24_7' OR m.Shift = ISNULL(NULLIF(bk.ShiftType, N''), N'24_7'))\n                ORDER BY h.StartDate;"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceHold_ForRoomEnd"
+      },
+      "params": {
+        "id": "Int",
+        "TakeLock": "Bit"
+      },
+      "seed": "UPDATE dbo.WN_BookingDetails SET SpaceId = 119, RoomEndDate = '2026-12-15', RoomStatus = N'Ended' WHERE Id = 194;\n  UPDATE dbo.WN_Bookings SET DiscountMode = N'PerRoom', EndOn = '2027-12-31' WHERE Id = 311;\n  UPDATE dbo.WN_Bookings SET SpaceId = 119, StartOn = '2026-12-20', EndOn = NULL, BookingStatusId = 33, IsDeleted = 0 WHERE Id = 845;\n  SET IDENTITY_INSERT dbo.WN_BookingRoomEnds ON;\n  INSERT INTO dbo.WN_BookingRoomEnds (Id, BookingId, BookingDetailId, EndDate, DepositAction, DepositAmount, State, CreatedOn)\n  VALUES (900001, 311, 194, '2026-12-15', 'Keep', 0, 'Scheduled', '2026-12-21'), (900002, 311, 194, '2026-12-15', 'Keep', 0, 'Cancelled', '2026-12-21');\n  SET IDENTITY_INSERT dbo.WN_BookingRoomEnds OFF;",
+      "paramSql": "SELECT x.id, CAST(1 AS BIT) AS TakeLock FROM (VALUES (900001), (900002), (-1)) x(id)",
+      "compareRowsAffected": false
+    },
+    {
+      "name": "SpaceHoldCheck.ForExtensionAsync: WN_SpaceHold_ForExtension",
+      "old": {
+        "sql": "DECLARE @mine TABLE (BookingId INT, SpaceId INT, Shift NVARCHAR(20), FromOn DATETIME2, ToOn DATETIME2);\n                INSERT INTO @mine (BookingId, SpaceId, Shift, FromOn, ToOn)\n                SELECT b.Id AS BookingId, r.SpaceId AS SpaceId, ISNULL(NULLIF(b.ShiftType, N''), N'24_7') AS Shift, b.EndOn AS FromOn,\n                    DATEADD(DAY, DATEDIFF(DAY, b.EndOn, @end), b.EndOn) AS ToOn\n                FROM dbo.WN_Bookings b JOIN dbo.WN_BookingRooms(NULL) r ON r.BookingId = b.Id AND r.EndDate = b.EndOn\n                WHERE b.Id = @id;\n                DELETE FROM @mine WHERE SpaceId IS NULL OR FromOn >= ToOn;\n                \n                SELECT TOP 1 COALESCE(NULLIF(s.Name, N''), s.Code, N'This space')\n                FROM @mine m\n                JOIN dbo.WN_BookingRooms(NULL) h ON h.SpaceId = m.SpaceId JOIN dbo.WN_Bookings bk ON bk.Id = h.BookingId\n                LEFT JOIN dbo.WN_Spaces s ON s.Id = m.SpaceId\n                WHERE bk.Id <> m.BookingId AND bk.IsDeleted = 0 AND bk.BookingStatusId IN (1, 2, 5, 33)\n                  AND h.StartDate < m.ToOn AND ISNULL(h.EndDate, CAST('9999-12-31' AS DATETIME2)) > m.FromOn\n                  AND (m.Shift = N'24_7' OR ISNULL(NULLIF(bk.ShiftType, N''), N'24_7') = N'24_7' OR m.Shift = ISNULL(NULLIF(bk.ShiftType, N''), N'24_7'))\n                ORDER BY h.StartDate;"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceHold_ForExtension"
+      },
+      "params": {
+        "id": "Int",
+        "end": "Date"
+      },
+      "seed": "UPDATE dbo.WN_BookingEnds SET State = 'Scheduled', PreviousEndOn = CASE WHEN Id = 3 THEN '2027-03-01' END;\n  UPDATE b SET EndOn = CAST(e.EndDate AS DATETIME2) FROM dbo.WN_Bookings b JOIN dbo.WN_BookingEnds e ON e.BookingId = b.Id;\n  UPDATE dbo.WN_Bookings SET SpaceId = 119, StartOn = '2026-12-20', EndOn = NULL, BookingStatusId = 33, IsDeleted = 0 WHERE Id = 845;\n  UPDATE dbo.WN_Bookings SET SpaceId = 76, StartOn = '2027-05-01', EndOn = '2027-06-01', BookingStatusId = 33, IsDeleted = 0 WHERE Id = 844;",
+      "paramSql": "SELECT 596 AS id, CAST('2027-06-30' AS DATE) AS [end] UNION ALL SELECT 588, '2027-06-30' UNION ALL SELECT 588, '2027-01-31' UNION ALL SELECT 595, '2027-06-30' UNION ALL SELECT 845, '2027-06-30' UNION ALL SELECT -1, '2027-06-30'",
+      "compareRowsAffected": false
+    },
+    {
+      "name": "TransferCreditStore.GetBalanceAsync: WN_Bookings_GetTransferCreditBalance",
+      "old": {
+        "sql": "SELECT ISNULL(TransferCreditBalance, 0) FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @b"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_GetTransferCreditBalance"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT x.b FROM (VALUES (590), (592), (595), (-1)) x(b)"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "TransferCreditStore.ConsumeAsync (covered / not covered; the movement id differs by nature, the snapshot shows the movement): WN_TransferCredit_Consume",
+      "old": {
+        "sql": "\n                UPDATE dbo.WN_Bookings SET TransferCreditBalance = TransferCreditBalance - @c WHERE Id = @b AND TransferCreditBalance >= @c;\n                IF @@ROWCOUNT = 0 SELECT CAST(NULL AS INT);\n                ELSE\n                BEGIN\n                    INSERT INTO dbo.WN_TransferCreditMovements (BookingId, InvoiceId, Amount, Reason) VALUES (@b, @i, -@c, @r);\n                    SELECT CAST(SCOPE_IDENTITY() AS INT);\n                END"
+      },
+      "new": {
+        "proc": "dbo.WN_TransferCredit_Consume"
+      },
+      "params": {
+        "b": "Int",
+        "c": "Decimal(38,20)",
+        "i": "Int",
+        "r": "NVarChar(200)"
+      },
+      "ignoreColumns": [
+        ""
+      ],
+      "snapshot": "SELECT Id, TransferCreditBalance FROM dbo.WN_Bookings WHERE Id IN (590, 592, 595) ORDER BY Id;\n  SELECT BookingId, InvoiceId, Amount, Reason FROM dbo.WN_TransferCreditMovements WHERE BookingId IN (590, 592, 595) ORDER BY BookingId, Amount",
+      "paramSql": "SELECT 590 AS b, CAST(1000.125 AS DECIMAL(38,20)) AS c, CAST(NULL AS INT) AS i, CAST(N'Reserved' AS NVARCHAR(200)) AS r UNION ALL SELECT 590, CAST(46666.66 AS DECIMAL(38,20)), NULL, N'all of it'\n      UNION ALL SELECT 590, CAST(99999999 AS DECIMAL(38,20)), NULL, N'too much' UNION ALL SELECT 592, CAST(10 AS DECIMAL(38,20)), NULL, N'no balance' UNION ALL SELECT -1, CAST(10 AS DECIMAL(38,20)), NULL, N'none'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "TransferCreditStore.ReleaseAsync: WN_TransferCredit_Release",
+      "old": {
+        "sql": "\n                DELETE FROM dbo.WN_TransferCreditMovements WHERE Id = @m AND BookingId = @b AND InvoiceId IS NULL;\n                IF @@ROWCOUNT = 1 UPDATE dbo.WN_Bookings SET TransferCreditBalance = ISNULL(TransferCreditBalance, 0) + @c WHERE Id = @b;"
+      },
+      "new": {
+        "proc": "dbo.WN_TransferCredit_Release"
+      },
+      "params": {
+        "m": "Int",
+        "b": "Int",
+        "c": "Decimal(38,20)"
+      },
+      "snapshot": "SELECT Id, TransferCreditBalance FROM dbo.WN_Bookings WHERE Id IN (590, 592, 595) ORDER BY Id;\n  SELECT BookingId, InvoiceId, Amount, Reason FROM dbo.WN_TransferCreditMovements WHERE BookingId IN (590, 592, 595) ORDER BY BookingId, Amount",
+      "seed": "UPDATE dbo.WN_Bookings SET TransferCreditBalance = 0 WHERE Id = 595;\n      SET IDENTITY_INSERT dbo.WN_TransferCreditMovements ON;\n      INSERT INTO dbo.WN_TransferCreditMovements (Id, BookingId, InvoiceId, Amount, Reason) VALUES (900001, 590, NULL, -1000, N'Reserved'), (900002, 595, NULL, -250.5, N'Reserved');\n      SET IDENTITY_INSERT dbo.WN_TransferCreditMovements OFF;",
+      "paramSql": "SELECT 900001 AS m, 590 AS b, CAST(1000 AS DECIMAL(38,20)) AS c UNION ALL SELECT 900002, 595, CAST(250.5 AS DECIMAL(38,20)) UNION ALL SELECT 900001, 592, CAST(5 AS DECIMAL(38,20)) UNION ALL SELECT -1, 590, CAST(5 AS DECIMAL(38,20))"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "TransferCreditStore.SetRowCreditsAsync (one row): WN_BookingSchedule_SetTransferCredit",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingSchedule SET TransferCredit = @c WHERE BookingId = @b AND RowNo = @r"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingSchedule_SetTransferCredit"
+      },
+      "params": {
+        "c": "Decimal(38,20)",
+        "b": "Int",
+        "r": "Int"
+      },
+      "snapshot": "SELECT BookingId, RowNo, TransferCredit FROM dbo.WN_BookingSchedule WHERE BookingId IN (590, 595) ORDER BY BookingId, RowNo",
+      "paramSql": "SELECT CAST(15555.553333333333 AS DECIMAL(38,20)) AS c, 590 AS b, 1 AS r UNION ALL SELECT CAST(0 AS DECIMAL(38,20)), 590, 2 UNION ALL SELECT CAST(100 AS DECIMAL(38,20)), 595, 99 UNION ALL SELECT CAST(1 AS DECIMAL(38,20)), -1, 1"
+    },
+    {
+      "name": "TransferRepository.ListTransferHistoryAsync (no filter): WN_BookingTransfers_GetHistory",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT COUNT(*) \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust;\nSELECT t.Id, t.EffectiveDate, t.CreatedOn, t.OldBookingId, t.NewBookingId, cust.CustomerName, ob.CustomerCode,\n                       t.LocationId, l.Name AS LocationName, os.Name AS OldSpaceName, ns.Name AS NewSpaceName,\n                       t.OldMonthlyRate, t.NewMonthlyRate, t.Adjustment, t.SettlementOutcome, t.SettlementInvoiceId,\n                       inv.InvoiceNumber AS SettlementInvoiceNumber, inv.GrandTotal AS SettlementInvoiceAmount,\n                       t.TransferFee, t.Notes, iu.Name AS InitiatedByName, t.InitiatedByEmail, nb.TransferCreditBalance AS CreditBalance,\n                       r.Id AS RequestId, ru.Name AS RequestedByName, du.Name AS ApprovedByName, r.DecidedAt, r.OldPerSeatPrice, r.PerSeatPrice AS NewPerSeatPrice, r.OldDeposit, r.NewDeposit, r.PrepaidMode, 0 AS _x \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust\n                ORDER BY t.EffectiveDate DESC, t.Id DESC\n                OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingTransfers_GetHistory"
+      },
+      "params": {
+        "Locs": "VarChar(MAX)",
+        "from": "Date",
+        "to": "Date",
+        "like": "NVarChar(4000)",
+        "term": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "paramSql": "SELECT CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST(NULL AS DATE) AS [from], CAST(NULL AS DATE) AS [to], CAST(NULL AS NVARCHAR(4000)) AS [like], CAST(NULL AS NVARCHAR(4000)) AS term, 0 AS skip, 20 AS take"
+    },
+    {
+      "name": "TransferRepository.ListTransferHistoryAsync (locations 1): WN_BookingTransfers_GetHistory",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT COUNT(*) \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE t.LocationId IN (1);\nSELECT t.Id, t.EffectiveDate, t.CreatedOn, t.OldBookingId, t.NewBookingId, cust.CustomerName, ob.CustomerCode,\n                       t.LocationId, l.Name AS LocationName, os.Name AS OldSpaceName, ns.Name AS NewSpaceName,\n                       t.OldMonthlyRate, t.NewMonthlyRate, t.Adjustment, t.SettlementOutcome, t.SettlementInvoiceId,\n                       inv.InvoiceNumber AS SettlementInvoiceNumber, inv.GrandTotal AS SettlementInvoiceAmount,\n                       t.TransferFee, t.Notes, iu.Name AS InitiatedByName, t.InitiatedByEmail, nb.TransferCreditBalance AS CreditBalance,\n                       r.Id AS RequestId, ru.Name AS RequestedByName, du.Name AS ApprovedByName, r.DecidedAt, r.OldPerSeatPrice, r.PerSeatPrice AS NewPerSeatPrice, r.OldDeposit, r.NewDeposit, r.PrepaidMode, 0 AS _x \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE t.LocationId IN (1)\n                ORDER BY t.EffectiveDate DESC, t.Id DESC\n                OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingTransfers_GetHistory"
+      },
+      "params": {
+        "Locs": "VarChar(MAX)",
+        "from": "Date",
+        "to": "Date",
+        "like": "NVarChar(4000)",
+        "term": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "paramSql": "SELECT CAST('1' AS VARCHAR(MAX)) AS Locs, CAST(NULL AS DATE) AS [from], CAST(NULL AS DATE) AS [to], CAST(NULL AS NVARCHAR(4000)) AS [like], CAST(NULL AS NVARCHAR(4000)) AS term, 0 AS skip, 20 AS take"
+    },
+    {
+      "name": "TransferRepository.ListTransferHistoryAsync (locations 4,5): WN_BookingTransfers_GetHistory",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT COUNT(*) \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE t.LocationId IN (4,5);\nSELECT t.Id, t.EffectiveDate, t.CreatedOn, t.OldBookingId, t.NewBookingId, cust.CustomerName, ob.CustomerCode,\n                       t.LocationId, l.Name AS LocationName, os.Name AS OldSpaceName, ns.Name AS NewSpaceName,\n                       t.OldMonthlyRate, t.NewMonthlyRate, t.Adjustment, t.SettlementOutcome, t.SettlementInvoiceId,\n                       inv.InvoiceNumber AS SettlementInvoiceNumber, inv.GrandTotal AS SettlementInvoiceAmount,\n                       t.TransferFee, t.Notes, iu.Name AS InitiatedByName, t.InitiatedByEmail, nb.TransferCreditBalance AS CreditBalance,\n                       r.Id AS RequestId, ru.Name AS RequestedByName, du.Name AS ApprovedByName, r.DecidedAt, r.OldPerSeatPrice, r.PerSeatPrice AS NewPerSeatPrice, r.OldDeposit, r.NewDeposit, r.PrepaidMode, 0 AS _x \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE t.LocationId IN (4,5)\n                ORDER BY t.EffectiveDate DESC, t.Id DESC\n                OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingTransfers_GetHistory"
+      },
+      "params": {
+        "Locs": "VarChar(MAX)",
+        "from": "Date",
+        "to": "Date",
+        "like": "NVarChar(4000)",
+        "term": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "paramSql": "SELECT CAST('4,5' AS VARCHAR(MAX)) AS Locs, CAST(NULL AS DATE) AS [from], CAST(NULL AS DATE) AS [to], CAST(NULL AS NVARCHAR(4000)) AS [like], CAST(NULL AS NVARCHAR(4000)) AS term, 0 AS skip, 20 AS take"
+    },
+    {
+      "name": "TransferRepository.ListTransferHistoryAsync (from): WN_BookingTransfers_GetHistory",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT COUNT(*) \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE t.EffectiveDate >= @from;\nSELECT t.Id, t.EffectiveDate, t.CreatedOn, t.OldBookingId, t.NewBookingId, cust.CustomerName, ob.CustomerCode,\n                       t.LocationId, l.Name AS LocationName, os.Name AS OldSpaceName, ns.Name AS NewSpaceName,\n                       t.OldMonthlyRate, t.NewMonthlyRate, t.Adjustment, t.SettlementOutcome, t.SettlementInvoiceId,\n                       inv.InvoiceNumber AS SettlementInvoiceNumber, inv.GrandTotal AS SettlementInvoiceAmount,\n                       t.TransferFee, t.Notes, iu.Name AS InitiatedByName, t.InitiatedByEmail, nb.TransferCreditBalance AS CreditBalance,\n                       r.Id AS RequestId, ru.Name AS RequestedByName, du.Name AS ApprovedByName, r.DecidedAt, r.OldPerSeatPrice, r.PerSeatPrice AS NewPerSeatPrice, r.OldDeposit, r.NewDeposit, r.PrepaidMode, 0 AS _x \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE t.EffectiveDate >= @from\n                ORDER BY t.EffectiveDate DESC, t.Id DESC\n                OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingTransfers_GetHistory"
+      },
+      "params": {
+        "Locs": "VarChar(MAX)",
+        "from": "Date",
+        "to": "Date",
+        "like": "NVarChar(4000)",
+        "term": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "paramSql": "SELECT CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST('2026-11-25' AS DATE) AS [from], CAST(NULL AS DATE) AS [to], CAST(NULL AS NVARCHAR(4000)) AS [like], CAST(NULL AS NVARCHAR(4000)) AS term, 0 AS skip, 20 AS take"
+    },
+    {
+      "name": "TransferRepository.ListTransferHistoryAsync (to): WN_BookingTransfers_GetHistory",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT COUNT(*) \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE t.EffectiveDate <= @to;\nSELECT t.Id, t.EffectiveDate, t.CreatedOn, t.OldBookingId, t.NewBookingId, cust.CustomerName, ob.CustomerCode,\n                       t.LocationId, l.Name AS LocationName, os.Name AS OldSpaceName, ns.Name AS NewSpaceName,\n                       t.OldMonthlyRate, t.NewMonthlyRate, t.Adjustment, t.SettlementOutcome, t.SettlementInvoiceId,\n                       inv.InvoiceNumber AS SettlementInvoiceNumber, inv.GrandTotal AS SettlementInvoiceAmount,\n                       t.TransferFee, t.Notes, iu.Name AS InitiatedByName, t.InitiatedByEmail, nb.TransferCreditBalance AS CreditBalance,\n                       r.Id AS RequestId, ru.Name AS RequestedByName, du.Name AS ApprovedByName, r.DecidedAt, r.OldPerSeatPrice, r.PerSeatPrice AS NewPerSeatPrice, r.OldDeposit, r.NewDeposit, r.PrepaidMode, 0 AS _x \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE t.EffectiveDate <= @to\n                ORDER BY t.EffectiveDate DESC, t.Id DESC\n                OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingTransfers_GetHistory"
+      },
+      "params": {
+        "Locs": "VarChar(MAX)",
+        "from": "Date",
+        "to": "Date",
+        "like": "NVarChar(4000)",
+        "term": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "paramSql": "SELECT CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST(NULL AS DATE) AS [from], CAST('2026-11-25' AS DATE) AS [to], CAST(NULL AS NVARCHAR(4000)) AS [like], CAST(NULL AS NVARCHAR(4000)) AS term, 0 AS skip, 20 AS take"
+    },
+    {
+      "name": "TransferRepository.ListTransferHistoryAsync (search text): WN_BookingTransfers_GetHistory",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT COUNT(*) \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE (cust.CustomerName LIKE @like OR ob.CustomerCode LIKE @like OR os.Name LIKE @like OR ns.Name LIKE @like\n                             OR CAST(t.OldBookingId AS varchar(20)) = @term OR CAST(t.NewBookingId AS varchar(20)) = @term);\nSELECT t.Id, t.EffectiveDate, t.CreatedOn, t.OldBookingId, t.NewBookingId, cust.CustomerName, ob.CustomerCode,\n                       t.LocationId, l.Name AS LocationName, os.Name AS OldSpaceName, ns.Name AS NewSpaceName,\n                       t.OldMonthlyRate, t.NewMonthlyRate, t.Adjustment, t.SettlementOutcome, t.SettlementInvoiceId,\n                       inv.InvoiceNumber AS SettlementInvoiceNumber, inv.GrandTotal AS SettlementInvoiceAmount,\n                       t.TransferFee, t.Notes, iu.Name AS InitiatedByName, t.InitiatedByEmail, nb.TransferCreditBalance AS CreditBalance,\n                       r.Id AS RequestId, ru.Name AS RequestedByName, du.Name AS ApprovedByName, r.DecidedAt, r.OldPerSeatPrice, r.PerSeatPrice AS NewPerSeatPrice, r.OldDeposit, r.NewDeposit, r.PrepaidMode, 0 AS _x \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE (cust.CustomerName LIKE @like OR ob.CustomerCode LIKE @like OR os.Name LIKE @like OR ns.Name LIKE @like\n                             OR CAST(t.OldBookingId AS varchar(20)) = @term OR CAST(t.NewBookingId AS varchar(20)) = @term)\n                ORDER BY t.EffectiveDate DESC, t.Id DESC\n                OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingTransfers_GetHistory"
+      },
+      "params": {
+        "Locs": "VarChar(MAX)",
+        "from": "Date",
+        "to": "Date",
+        "like": "NVarChar(4000)",
+        "term": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "paramSql": "SELECT CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST(NULL AS DATE) AS [from], CAST(NULL AS DATE) AS [to], CAST(N'%WN0%' AS NVARCHAR(4000)) AS [like], CAST(N'WN0' AS NVARCHAR(4000)) AS term, 0 AS skip, 20 AS take"
+    },
+    {
+      "name": "TransferRepository.ListTransferHistoryAsync (search booking number): WN_BookingTransfers_GetHistory",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT COUNT(*) \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE (cust.CustomerName LIKE @like OR ob.CustomerCode LIKE @like OR os.Name LIKE @like OR ns.Name LIKE @like\n                             OR CAST(t.OldBookingId AS varchar(20)) = @term OR CAST(t.NewBookingId AS varchar(20)) = @term);\nSELECT t.Id, t.EffectiveDate, t.CreatedOn, t.OldBookingId, t.NewBookingId, cust.CustomerName, ob.CustomerCode,\n                       t.LocationId, l.Name AS LocationName, os.Name AS OldSpaceName, ns.Name AS NewSpaceName,\n                       t.OldMonthlyRate, t.NewMonthlyRate, t.Adjustment, t.SettlementOutcome, t.SettlementInvoiceId,\n                       inv.InvoiceNumber AS SettlementInvoiceNumber, inv.GrandTotal AS SettlementInvoiceAmount,\n                       t.TransferFee, t.Notes, iu.Name AS InitiatedByName, t.InitiatedByEmail, nb.TransferCreditBalance AS CreditBalance,\n                       r.Id AS RequestId, ru.Name AS RequestedByName, du.Name AS ApprovedByName, r.DecidedAt, r.OldPerSeatPrice, r.PerSeatPrice AS NewPerSeatPrice, r.OldDeposit, r.NewDeposit, r.PrepaidMode, 0 AS _x \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE (cust.CustomerName LIKE @like OR ob.CustomerCode LIKE @like OR os.Name LIKE @like OR ns.Name LIKE @like\n                             OR CAST(t.OldBookingId AS varchar(20)) = @term OR CAST(t.NewBookingId AS varchar(20)) = @term)\n                ORDER BY t.EffectiveDate DESC, t.Id DESC\n                OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingTransfers_GetHistory"
+      },
+      "params": {
+        "Locs": "VarChar(MAX)",
+        "from": "Date",
+        "to": "Date",
+        "like": "NVarChar(4000)",
+        "term": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "paramSql": "SELECT CAST(NULL AS VARCHAR(MAX)) AS Locs, CAST(NULL AS DATE) AS [from], CAST(NULL AS DATE) AS [to], CAST(N'%#593%' AS NVARCHAR(4000)) AS [like], CAST(N'593' AS NVARCHAR(4000)) AS term, 0 AS skip, 20 AS take"
+    },
+    {
+      "name": "TransferRepository.ListTransferHistoryAsync (every filter, page 2): WN_BookingTransfers_GetHistory",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT COUNT(*) \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE t.LocationId IN (1) AND t.EffectiveDate >= @from AND t.EffectiveDate <= @to AND (cust.CustomerName LIKE @like OR ob.CustomerCode LIKE @like OR os.Name LIKE @like OR ns.Name LIKE @like\n                             OR CAST(t.OldBookingId AS varchar(20)) = @term OR CAST(t.NewBookingId AS varchar(20)) = @term);\nSELECT t.Id, t.EffectiveDate, t.CreatedOn, t.OldBookingId, t.NewBookingId, cust.CustomerName, ob.CustomerCode,\n                       t.LocationId, l.Name AS LocationName, os.Name AS OldSpaceName, ns.Name AS NewSpaceName,\n                       t.OldMonthlyRate, t.NewMonthlyRate, t.Adjustment, t.SettlementOutcome, t.SettlementInvoiceId,\n                       inv.InvoiceNumber AS SettlementInvoiceNumber, inv.GrandTotal AS SettlementInvoiceAmount,\n                       t.TransferFee, t.Notes, iu.Name AS InitiatedByName, t.InitiatedByEmail, nb.TransferCreditBalance AS CreditBalance,\n                       r.Id AS RequestId, ru.Name AS RequestedByName, du.Name AS ApprovedByName, r.DecidedAt, r.OldPerSeatPrice, r.PerSeatPrice AS NewPerSeatPrice, r.OldDeposit, r.NewDeposit, r.PrepaidMode, 0 AS _x \n                FROM dbo.WN_BookingTransfers t WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Bookings ob WITH (NOLOCK) ON ob.Id = t.OldBookingId\n                LEFT JOIN dbo.WN_Bookings nb WITH (NOLOCK) ON nb.Id = t.NewBookingId\n                LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = t.OldSpaceId\n                LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = t.NewSpaceId\n                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = t.LocationId\n                LEFT JOIN dbo.WN_Invoices inv WITH (NOLOCK) ON inv.Id = t.SettlementInvoiceId\n                LEFT JOIN dbo.WN_Users iu WITH (NOLOCK) ON iu.Id = t.InitiatedById\n                LEFT JOIN dbo.WN_SpaceTransferRequests r WITH (NOLOCK) ON r.NewBookingId = t.NewBookingId\n                    LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = r.RequestedById\n                    LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = r.DecidedById\n                OUTER APPLY (\n                    SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                    FROM dbo.WN_Customers cu WITH (NOLOCK)\n                    WHERE (ob.CustomerCode IS NOT NULL AND ob.CustomerCode <> '' AND cu.Code = ob.CustomerCode) OR cu.UserId = ob.UserId\n                    ORDER BY CASE WHEN ob.CustomerCode IS NOT NULL AND cu.Code = ob.CustomerCode THEN 0 ELSE 1 END, cu.Id\n                ) cust WHERE t.LocationId IN (1) AND t.EffectiveDate >= @from AND t.EffectiveDate <= @to AND (cust.CustomerName LIKE @like OR ob.CustomerCode LIKE @like OR os.Name LIKE @like OR ns.Name LIKE @like\n                             OR CAST(t.OldBookingId AS varchar(20)) = @term OR CAST(t.NewBookingId AS varchar(20)) = @term)\n                ORDER BY t.EffectiveDate DESC, t.Id DESC\n                OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingTransfers_GetHistory"
+      },
+      "params": {
+        "Locs": "VarChar(MAX)",
+        "from": "Date",
+        "to": "Date",
+        "like": "NVarChar(4000)",
+        "term": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "paramSql": "SELECT CAST('1' AS VARCHAR(MAX)) AS Locs, CAST('2026-01-01' AS DATE) AS [from], CAST('2026-12-31' AS DATE) AS [to], CAST(N'%a%' AS NVARCHAR(4000)) AS [like], CAST(N'a' AS NVARCHAR(4000)) AS term, 1 AS skip, 1 AS take"
+    }
+  ]
+}

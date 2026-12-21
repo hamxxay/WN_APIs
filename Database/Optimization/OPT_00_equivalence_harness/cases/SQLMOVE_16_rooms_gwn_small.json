@@ -1,0 +1,503 @@
+// SQLMOVE_16 (Database/Optimization/SQLMOVE_16_rooms_gwn_small.sql): GwnRepository, QuotationRoomsRepository, BookingRoomsRepository,
+// CustomerOpeningBalanceRepository, ListFilterRepository, DiscountCapsRepository and the shared audit identity. old = the SQL the C# sends
+// today, new = the procedure. Each side runs in its own transaction, always rolled back. "seed" adds sample Grandstream rows, room schedule
+// rows, opening entries (fixed ids 990001-990005) and one extra room (booking 583's room moved to space 110) inside each side's transaction.
+{
+  "cases": [
+    {
+      "seed": "INSERT INTO dbo.WN_GWN_NetworkLocations (NetworkId, LocationId, NetworkName, UpdatedBy, UpdatedAt) VALUES\n (990001, 1, N'Seed net', N'seed', '2026-12-01 10:00'), (990001, 4, N'Seed net', NULL, '2026-12-01 10:00');\nINSERT INTO dbo.WN_GWN_ClientAliases (Mac, Alias, UpdatedBy, UpdatedAt) VALUES\n ('AA:BB:CC:DD:EE:01', N'Front desk PC', N'seed', '2026-12-01 10:00'), ('aa:bb:cc:dd:ee:02', N'Printer', NULL, '2026-12-02 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog ON;\nINSERT INTO dbo.WN_GWN_ActionLog (Id, NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CreatedAt) VALUES\n (990001, 347087, N'block', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, NULL, '2026-12-10 10:00'),\n (990002, 990001, N'reboot', N'AP-1', NULL, NULL, 0, N'timeout', '2026-12-11 10:00'),\n (990003, 347087, N'unblock', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, N'ok', '2026-12-12 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog OFF;",
+      "name": "GwnRepository.GetNetworkLocationsAsync: WN_GWN_NetworkLocations_GetAll",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT NetworkId, LocationId, NetworkName FROM dbo.WN_GWN_NetworkLocations WITH (NOLOCK) ORDER BY NetworkId, LocationId;"
+      },
+      "new": {
+        "proc": "dbo.WN_GWN_NetworkLocations_GetAll"
+      }
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "seed": "INSERT INTO dbo.WN_GWN_NetworkLocations (NetworkId, LocationId, NetworkName, UpdatedBy, UpdatedAt) VALUES\n (990001, 1, N'Seed net', N'seed', '2026-12-01 10:00'), (990001, 4, N'Seed net', NULL, '2026-12-01 10:00');\nINSERT INTO dbo.WN_GWN_ClientAliases (Mac, Alias, UpdatedBy, UpdatedAt) VALUES\n ('AA:BB:CC:DD:EE:01', N'Front desk PC', N'seed', '2026-12-01 10:00'), ('aa:bb:cc:dd:ee:02', N'Printer', NULL, '2026-12-02 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog ON;\nINSERT INTO dbo.WN_GWN_ActionLog (Id, NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CreatedAt) VALUES\n (990001, 347087, N'block', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, NULL, '2026-12-10 10:00'),\n (990002, 990001, N'reboot', N'AP-1', NULL, NULL, 0, N'timeout', '2026-12-11 10:00'),\n (990003, 347087, N'unblock', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, N'ok', '2026-12-12 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog OFF;",
+      "name": "GwnRepository.SetNetworkLocationsAsync (delete): WN_GWN_NetworkLocations_DeleteByNetwork",
+      "old": {
+        "sql": "DELETE FROM dbo.WN_GWN_NetworkLocations WHERE NetworkId = @NetworkId;"
+      },
+      "new": {
+        "proc": "dbo.WN_GWN_NetworkLocations_DeleteByNetwork"
+      },
+      "params": {
+        "NetworkId": "BigInt"
+      },
+      "snapshot": "SELECT NetworkId, LocationId, NetworkName, UpdatedBy, CASE WHEN UpdatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, UpdatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedAt FROM dbo.WN_GWN_NetworkLocations ORDER BY NetworkId, LocationId",
+      "paramSql": "SELECT CAST(347087 AS BIGINT) AS NetworkId UNION ALL SELECT 990001 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "seed": "INSERT INTO dbo.WN_GWN_NetworkLocations (NetworkId, LocationId, NetworkName, UpdatedBy, UpdatedAt) VALUES\n (990001, 1, N'Seed net', N'seed', '2026-12-01 10:00'), (990001, 4, N'Seed net', NULL, '2026-12-01 10:00');\nINSERT INTO dbo.WN_GWN_ClientAliases (Mac, Alias, UpdatedBy, UpdatedAt) VALUES\n ('AA:BB:CC:DD:EE:01', N'Front desk PC', N'seed', '2026-12-01 10:00'), ('aa:bb:cc:dd:ee:02', N'Printer', NULL, '2026-12-02 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog ON;\nINSERT INTO dbo.WN_GWN_ActionLog (Id, NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CreatedAt) VALUES\n (990001, 347087, N'block', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, NULL, '2026-12-10 10:00'),\n (990002, 990001, N'reboot', N'AP-1', NULL, NULL, 0, N'timeout', '2026-12-11 10:00'),\n (990003, 347087, N'unblock', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, N'ok', '2026-12-12 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog OFF;",
+      "name": "GwnRepository.SetNetworkLocationsAsync (insert): WN_GWN_NetworkLocations_Insert",
+      "old": {
+        "sql": "INSERT INTO dbo.WN_GWN_NetworkLocations (NetworkId, LocationId, NetworkName, UpdatedBy, UpdatedAt)\n                                                VALUES (@NetworkId, @LocationId, @NetworkName, @UpdatedBy, SYSUTCDATETIME());"
+      },
+      "new": {
+        "proc": "dbo.WN_GWN_NetworkLocations_Insert"
+      },
+      "params": {
+        "NetworkId": "BigInt",
+        "LocationId": "Int",
+        "NetworkName": "NVarChar(200)",
+        "UpdatedBy": "NVarChar(256)"
+      },
+      "snapshot": "SELECT NetworkId, LocationId, NetworkName, UpdatedBy, CASE WHEN UpdatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, UpdatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedAt FROM dbo.WN_GWN_NetworkLocations ORDER BY NetworkId, LocationId",
+      "paramSql": "SELECT CAST(990002 AS BIGINT) AS NetworkId, 1 AS LocationId, N'New net' AS NetworkName, N'admin@example.invalid' AS UpdatedBy\n     UNION ALL SELECT 990002, 2, NULL, NULL UNION ALL SELECT 347087, 2, N'dup', N'x' UNION ALL SELECT 990003, 1, REPLICATE(N'n', 200), REPLICATE(N'b', 256)"
+    },
+    {
+      "seed": "INSERT INTO dbo.WN_GWN_NetworkLocations (NetworkId, LocationId, NetworkName, UpdatedBy, UpdatedAt) VALUES\n (990001, 1, N'Seed net', N'seed', '2026-12-01 10:00'), (990001, 4, N'Seed net', NULL, '2026-12-01 10:00');\nINSERT INTO dbo.WN_GWN_ClientAliases (Mac, Alias, UpdatedBy, UpdatedAt) VALUES\n ('AA:BB:CC:DD:EE:01', N'Front desk PC', N'seed', '2026-12-01 10:00'), ('aa:bb:cc:dd:ee:02', N'Printer', NULL, '2026-12-02 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog ON;\nINSERT INTO dbo.WN_GWN_ActionLog (Id, NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CreatedAt) VALUES\n (990001, 347087, N'block', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, NULL, '2026-12-10 10:00'),\n (990002, 990001, N'reboot', N'AP-1', NULL, NULL, 0, N'timeout', '2026-12-11 10:00'),\n (990003, 347087, N'unblock', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, N'ok', '2026-12-12 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog OFF;",
+      "name": "GwnRepository.GetAliasesAsync: WN_GWN_ClientAliases_GetAll",
+      "old": {
+        "sql": "SELECT Mac, Alias FROM dbo.WN_GWN_ClientAliases WITH (NOLOCK);"
+      },
+      "new": {
+        "proc": "dbo.WN_GWN_ClientAliases_GetAll"
+      }
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "seed": "INSERT INTO dbo.WN_GWN_NetworkLocations (NetworkId, LocationId, NetworkName, UpdatedBy, UpdatedAt) VALUES\n (990001, 1, N'Seed net', N'seed', '2026-12-01 10:00'), (990001, 4, N'Seed net', NULL, '2026-12-01 10:00');\nINSERT INTO dbo.WN_GWN_ClientAliases (Mac, Alias, UpdatedBy, UpdatedAt) VALUES\n ('AA:BB:CC:DD:EE:01', N'Front desk PC', N'seed', '2026-12-01 10:00'), ('aa:bb:cc:dd:ee:02', N'Printer', NULL, '2026-12-02 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog ON;\nINSERT INTO dbo.WN_GWN_ActionLog (Id, NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CreatedAt) VALUES\n (990001, 347087, N'block', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, NULL, '2026-12-10 10:00'),\n (990002, 990001, N'reboot', N'AP-1', NULL, NULL, 0, N'timeout', '2026-12-11 10:00'),\n (990003, 347087, N'unblock', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, N'ok', '2026-12-12 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog OFF;",
+      "name": "GwnRepository.SetAliasAsync (alias exists): WN_GWN_ClientAliases_Set",
+      "old": {
+        "sql": "\n                UPDATE dbo.WN_GWN_ClientAliases SET Alias = @Alias, UpdatedBy = @By, UpdatedAt = SYSUTCDATETIME() WHERE Mac = @Mac;\n                IF @@ROWCOUNT = 0\n                    INSERT INTO dbo.WN_GWN_ClientAliases (Mac, Alias, UpdatedBy, UpdatedAt) VALUES (@Mac, @Alias, @By, SYSUTCDATETIME());"
+      },
+      "new": {
+        "proc": "dbo.WN_GWN_ClientAliases_Set"
+      },
+      "params": {
+        "Mac": "Char(17)",
+        "Alias": "NVarChar(100)",
+        "By": "NVarChar(256)"
+      },
+      "snapshot": "SELECT Mac, Alias, UpdatedBy, CASE WHEN UpdatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, UpdatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedAt FROM dbo.WN_GWN_ClientAliases ORDER BY Mac",
+      "paramSql": "SELECT 'AA:BB:CC:DD:EE:01' AS Mac, N'Reception PC' AS Alias, N'admin@example.invalid' AS [By] UNION ALL SELECT 'AA:BB:CC:DD:EE:02', N'Printer 2', NULL"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "seed": "INSERT INTO dbo.WN_GWN_NetworkLocations (NetworkId, LocationId, NetworkName, UpdatedBy, UpdatedAt) VALUES\n (990001, 1, N'Seed net', N'seed', '2026-12-01 10:00'), (990001, 4, N'Seed net', NULL, '2026-12-01 10:00');\nINSERT INTO dbo.WN_GWN_ClientAliases (Mac, Alias, UpdatedBy, UpdatedAt) VALUES\n ('AA:BB:CC:DD:EE:01', N'Front desk PC', N'seed', '2026-12-01 10:00'), ('aa:bb:cc:dd:ee:02', N'Printer', NULL, '2026-12-02 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog ON;\nINSERT INTO dbo.WN_GWN_ActionLog (Id, NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CreatedAt) VALUES\n (990001, 347087, N'block', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, NULL, '2026-12-10 10:00'),\n (990002, 990001, N'reboot', N'AP-1', NULL, NULL, 0, N'timeout', '2026-12-11 10:00'),\n (990003, 347087, N'unblock', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, N'ok', '2026-12-12 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog OFF;",
+      "name": "GwnRepository.SetAliasAsync (alias new): WN_GWN_ClientAliases_Set",
+      "old": {
+        "sql": "\n                UPDATE dbo.WN_GWN_ClientAliases SET Alias = @Alias, UpdatedBy = @By, UpdatedAt = SYSUTCDATETIME() WHERE Mac = @Mac;\n                IF @@ROWCOUNT = 0\n                    INSERT INTO dbo.WN_GWN_ClientAliases (Mac, Alias, UpdatedBy, UpdatedAt) VALUES (@Mac, @Alias, @By, SYSUTCDATETIME());"
+      },
+      "new": {
+        "proc": "dbo.WN_GWN_ClientAliases_Set"
+      },
+      "params": {
+        "Mac": "Char(17)",
+        "Alias": "NVarChar(100)",
+        "By": "NVarChar(256)"
+      },
+      "snapshot": "SELECT Mac, Alias, UpdatedBy, CASE WHEN UpdatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, UpdatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedAt FROM dbo.WN_GWN_ClientAliases ORDER BY Mac",
+      "paramSql": "SELECT '11:22:33:44:55:66' AS Mac, N'Laptop' AS Alias, N'admin@example.invalid' AS [By] UNION ALL SELECT '11:22:33:44:55:67', N'', NULL"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "seed": "INSERT INTO dbo.WN_GWN_NetworkLocations (NetworkId, LocationId, NetworkName, UpdatedBy, UpdatedAt) VALUES\n (990001, 1, N'Seed net', N'seed', '2026-12-01 10:00'), (990001, 4, N'Seed net', NULL, '2026-12-01 10:00');\nINSERT INTO dbo.WN_GWN_ClientAliases (Mac, Alias, UpdatedBy, UpdatedAt) VALUES\n ('AA:BB:CC:DD:EE:01', N'Front desk PC', N'seed', '2026-12-01 10:00'), ('aa:bb:cc:dd:ee:02', N'Printer', NULL, '2026-12-02 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog ON;\nINSERT INTO dbo.WN_GWN_ActionLog (Id, NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CreatedAt) VALUES\n (990001, 347087, N'block', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, NULL, '2026-12-10 10:00'),\n (990002, 990001, N'reboot', N'AP-1', NULL, NULL, 0, N'timeout', '2026-12-11 10:00'),\n (990003, 347087, N'unblock', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, N'ok', '2026-12-12 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog OFF;",
+      "name": "GwnRepository.DeleteAliasAsync: WN_GWN_ClientAliases_Delete",
+      "old": {
+        "sql": "DELETE FROM dbo.WN_GWN_ClientAliases WHERE Mac = @Mac;"
+      },
+      "new": {
+        "proc": "dbo.WN_GWN_ClientAliases_Delete"
+      },
+      "params": {
+        "Mac": "Char(17)"
+      },
+      "snapshot": "SELECT Mac, Alias, UpdatedBy, CASE WHEN UpdatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, UpdatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedAt FROM dbo.WN_GWN_ClientAliases ORDER BY Mac",
+      "paramSql": "SELECT 'AA:BB:CC:DD:EE:01' AS Mac UNION ALL SELECT 'AA:BB:CC:DD:EE:02' UNION ALL SELECT '00:00:00:00:00:00'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "seed": "INSERT INTO dbo.WN_GWN_NetworkLocations (NetworkId, LocationId, NetworkName, UpdatedBy, UpdatedAt) VALUES\n (990001, 1, N'Seed net', N'seed', '2026-12-01 10:00'), (990001, 4, N'Seed net', NULL, '2026-12-01 10:00');\nINSERT INTO dbo.WN_GWN_ClientAliases (Mac, Alias, UpdatedBy, UpdatedAt) VALUES\n ('AA:BB:CC:DD:EE:01', N'Front desk PC', N'seed', '2026-12-01 10:00'), ('aa:bb:cc:dd:ee:02', N'Printer', NULL, '2026-12-02 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog ON;\nINSERT INTO dbo.WN_GWN_ActionLog (Id, NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CreatedAt) VALUES\n (990001, 347087, N'block', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, NULL, '2026-12-10 10:00'),\n (990002, 990001, N'reboot', N'AP-1', NULL, NULL, 0, N'timeout', '2026-12-11 10:00'),\n (990003, 347087, N'unblock', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, N'ok', '2026-12-12 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog OFF;",
+      "name": "GwnRepository.AddActionAsync: WN_GWN_ActionLog_Insert",
+      "old": {
+        "sql": "\n                INSERT INTO dbo.WN_GWN_ActionLog (NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message)\n                VALUES (@NetworkId, @Action, @Target, @ByEmail, @ByUserId, @Ok, @Message);"
+      },
+      "new": {
+        "proc": "dbo.WN_GWN_ActionLog_Insert"
+      },
+      "params": {
+        "NetworkId": "BigInt",
+        "Action": "NVarChar(30)",
+        "Target": "NVarChar(64)",
+        "ByEmail": "NVarChar(256)",
+        "ByUserId": "Int",
+        "Ok": "Bit",
+        "Message": "NVarChar(500)"
+      },
+      "snapshot": "SELECT NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CASE WHEN CreatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, CreatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedAt FROM dbo.WN_GWN_ActionLog ORDER BY NetworkId, Action, Target, Ok",
+      "paramSql": "SELECT CAST(347087 AS BIGINT) AS NetworkId, N'block' AS Action, N'AA:BB:CC:DD:EE:09' AS Target, N'a@example.invalid' AS ByEmail, 34 AS ByUserId, CAST(1 AS BIT) AS Ok, CAST(NULL AS NVARCHAR(500)) AS Message\n     UNION ALL SELECT 990001, N'reboot', N'AP-2', NULL, NULL, 0, N'device offline' UNION ALL SELECT 1, REPLICATE(N'a', 30), REPLICATE(N't', 64), NULL, NULL, 1, REPLICATE(N'm', 500)"
+    },
+    {
+      "seed": "INSERT INTO dbo.WN_GWN_NetworkLocations (NetworkId, LocationId, NetworkName, UpdatedBy, UpdatedAt) VALUES\n (990001, 1, N'Seed net', N'seed', '2026-12-01 10:00'), (990001, 4, N'Seed net', NULL, '2026-12-01 10:00');\nINSERT INTO dbo.WN_GWN_ClientAliases (Mac, Alias, UpdatedBy, UpdatedAt) VALUES\n ('AA:BB:CC:DD:EE:01', N'Front desk PC', N'seed', '2026-12-01 10:00'), ('aa:bb:cc:dd:ee:02', N'Printer', NULL, '2026-12-02 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog ON;\nINSERT INTO dbo.WN_GWN_ActionLog (Id, NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CreatedAt) VALUES\n (990001, 347087, N'block', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, NULL, '2026-12-10 10:00'),\n (990002, 990001, N'reboot', N'AP-1', NULL, NULL, 0, N'timeout', '2026-12-11 10:00'),\n (990003, 347087, N'unblock', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, N'ok', '2026-12-12 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog OFF;",
+      "name": "GwnRepository.GetActionsAsync (every network): WN_GWN_ActionLog_GetList",
+      "ordered": true,
+      "old": {
+        "sql": "\n                SELECT TOP (@Top) Id, NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CreatedAt\n                  FROM dbo.WN_GWN_ActionLog WITH (NOLOCK)\n                 WHERE @NetworkId IS NULL OR NetworkId = @NetworkId\n                 ORDER BY Id DESC;"
+      },
+      "new": {
+        "proc": "dbo.WN_GWN_ActionLog_GetList"
+      },
+      "params": {
+        "Top": "Int",
+        "NetworkId": "BigInt"
+      },
+      "paramSql": "SELECT 500 AS [Top], CAST(NULL AS BIGINT) AS NetworkId UNION ALL SELECT 2, NULL UNION ALL SELECT 1, NULL"
+    },
+    {
+      "seed": "INSERT INTO dbo.WN_GWN_NetworkLocations (NetworkId, LocationId, NetworkName, UpdatedBy, UpdatedAt) VALUES\n (990001, 1, N'Seed net', N'seed', '2026-12-01 10:00'), (990001, 4, N'Seed net', NULL, '2026-12-01 10:00');\nINSERT INTO dbo.WN_GWN_ClientAliases (Mac, Alias, UpdatedBy, UpdatedAt) VALUES\n ('AA:BB:CC:DD:EE:01', N'Front desk PC', N'seed', '2026-12-01 10:00'), ('aa:bb:cc:dd:ee:02', N'Printer', NULL, '2026-12-02 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog ON;\nINSERT INTO dbo.WN_GWN_ActionLog (Id, NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CreatedAt) VALUES\n (990001, 347087, N'block', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, NULL, '2026-12-10 10:00'),\n (990002, 990001, N'reboot', N'AP-1', NULL, NULL, 0, N'timeout', '2026-12-11 10:00'),\n (990003, 347087, N'unblock', N'AA:BB:CC:DD:EE:01', N'seed@example.invalid', 34, 1, N'ok', '2026-12-12 10:00');\nSET IDENTITY_INSERT dbo.WN_GWN_ActionLog OFF;",
+      "name": "GwnRepository.GetActionsAsync (one network): WN_GWN_ActionLog_GetList",
+      "ordered": true,
+      "old": {
+        "sql": "\n                SELECT TOP (@Top) Id, NetworkId, Action, Target, ByEmail, ByUserId, Ok, Message, CreatedAt\n                  FROM dbo.WN_GWN_ActionLog WITH (NOLOCK)\n                 WHERE @NetworkId IS NULL OR NetworkId = @NetworkId\n                 ORDER BY Id DESC;"
+      },
+      "new": {
+        "proc": "dbo.WN_GWN_ActionLog_GetList"
+      },
+      "params": {
+        "Top": "Int",
+        "NetworkId": "BigInt"
+      },
+      "paramSql": "SELECT 500 AS [Top], CAST(347087 AS BIGINT) AS NetworkId UNION ALL SELECT 1, 347087 UNION ALL SELECT 50, 990001 UNION ALL SELECT 50, -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "QuotationRoomsRepository.SaveAsync (room): WN_QuotationRooms_Insert",
+      "ignoreColumns": [
+        "Id"
+      ],
+      "old": {
+        "sql": "INSERT INTO dbo.WN_QuotationRooms (QuotationId, SortOrder, SpaceId, OfferingTypeId, Seats, PerSeatPrice, MonthlyPrice,\n                        MaxDiscountPercent, DiscountType, DiscountValue, SecurityDeposit)\n                    OUTPUT INSERTED.Id\n                    VALUES (@Q, @Sort, @Space, @Off, @Seats, @PSP, @MP, @Cap, @DT, @DV, @SD)"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationRooms_Insert"
+      },
+      "params": {
+        "Q": "Int",
+        "Sort": "Int",
+        "Space": "Int",
+        "Off": "Int",
+        "Seats": "Int",
+        "PSP": "Decimal",
+        "MP": "Decimal",
+        "Cap": "Decimal",
+        "DT": "NVarChar(20)",
+        "DV": "Decimal",
+        "SD": "Decimal"
+      },
+      "snapshot": "SELECT QuotationId, SortOrder, SpaceId, OfferingTypeId, Seats, PerSeatPrice, MonthlyPrice, MaxDiscountPercent, DiscountType, DiscountValue, SecurityDeposit FROM dbo.WN_QuotationRooms ORDER BY QuotationId, SortOrder",
+      "paramSql": "SELECT 529 AS Q, 1 AS Sort, 110 AS Space, CAST(NULL AS INT) AS [Off], 4 AS Seats, CAST(12500.555 AS DECIMAL(28,6)) AS PSP, CAST(50002.225 AS DECIMAL(28,6)) AS MP, CAST(12.34567 AS DECIMAL(28,6)) AS Cap, N'Percentage' AS DT, CAST(5.123456 AS DECIMAL(28,6)) AS DV, CAST(100000 AS DECIMAL(28,6)) AS SD\n     UNION ALL SELECT 529, 2, 96, 1, 1, 0, 0, 0, NULL, NULL, 0 UNION ALL SELECT 291, 9, 96, NULL, 1, 1, 1, 1, NULL, NULL, 1 UNION ALL SELECT 291, 1, 82, NULL, 1, 1, 1, 1, NULL, NULL, 1"
+    },
+    {
+      "name": "QuotationRoomsRepository.GetAsync: WN_QuotationRooms_GetByQuotation",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT r.Id, r.SortOrder, r.SpaceId, s.Name, s.Code, r.OfferingTypeId, r.Seats, r.PerSeatPrice, r.MonthlyPrice,\n                    r.MaxDiscountPercent, r.DiscountType, r.DiscountValue, r.SecurityDeposit\n                FROM dbo.WN_QuotationRooms r WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = r.SpaceId\n                WHERE r.QuotationId = @Id ORDER BY r.SortOrder"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationRooms_GetByQuotation"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "paramSql": "SELECT 291 AS Id UNION ALL SELECT 290 UNION ALL SELECT 288 UNION ALL SELECT 529 UNION ALL SELECT -1 UNION ALL SELECT * FROM (SELECT DISTINCT TOP 3 QuotationId FROM dbo.WN_QuotationRooms ORDER BY QuotationId) x"
+    },
+    {
+      "name": "QuotationRoomsRepository.GetRowsAsync: WN_QuotationRoomSchedule_GetByQuotation",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT s.QuotationRoomId, s.RowNo, s.PeriodStart, s.PeriodEnd, s.MonthFraction, s.MonthlyRent, s.ServiceCharge, s.RoomRent,\n                    s.DiscountType, s.DiscountValue, s.DiscountAmount, s.OfferDiscount, s.RentAfterDiscount, s.Tax, s.SecurityDeposit, s.Total\n                FROM dbo.WN_QuotationRoomSchedule s WITH (NOLOCK)\n                JOIN dbo.WN_QuotationRooms r WITH (NOLOCK) ON r.Id = s.QuotationRoomId\n                WHERE r.QuotationId = @Id ORDER BY s.QuotationRoomId, s.RowNo"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationRoomSchedule_GetByQuotation"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "paramSql": "SELECT 291 AS Id UNION ALL SELECT 290 UNION ALL SELECT 288 UNION ALL SELECT 529 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "QuotationRoomsRepository.ReplaceRoomsAsync (room): WN_QuotationRooms_SetDiscountBySpace",
+      "old": {
+        "sql": "UPDATE dbo.WN_QuotationRooms SET DiscountType = @DT, DiscountValue = @DV, SecurityDeposit = @SD\n                    OUTPUT INSERTED.Id WHERE QuotationId = @Q AND SpaceId = @Space"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationRooms_SetDiscountBySpace"
+      },
+      "params": {
+        "DT": "NVarChar(20)",
+        "DV": "Decimal",
+        "SD": "Decimal",
+        "Q": "Int",
+        "Space": "Int"
+      },
+      "snapshot": "SELECT QuotationId, SortOrder, SpaceId, OfferingTypeId, Seats, PerSeatPrice, MonthlyPrice, MaxDiscountPercent, DiscountType, DiscountValue, SecurityDeposit FROM dbo.WN_QuotationRooms ORDER BY QuotationId, SortOrder",
+      "paramSql": "SELECT N'Amount' AS DT, CAST(1500.12345 AS DECIMAL(28,6)) AS DV, CAST(25000.005 AS DECIMAL(28,6)) AS SD, 291 AS Q, 96 AS Space\n     UNION ALL SELECT NULL, NULL, 0, 290, 117 UNION ALL SELECT N'Amount', 1, 1, 291, 999999"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "QuotationRoomsRepository.ReplaceRoomsAsync (old rows): WN_QuotationRoomSchedule_DeleteByRoom",
+      "old": {
+        "sql": "DELETE FROM dbo.WN_QuotationRoomSchedule WHERE QuotationRoomId = @R"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationRoomSchedule_DeleteByRoom"
+      },
+      "params": {
+        "R": "Int"
+      },
+      "snapshot": "SELECT QuotationRoomId, COUNT(*) AS n, SUM(Total) AS t FROM dbo.WN_QuotationRoomSchedule GROUP BY QuotationRoomId ORDER BY QuotationRoomId",
+      "paramSql": "SELECT 12 AS R UNION ALL SELECT 9 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "QuotationRoomsRepository.InsertRowsAsync: WN_QuotationRoomSchedule_Insert",
+      "old": {
+        "sql": "INSERT INTO dbo.WN_QuotationRoomSchedule (QuotationRoomId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent,\n                        ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total)\n                    VALUES (@R, @RowNo, @PS, @PE, @F, @MR, @SC, @RR, @DT, @DV, @DA, @OD, @RAD, @Tax, @SD, @Tot)"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationRoomSchedule_Insert"
+      },
+      "params": {
+        "R": "Int",
+        "RowNo": "Int",
+        "PS": "Date",
+        "PE": "Date",
+        "F": "Decimal",
+        "MR": "Decimal",
+        "SC": "Decimal",
+        "RR": "Decimal",
+        "DT": "NVarChar(20)",
+        "DV": "Decimal",
+        "DA": "Decimal",
+        "OD": "Decimal",
+        "RAD": "Decimal",
+        "Tax": "Decimal",
+        "SD": "Decimal",
+        "Tot": "Decimal"
+      },
+      "snapshot": "SELECT QuotationRoomId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total FROM dbo.WN_QuotationRoomSchedule WHERE QuotationRoomId IN (12, 9) ORDER BY QuotationRoomId, RowNo",
+      "paramSql": "SELECT 12 AS R, 99 AS RowNo, CAST('2027-01-01' AS DATE) AS PS, CAST('2027-01-10' AS DATE) AS PE, CAST(0.3225806451 AS DECIMAL(28,10)) AS F, CAST(50000.005 AS DECIMAL(28,10)) AS MR, CAST(5000 AS DECIMAL(28,10)) AS SC, CAST(45000 AS DECIMAL(28,10)) AS RR, N'Percentage' AS DT, CAST(12.34567 AS DECIMAL(28,10)) AS DV, CAST(2903.225 AS DECIMAL(28,10)) AS DA, CAST(250.555 AS DECIMAL(28,10)) AS OD, CAST(26129.03 AS DECIMAL(28,10)) AS RAD, CAST(4180.645 AS DECIMAL(28,10)) AS Tax, CAST(NULL AS DECIMAL(28,10)) AS SD, CAST(30309.675 AS DECIMAL(28,10)) AS Tot\n     UNION ALL SELECT 12, 1, '2026-01-01', '2026-01-31', 1, 1, 1, 1, N'Amount', 0, 0, NULL, 1, 0, 100, 101 UNION ALL SELECT 9, 98, '2026-01-01', '2026-01-31', 1, 1, 1, 1, N'Amount', 0, 0, NULL, 1, 0, NULL, 1"
+    },
+    {
+      "seed": "UPDATE dbo.WN_BookingDetails SET SpaceId = 110 WHERE Id = 676;",
+      "name": "BookingRoomsRepository.IsHeldAsExtraRoomAsync: WN_BookingRooms_IsHeldAsExtraRoom",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Bookings b WITH (NOLOCK)\n                    JOIN dbo.WN_BookingRooms(NULL) br ON br.BookingId = b.Id\n                    WHERE br.SpaceId = @s AND br.SpaceId <> b.SpaceId AND b.IsDeleted = 0 AND b.BookingStatusId IN (1, 2, 5, 33)\n                      AND @from < br.EndDate AND @to > br.StartDate AND (@except IS NULL OR b.Id <> @except)) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRooms_IsHeldAsExtraRoom"
+      },
+      "params": {
+        "s": "Int",
+        "from": "DateTime2",
+        "to": "DateTime2",
+        "except": "Int"
+      },
+      "paramSql": "SELECT 110 AS s, CAST('2027-01-01' AS DATETIME2) AS [from], CAST('2027-02-01' AS DATETIME2) AS [to], CAST(NULL AS INT) AS [except]\n     UNION ALL SELECT 110, '2027-01-01', '2027-02-01', 583 UNION ALL SELECT 110, '2028-01-01', '2028-02-01', NULL UNION ALL SELECT 82, '2027-01-01', '2027-02-01', NULL\n     UNION ALL SELECT 110, '2026-11-09', '2026-11-10', NULL UNION ALL SELECT 110, '2027-11-09', '2027-11-11', 845"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomsRepository.RemoveOfferFromRoomRowsAsync (read): WN_BookingRoomSchedule_GetRowsForOfferRemoval",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT BookingDetailId, RowNo, MonthlyRent, DiscountType, DiscountValue, Tax, ISNULL(SecurityDeposit, 0) FROM dbo.WN_BookingRoomSchedule WHERE BookingId = @b ORDER BY BookingDetailId, RowNo"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomSchedule_GetRowsForOfferRemoval"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT 584 AS b UNION ALL SELECT 583 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "BookingRoomsRepository.RemoveOfferFromRoomRowsAsync (row): WN_BookingRoomSchedule_RemoveOffer",
+      "old": {
+        "sql": "UPDATE dbo.WN_BookingRoomSchedule SET DiscountAmount = @DA, RentAfterDiscount = @RAD, OfferDiscount = NULL,\n                            SecurityDeposit = @SD, Total = @Tot WHERE BookingDetailId = @d AND RowNo = @n"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomSchedule_RemoveOffer"
+      },
+      "params": {
+        "d": "Int",
+        "n": "Int",
+        "DA": "Decimal",
+        "RAD": "Decimal",
+        "SD": "Decimal",
+        "Tot": "Decimal"
+      },
+      "snapshot": "SELECT Id, BookingId, BookingDetailId, RowNo, DiscountAmount, RentAfterDiscount, OfferDiscount, SecurityDeposit, Total FROM dbo.WN_BookingRoomSchedule ORDER BY Id",
+      "paramSql": "SELECT 677 AS d, 2 AS n, CAST(5000.005 AS DECIMAL(28,6)) AS DA, CAST(39999.995 AS DECIMAL(28,6)) AS RAD, CAST(NULL AS DECIMAL(28,6)) AS SD, CAST(46400 AS DECIMAL(28,6)) AS Tot\n     UNION ALL SELECT 677, 1, 0, 45000, 100000.004, 152200 UNION ALL SELECT 676, 9, 1, 1, 1, 1"
+    },
+    {
+      "name": "CustomerOpeningBalanceRepository.GetCustomerAsync: WN_CustomerOpening_GetCustomer",
+      "old": {
+        "sql": "\n                SELECT cu.Id, cu.Code, cu.UserId,\n                       COALESCE((SELECT TOP 1 s.LocationId\n                                   FROM dbo.WN_Bookings b WITH (NOLOCK)\n                                   JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n                                  WHERE (b.CustomerCode = cu.Code OR (cu.UserId IS NOT NULL AND b.UserId = cu.UserId))\n                                    AND ISNULL(b.IsDeleted, 0) = 0\n                                  ORDER BY b.Id DESC),\n                                (SELECT u.LocationId FROM dbo.WN_Users u WITH (NOLOCK) WHERE u.Id = cu.UserId)) AS DefaultLocationId\n                  FROM dbo.WN_Customers cu WITH (NOLOCK)\n                 WHERE cu.Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_CustomerOpening_GetCustomer"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 6 Id AS id FROM dbo.WN_Customers ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 3 Id FROM dbo.WN_Customers ORDER BY Id) b UNION ALL SELECT -1"
+    },
+    {
+      "name": "CustomerOpeningBalanceRepository.GetLocationsAsync: WN_CustomerOpening_GetLocations",
+      "ordered": true,
+      "old": {
+        "sql": "\n                SELECT l.Id, CAST(l.Name AS NVARCHAR(200)) AS Name, l.CompanyId\n                  FROM dbo.WN_Locations l WITH (NOLOCK)\n                 WHERE l.CompanyId IS NOT NULL AND l.BranchId IS NOT NULL AND ISNULL(l.IsActive, 1) = 1\n                 ORDER BY l.Name"
+      },
+      "new": {
+        "proc": "dbo.WN_CustomerOpening_GetLocations"
+      }
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_CustomerOpeningEntries ON;\nINSERT INTO dbo.WN_CustomerOpeningEntries (Id, CustomerId, CustomerCode, LocationId, EntryDate, Description, EntryType, Amount, InvoiceId, FeeReceiptId, FeeReceiptIds, CashAccountId, CreatedById, CreatedOn, ReversedById, ReversedOn, ReversalVoucherId) VALUES\n (990001, 111, N'WN00111', 1, '2026-01-01', N'Opening fee', 'ServiceFee', 50000, 1534, NULL, NULL, NULL, 34, '2026-12-01 10:00', NULL, NULL, NULL),\n (990002, 111, N'WN00111', 1, '2026-01-02', N'Opening receipt', 'Receipt', 20000, NULL, 137, N'137,136', -11, 34, '2026-12-01 10:05', NULL, NULL, NULL),\n (990003, 111, N'WN00111', 2, '2026-01-03', N'Security', 'Security', 100000, 1533, NULL, NULL, NULL, 103, '2026-12-02 10:00', 34, '2026-12-03 10:00', 555),\n (990004, 110, N'WN00110', 1, '2026-02-01', N'Fee 2', 'ServiceFee', 1000, 1497, NULL, N'97,x,', NULL, 34, '2026-12-05 10:00', NULL, NULL, NULL),\n (990005, 110, NULL, 4, '2026-02-01', N'Security 2', 'Security', 500, 1534, NULL, NULL, NULL, 34, '2026-12-05 11:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_CustomerOpeningEntries OFF;",
+      "name": "CustomerOpeningBalanceRepository.GetEntriesAsync: WN_CustomerOpeningEntries_GetByCustomer",
+      "ordered": true,
+      "old": {
+        "sql": "\n                    DECLARE @CancelledId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);\n                    SELECT e.Id, e.EntryDate, e.Description, e.EntryType, e.Amount, e.LocationId, CAST(l.Name AS NVARCHAR(200)) AS LocationName,\n                           e.InvoiceId, i.InvoiceNumber, LTRIM(RTRIM(os.Description)) AS InvoiceStatus,\n                           ISNULL(i.GrandTotal, 0) AS InvoiceGrandTotal, ISNULL(i.PaidTotal, 0) AS InvoicePaidTotal,\n                           CAST(CASE WHEN i.Id IS NOT NULL AND ISNULL(i.StatusId, 0) IN (5, 40, @CancelledId) THEN 1 ELSE 0 END AS BIT) AS InvoiceCancelled,\n                           CAST(CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_FeeReceipts fr WITH (NOLOCK) WHERE fr.InvoiceIdGUID = i.PublicId AND fr.Status = 1)\n                                     THEN 1 ELSE 0 END AS BIT) AS InvoiceHasActiveReceipts,\n                           (SELECT STRING_AGG(CAST(fr.Code AS NVARCHAR(MAX)), N', ') WITHIN GROUP (ORDER BY fr.Id)\n                              FROM dbo.WN_FeeReceipts fr WITH (NOLOCK)\n                             WHERE fr.Id IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(ISNULL(e.FeeReceiptIds, ''), ','))) AS ReceiptCodes,\n                           e.CashAccountId, LTRIM(RTRIM(a.Description)) AS CashAccountName,\n                           cb.Name AS CreatedBy, e.CreatedOn, e.ReversedOn, rb.Name AS ReversedBy, e.ReversalVoucherId\n                      FROM dbo.WN_CustomerOpeningEntries e WITH (NOLOCK)\n                      LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = e.LocationId\n                      LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = e.InvoiceId\n                      LEFT JOIN dbo.OrderStatus os WITH (NOLOCK) ON os.Id = i.StatusId\n                      LEFT JOIN dbo.AccountsCOA a WITH (NOLOCK) ON a.Id = e.CashAccountId\n                      LEFT JOIN dbo.WN_Users cb WITH (NOLOCK) ON cb.Id = e.CreatedById\n                      LEFT JOIN dbo.WN_Users rb WITH (NOLOCK) ON rb.Id = e.ReversedById\n                     WHERE e.CustomerId = @id\n                     ORDER BY e.EntryDate, e.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_CustomerOpeningEntries_GetByCustomer"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT 111 AS id UNION ALL SELECT 110 UNION ALL SELECT 109 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_CustomerOpeningEntries ON;\nINSERT INTO dbo.WN_CustomerOpeningEntries (Id, CustomerId, CustomerCode, LocationId, EntryDate, Description, EntryType, Amount, InvoiceId, FeeReceiptId, FeeReceiptIds, CashAccountId, CreatedById, CreatedOn, ReversedById, ReversedOn, ReversalVoucherId) VALUES\n (990001, 111, N'WN00111', 1, '2026-01-01', N'Opening fee', 'ServiceFee', 50000, 1534, NULL, NULL, NULL, 34, '2026-12-01 10:00', NULL, NULL, NULL),\n (990002, 111, N'WN00111', 1, '2026-01-02', N'Opening receipt', 'Receipt', 20000, NULL, 137, N'137,136', -11, 34, '2026-12-01 10:05', NULL, NULL, NULL),\n (990003, 111, N'WN00111', 2, '2026-01-03', N'Security', 'Security', 100000, 1533, NULL, NULL, NULL, 103, '2026-12-02 10:00', 34, '2026-12-03 10:00', 555),\n (990004, 110, N'WN00110', 1, '2026-02-01', N'Fee 2', 'ServiceFee', 1000, 1497, NULL, N'97,x,', NULL, 34, '2026-12-05 10:00', NULL, NULL, NULL),\n (990005, 110, NULL, 4, '2026-02-01', N'Security 2', 'Security', 500, 1534, NULL, NULL, NULL, 34, '2026-12-05 11:00', NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_CustomerOpeningEntries OFF;",
+      "name": "CustomerOpeningBalanceRepository.GetOpenInvoicesAsync: WN_CustomerOpeningEntries_GetOpenInvoices",
+      "ordered": true,
+      "old": {
+        "sql": "\n                    DECLARE @CancelledId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);\n                    SELECT i.Id AS InvoiceId, i.InvoiceNumber, e.EntryDate, e.Id AS EntryId,\n                           ROUND(i.GrandTotal, 2) - ROUND(i.PaidTotal, 2) AS Balance\n                      FROM dbo.WN_CustomerOpeningEntries e WITH (NOLOCK)\n                      JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = e.InvoiceId\n                     WHERE e.CustomerId = @id AND e.ReversedOn IS NULL AND e.EntryType IN ('ServiceFee', 'Security')\n                       AND ISNULL(i.StatusId, 0) NOT IN (5, 40, @CancelledId)\n                       AND ROUND(i.GrandTotal, 2) - ROUND(i.PaidTotal, 2) > 0\n                     ORDER BY e.EntryDate, e.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_CustomerOpeningEntries_GetOpenInvoices"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT 111 AS id UNION ALL SELECT 110 UNION ALL SELECT 109 UNION ALL SELECT -1"
+    },
+    {
+      "name": "ListFilterRepository.CountAllCustomersAsync (no search): WN_Customers_CountAll",
+      "old": {
+        "sql": "\nSELECT COUNT(*) FROM dbo.WN_Customers c\nWHERE (@Search IS NULL OR\n       c.FirstName LIKE '%' + @Search + '%' OR c.LastName LIKE '%' + @Search + '%' OR c.Company LIKE '%' + @Search + '%' OR\n       c.Email LIKE '%' + @Search + '%' OR c.Code LIKE '%' + @Search + '%' OR c.PhoneNumber LIKE '%' + @Search + '%' OR\n       c.NTN LIKE '%' + @Search + '%')"
+      },
+      "new": {
+        "proc": "dbo.WN_Customers_CountAll"
+      },
+      "params": {
+        "Search": "NVarChar(255)"
+      },
+      "paramSql": "SELECT CAST(NULL AS NVARCHAR(255)) AS Search"
+    },
+    {
+      "name": "ListFilterRepository.CountAllCustomersAsync (search): WN_Customers_CountAll",
+      "old": {
+        "sql": "\nSELECT COUNT(*) FROM dbo.WN_Customers c\nWHERE (@Search IS NULL OR\n       c.FirstName LIKE '%' + @Search + '%' OR c.LastName LIKE '%' + @Search + '%' OR c.Company LIKE '%' + @Search + '%' OR\n       c.Email LIKE '%' + @Search + '%' OR c.Code LIKE '%' + @Search + '%' OR c.PhoneNumber LIKE '%' + @Search + '%' OR\n       c.NTN LIKE '%' + @Search + '%')"
+      },
+      "new": {
+        "proc": "dbo.WN_Customers_CountAll"
+      },
+      "params": {
+        "Search": "NVarChar(255)"
+      },
+      "paramSql": "SELECT N'WN0011' AS Search UNION ALL SELECT N'a' UNION ALL SELECT N'' UNION ALL SELECT N'%' UNION ALL SELECT N'zzz-no-match' UNION ALL SELECT * FROM (SELECT TOP 2 LEFT(Company, 4) AS s FROM dbo.WN_Customers WHERE Company IS NOT NULL AND Company <> '' ORDER BY Id DESC) x"
+    },
+    {
+      "name": "ListFilterRepository.GetCustomersWithActiveBookingsAsync (every location): WN_Customers_GetWithActiveBookings",
+      "ordered": true,
+      "old": {
+        "sql": "\nSELECT c.Id, c.Code, c.Company, LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))) AS Name, c.Email\nFROM dbo.WN_Customers c\nWHERE EXISTS (\n    SELECT 1\n    FROM dbo.WN_Bookings b\n    LEFT JOIN dbo.WN_Spaces s ON s.Id = b.SpaceId\n    WHERE b.CustomerCode = c.Code\n      AND ISNULL(b.IsDeleted, 0) = 0\n      AND b.BookingStatusId IN (1, 2, 5, 33)\n      AND (b.EndOn IS NULL OR CAST(b.EndOn AS DATE) >= @Today)\n      AND (@LocationIds IS NULL OR s.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@LocationIds, ','))))\nORDER BY COALESCE(NULLIF(LTRIM(RTRIM(c.Company)), ''), NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Email)"
+      },
+      "new": {
+        "proc": "dbo.WN_Customers_GetWithActiveBookings"
+      },
+      "params": {
+        "Today": "Date",
+        "LocationIds": "NVarChar(4000)"
+      },
+      "paramSql": "SELECT CAST('2026-12-21' AS DATE) AS Today, CAST(NULL AS NVARCHAR(4000)) AS LocationIds UNION ALL SELECT '2027-06-01', NULL UNION ALL SELECT '2025-01-01', NULL"
+    },
+    {
+      "name": "ListFilterRepository.GetCustomersWithActiveBookingsAsync (some locations): WN_Customers_GetWithActiveBookings",
+      "ordered": true,
+      "old": {
+        "sql": "\nSELECT c.Id, c.Code, c.Company, LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))) AS Name, c.Email\nFROM dbo.WN_Customers c\nWHERE EXISTS (\n    SELECT 1\n    FROM dbo.WN_Bookings b\n    LEFT JOIN dbo.WN_Spaces s ON s.Id = b.SpaceId\n    WHERE b.CustomerCode = c.Code\n      AND ISNULL(b.IsDeleted, 0) = 0\n      AND b.BookingStatusId IN (1, 2, 5, 33)\n      AND (b.EndOn IS NULL OR CAST(b.EndOn AS DATE) >= @Today)\n      AND (@LocationIds IS NULL OR s.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@LocationIds, ','))))\nORDER BY COALESCE(NULLIF(LTRIM(RTRIM(c.Company)), ''), NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Email)"
+      },
+      "new": {
+        "proc": "dbo.WN_Customers_GetWithActiveBookings"
+      },
+      "params": {
+        "Today": "Date",
+        "LocationIds": "NVarChar(4000)"
+      },
+      "paramSql": "SELECT CAST('2026-12-21' AS DATE) AS Today, CAST(N'1' AS NVARCHAR(4000)) AS LocationIds UNION ALL SELECT '2026-12-21', N'2' UNION ALL SELECT '2026-12-21', N'1,2,4' UNION ALL SELECT '2026-12-21', N'-1' UNION ALL SELECT '2026-12-21', N''"
+    },
+    {
+      "name": "DiscountCapsRepository.GetLocationsAsync: WN_Locations_GetActiveIdName",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT Id, Name FROM dbo.WN_Locations WITH (NOLOCK) WHERE ISNULL(IsActive, 1) = 1 ORDER BY Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Locations_GetActiveIdName"
+      }
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "checkRollback": false,
+      "beforeEachSide": "EXEC sp_set_session_context N'AppUserId', NULL; EXEC sp_set_session_context N'AppUserEmail', NULL; EXEC sp_set_session_context N'SourceApp', NULL;",
+      "name": "DiscountCapsRepository / OffersRepository / ServiceSwitchRepository.SetAuditContextAsync: the existing WN_SessionContext_Set (rule 2)",
+      "old": {
+        "sql": "\n                    SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON;\n                    DECLARE @ResolvedId INT = NULL;\n                    IF @UserEmail IS NOT NULL SELECT TOP 1 @ResolvedId = Id FROM dbo.WN_Users WITH (NOLOCK) WHERE Email = @UserEmail;\n                    IF @ResolvedId IS NOT NULL EXEC sp_set_session_context @key = N'AppUserId', @value = @ResolvedId;\n                    IF @UserEmail IS NOT NULL EXEC sp_set_session_context @key = N'AppUserEmail', @value = @UserEmail;\n                    EXEC sp_set_session_context @key = N'SourceApp', @value = N'WebAPI';"
+      },
+      "new": {
+        "sql": "SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON; EXEC dbo.WN_SessionContext_Set @UserIdOrGuid = NULL, @UserEmail = @UserEmail;"
+      },
+      "params": {
+        "UserEmail": "NVarChar(256)"
+      },
+      "snapshot": "SELECT CAST(SESSION_CONTEXT(N'AppUserId') AS INT) AS AppUserId, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserId'), 'BaseType') AS NVARCHAR(30)) AS IdType, CAST(SESSION_CONTEXT(N'AppUserEmail') AS NVARCHAR(4000)) AS AppUserEmail, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserEmail'), 'BaseType') AS NVARCHAR(30)) AS EmailType, CAST(SESSION_CONTEXT(N'SourceApp') AS NVARCHAR(50)) AS SourceApp, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'SourceApp'), 'BaseType') AS NVARCHAR(30)) AS SourceType, SESSIONPROPERTY('QUOTED_IDENTIFIER') AS QuotedIdentifier, SESSIONPROPERTY('ANSI_NULLS') AS AnsiNulls",
+      "paramSql": "SELECT * FROM (SELECT TOP 3 Email AS UserEmail FROM dbo.WN_Users WHERE Email IS NOT NULL ORDER BY Id DESC) a UNION ALL SELECT CAST(NULL AS NVARCHAR(256)) UNION ALL SELECT N'not-a-user@example.invalid' UNION ALL SELECT N'12'"
+    }
+  ]
+}

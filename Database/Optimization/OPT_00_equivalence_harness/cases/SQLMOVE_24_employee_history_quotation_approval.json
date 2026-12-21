@@ -1,0 +1,268 @@
+// SQLMOVE_24 (Database/Optimization/SQLMOVE_24_employee_history_quotation_approval.sql): BookingEmployeeRepository.GetHistoryAsync (8 sources,
+// one batch on the old side) and QuotationApprovalRepository. old = cut out of the C#; new = the procedure. Writes compare the quotations
+// (and their audit rows) they touch; each side is rolled back.
+{
+  "cases": [
+    {
+      "name": "BookingEmployeeRepository.GetHistoryAsync (8 sources): WN_BookingEmployees_GetHistory",
+      "old": {
+        "sql": "SELECT p.PersonId, p.Name, p.IdNumber FROM dbo.WN_Persons p WITH (NOLOCK)\n                         WHERE p.PersonId IN (\n            SELECT ba.PersonId FROM dbo.WN_BookingAttendants ba WITH (NOLOCK) WHERE ba.BookingDetailId IN \n            (SELECT d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n               JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid WHERE b.Id = @B)\n            UNION\n            SELECT r.PersonId FROM dbo.WN_BookingEmployeeRequests r WITH (NOLOCK) WHERE r.BookingId = @B);\nSELECT m.PersonId, m.MachineID FROM dbo.WN_HIK_PersonMap m WITH (NOLOCK) WHERE m.PersonId IN (\n            SELECT ba.PersonId FROM dbo.WN_BookingAttendants ba WITH (NOLOCK) WHERE ba.BookingDetailId IN \n            (SELECT d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n               JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid WHERE b.Id = @B)\n            UNION\n            SELECT r.PersonId FROM dbo.WN_BookingEmployeeRequests r WITH (NOLOCK) WHERE r.BookingId = @B);\nSELECT r.PersonId, r.AddedAt, r.RemovedAt, u.Email AS AddedByEmail\n                          FROM dbo.WN_BookingEmployeeRequests r WITH (NOLOCK)\n                          LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = r.AddedByUserId\n                         WHERE r.BookingId = @B;\nSELECT a.ChangedAt, a.Operation, a.OldValues, a.NewValues, a.ChangedByUserEmail\n                          FROM dbo.WN_AuditLog a WITH (NOLOCK)\n                         WHERE a.EntityName = N'WN_BookingAttendants'\n                           AND ISJSON(COALESCE(a.NewValues, a.OldValues)) = 1\n                           AND TRY_CAST(JSON_VALUE(COALESCE(a.NewValues, a.OldValues), '$.BookingDetailId') AS INT) IN \n            (SELECT d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n               JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid WHERE b.Id = @B);\nSELECT a.ChangedAt, a.Operation, a.OldValues, a.NewValues, a.ChangedByUserEmail\n                          FROM dbo.WN_AuditLog a WITH (NOLOCK)\n                         WHERE a.EntityName = N'WN_AccessStatus'\n                           AND ISJSON(COALESCE(a.NewValues, a.OldValues)) = 1\n                           AND TRY_CAST(JSON_VALUE(COALESCE(a.NewValues, a.OldValues), '$.BookingDetailId') AS INT) IN \n            (SELECT d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n               JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid WHERE b.Id = @B);\nSELECT a.ChangedAt, a.RecordId, a.OldValues, a.NewValues, a.ChangedByUserEmail\n                          FROM dbo.WN_AuditLog a WITH (NOLOCK)\n                         WHERE a.EntityName = N'WN_Persons' AND a.Operation = 'U'\n                           AND a.RecordId IN (SELECT CAST(x.PersonId AS NVARCHAR(64)) FROM (\n            SELECT ba.PersonId FROM dbo.WN_BookingAttendants ba WITH (NOLOCK) WHERE ba.BookingDetailId IN \n            (SELECT d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n               JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid WHERE b.Id = @B)\n            UNION\n            SELECT r.PersonId FROM dbo.WN_BookingEmployeeRequests r WITH (NOLOCK) WHERE r.BookingId = @B) x);\nSELECT a.ChangedAt, a.EntityName, JSON_VALUE(a.NewValues, '$.employee_no') AS EmployeeNo,\n                                 JSON_VALUE(a.NewValues, '$.finger_no') AS FingerNo, a.ChangedByUserEmail\n                          FROM dbo.WN_AuditLog a WITH (NOLOCK)\n                         WHERE a.EntityName IN (N'WN_HIK_FpVault', N'WN_HIK_FaceVault') AND a.Operation IN ('I', 'U')\n                           AND JSON_VALUE(a.NewValues, '$.employee_no') IN\n                               (SELECT m.MachineID FROM dbo.WN_HIK_PersonMap m WITH (NOLOCK) WHERE m.PersonId IN (\n            SELECT ba.PersonId FROM dbo.WN_BookingAttendants ba WITH (NOLOCK) WHERE ba.BookingDetailId IN \n            (SELECT d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n               JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid WHERE b.Id = @B)\n            UNION\n            SELECT r.PersonId FROM dbo.WN_BookingEmployeeRequests r WITH (NOLOCK) WHERE r.BookingId = @B));\nSELECT k.Created_at, k.Employee_no, k.Card_no, u.Email AS ByEmail\n                          FROM dbo.WN_HIK_Cards k WITH (NOLOCK)\n                          LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = k.Created_by\n                         WHERE k.Created_at IS NOT NULL AND k.Employee_no IN\n                               (SELECT m.MachineID FROM dbo.WN_HIK_PersonMap m WITH (NOLOCK) WHERE m.PersonId IN (\n            SELECT ba.PersonId FROM dbo.WN_BookingAttendants ba WITH (NOLOCK) WHERE ba.BookingDetailId IN \n            (SELECT d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n               JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid WHERE b.Id = @B)\n            UNION\n            SELECT r.PersonId FROM dbo.WN_BookingEmployeeRequests r WITH (NOLOCK) WHERE r.BookingId = @B));"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEmployees_GetHistory"
+      },
+      "params": {
+        "B": "Int"
+      },
+      "paramSql": "SELECT 365 AS B UNION ALL SELECT 366 UNION ALL SELECT 487 UNION ALL SELECT 584 UNION ALL SELECT 583 UNION ALL SELECT 557 UNION ALL SELECT 592 UNION ALL SELECT -1"
+    },
+    {
+      "name": "QuotationApprovalRepository.GetInfoAsync: WN_Quotations_GetApprovalInfo",
+      "old": {
+        "sql": "SELECT q.Id, q.DiscountReason, q.ApprovalStatus, q.ApprovalManagerUserId, mu.Name AS ManagerName,\n                q.ApprovalSubmittedAt, q.ApprovalDecidedAt, q.ApprovalDecidedByUserId, q.ApprovalNote, q.LastReminderAt, q.CreatedById,\n                cu.Name AS ExecutiveName, s.LocationId,\n                (SELECT TOP 1 h.ByUserId FROM dbo.WN_QuotationHistory h WITH (NOLOCK)\n                   WHERE h.QuotationId = q.Id AND h.Action IN ('submitted', 'resubmitted') ORDER BY h.Id DESC) AS SubmittedByUserId\n            FROM dbo.WN_Quotations q WITH (NOLOCK)\n            LEFT JOIN dbo.WN_Users mu WITH (NOLOCK) ON mu.Id = q.ApprovalManagerUserId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = q.CreatedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE q.Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_GetApprovalInfo"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "paramSql": "SELECT x.Id FROM (VALUES (264), (270), (273), (275), (276), (277), (278), (279), (280), (290), (291), (529), (1), (-1)) x(Id)"
+    },
+    {
+      "name": "QuotationApprovalRepository.ListAsync (every manager, every location): WN_Quotations_ListApprovals",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT q.Id, q.DiscountReason, q.ApprovalStatus, q.ApprovalManagerUserId, mu.Name AS ManagerName,\n                q.ApprovalSubmittedAt, q.ApprovalDecidedAt, q.ApprovalDecidedByUserId, q.ApprovalNote, q.LastReminderAt, q.CreatedById,\n                cu.Name AS ExecutiveName, s.LocationId,\n                (SELECT TOP 1 h.ByUserId FROM dbo.WN_QuotationHistory h WITH (NOLOCK)\n                   WHERE h.QuotationId = q.Id AND h.Action IN ('submitted', 'resubmitted') ORDER BY h.Id DESC) AS SubmittedByUserId\n            FROM dbo.WN_Quotations q WITH (NOLOCK)\n            LEFT JOIN dbo.WN_Users mu WITH (NOLOCK) ON mu.Id = q.ApprovalManagerUserId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = q.CreatedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE q.ApprovalStatus IS NOT NULL AND q.ApprovalStatus <> 'NotSubmitted' ORDER BY ISNULL(q.ApprovalSubmittedAt, q.CreatedDate) DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_ListApprovals"
+      },
+      "params": {
+        "M": "Int",
+        "PendingOnly": "Bit",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(NULL AS INT) AS M, CAST(0 AS BIT) AS PendingOnly, CAST(NULL AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "name": "QuotationApprovalRepository.ListAsync (one manager): WN_Quotations_ListApprovals",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT q.Id, q.DiscountReason, q.ApprovalStatus, q.ApprovalManagerUserId, mu.Name AS ManagerName,\n                q.ApprovalSubmittedAt, q.ApprovalDecidedAt, q.ApprovalDecidedByUserId, q.ApprovalNote, q.LastReminderAt, q.CreatedById,\n                cu.Name AS ExecutiveName, s.LocationId,\n                (SELECT TOP 1 h.ByUserId FROM dbo.WN_QuotationHistory h WITH (NOLOCK)\n                   WHERE h.QuotationId = q.Id AND h.Action IN ('submitted', 'resubmitted') ORDER BY h.Id DESC) AS SubmittedByUserId\n            FROM dbo.WN_Quotations q WITH (NOLOCK)\n            LEFT JOIN dbo.WN_Users mu WITH (NOLOCK) ON mu.Id = q.ApprovalManagerUserId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = q.CreatedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE q.ApprovalStatus IS NOT NULL AND q.ApprovalStatus <> 'NotSubmitted' AND q.ApprovalManagerUserId = @M ORDER BY ISNULL(q.ApprovalSubmittedAt, q.CreatedDate) DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_ListApprovals"
+      },
+      "params": {
+        "M": "Int",
+        "PendingOnly": "Bit",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(82 AS INT) AS M, CAST(0 AS BIT) AS PendingOnly, CAST(NULL AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "name": "QuotationApprovalRepository.ListAsync (pending only): WN_Quotations_ListApprovals",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT q.Id, q.DiscountReason, q.ApprovalStatus, q.ApprovalManagerUserId, mu.Name AS ManagerName,\n                q.ApprovalSubmittedAt, q.ApprovalDecidedAt, q.ApprovalDecidedByUserId, q.ApprovalNote, q.LastReminderAt, q.CreatedById,\n                cu.Name AS ExecutiveName, s.LocationId,\n                (SELECT TOP 1 h.ByUserId FROM dbo.WN_QuotationHistory h WITH (NOLOCK)\n                   WHERE h.QuotationId = q.Id AND h.Action IN ('submitted', 'resubmitted') ORDER BY h.Id DESC) AS SubmittedByUserId\n            FROM dbo.WN_Quotations q WITH (NOLOCK)\n            LEFT JOIN dbo.WN_Users mu WITH (NOLOCK) ON mu.Id = q.ApprovalManagerUserId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = q.CreatedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE q.ApprovalStatus IS NOT NULL AND q.ApprovalStatus <> 'NotSubmitted' AND q.ApprovalStatus = 'PendingManager' ORDER BY ISNULL(q.ApprovalSubmittedAt, q.CreatedDate) DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_ListApprovals"
+      },
+      "params": {
+        "M": "Int",
+        "PendingOnly": "Bit",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(NULL AS INT) AS M, CAST(1 AS BIT) AS PendingOnly, CAST(NULL AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "name": "QuotationApprovalRepository.ListAsync (one manager, pending only): WN_Quotations_ListApprovals",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT q.Id, q.DiscountReason, q.ApprovalStatus, q.ApprovalManagerUserId, mu.Name AS ManagerName,\n                q.ApprovalSubmittedAt, q.ApprovalDecidedAt, q.ApprovalDecidedByUserId, q.ApprovalNote, q.LastReminderAt, q.CreatedById,\n                cu.Name AS ExecutiveName, s.LocationId,\n                (SELECT TOP 1 h.ByUserId FROM dbo.WN_QuotationHistory h WITH (NOLOCK)\n                   WHERE h.QuotationId = q.Id AND h.Action IN ('submitted', 'resubmitted') ORDER BY h.Id DESC) AS SubmittedByUserId\n            FROM dbo.WN_Quotations q WITH (NOLOCK)\n            LEFT JOIN dbo.WN_Users mu WITH (NOLOCK) ON mu.Id = q.ApprovalManagerUserId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = q.CreatedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE q.ApprovalStatus IS NOT NULL AND q.ApprovalStatus <> 'NotSubmitted' AND q.ApprovalStatus = 'PendingManager' AND q.ApprovalManagerUserId = @M ORDER BY ISNULL(q.ApprovalSubmittedAt, q.CreatedDate) DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_ListApprovals"
+      },
+      "params": {
+        "M": "Int",
+        "PendingOnly": "Bit",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(82 AS INT) AS M, CAST(1 AS BIT) AS PendingOnly, CAST(NULL AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "name": "QuotationApprovalRepository.ListAsync (one manager, locations 1,4): WN_Quotations_ListApprovals",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT q.Id, q.DiscountReason, q.ApprovalStatus, q.ApprovalManagerUserId, mu.Name AS ManagerName,\n                q.ApprovalSubmittedAt, q.ApprovalDecidedAt, q.ApprovalDecidedByUserId, q.ApprovalNote, q.LastReminderAt, q.CreatedById,\n                cu.Name AS ExecutiveName, s.LocationId,\n                (SELECT TOP 1 h.ByUserId FROM dbo.WN_QuotationHistory h WITH (NOLOCK)\n                   WHERE h.QuotationId = q.Id AND h.Action IN ('submitted', 'resubmitted') ORDER BY h.Id DESC) AS SubmittedByUserId\n            FROM dbo.WN_Quotations q WITH (NOLOCK)\n            LEFT JOIN dbo.WN_Users mu WITH (NOLOCK) ON mu.Id = q.ApprovalManagerUserId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = q.CreatedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE q.ApprovalStatus IS NOT NULL AND q.ApprovalStatus <> 'NotSubmitted' AND q.ApprovalManagerUserId = @M AND s.LocationId IN (1,4) ORDER BY ISNULL(q.ApprovalSubmittedAt, q.CreatedDate) DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_ListApprovals"
+      },
+      "params": {
+        "M": "Int",
+        "PendingOnly": "Bit",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(82 AS INT) AS M, CAST(0 AS BIT) AS PendingOnly, CAST('1,4' AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "name": "QuotationApprovalRepository.ListAsync (locations 4): WN_Quotations_ListApprovals",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT q.Id, q.DiscountReason, q.ApprovalStatus, q.ApprovalManagerUserId, mu.Name AS ManagerName,\n                q.ApprovalSubmittedAt, q.ApprovalDecidedAt, q.ApprovalDecidedByUserId, q.ApprovalNote, q.LastReminderAt, q.CreatedById,\n                cu.Name AS ExecutiveName, s.LocationId,\n                (SELECT TOP 1 h.ByUserId FROM dbo.WN_QuotationHistory h WITH (NOLOCK)\n                   WHERE h.QuotationId = q.Id AND h.Action IN ('submitted', 'resubmitted') ORDER BY h.Id DESC) AS SubmittedByUserId\n            FROM dbo.WN_Quotations q WITH (NOLOCK)\n            LEFT JOIN dbo.WN_Users mu WITH (NOLOCK) ON mu.Id = q.ApprovalManagerUserId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = q.CreatedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE q.ApprovalStatus IS NOT NULL AND q.ApprovalStatus <> 'NotSubmitted' AND s.LocationId IN (4) ORDER BY ISNULL(q.ApprovalSubmittedAt, q.CreatedDate) DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_ListApprovals"
+      },
+      "params": {
+        "M": "Int",
+        "PendingOnly": "Bit",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(NULL AS INT) AS M, CAST(0 AS BIT) AS PendingOnly, CAST('4' AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "name": "QuotationApprovalRepository.ListAsync (no locations): WN_Quotations_ListApprovals",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT q.Id, q.DiscountReason, q.ApprovalStatus, q.ApprovalManagerUserId, mu.Name AS ManagerName,\n                q.ApprovalSubmittedAt, q.ApprovalDecidedAt, q.ApprovalDecidedByUserId, q.ApprovalNote, q.LastReminderAt, q.CreatedById,\n                cu.Name AS ExecutiveName, s.LocationId,\n                (SELECT TOP 1 h.ByUserId FROM dbo.WN_QuotationHistory h WITH (NOLOCK)\n                   WHERE h.QuotationId = q.Id AND h.Action IN ('submitted', 'resubmitted') ORDER BY h.Id DESC) AS SubmittedByUserId\n            FROM dbo.WN_Quotations q WITH (NOLOCK)\n            LEFT JOIN dbo.WN_Users mu WITH (NOLOCK) ON mu.Id = q.ApprovalManagerUserId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = q.CreatedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE q.ApprovalStatus IS NOT NULL AND q.ApprovalStatus <> 'NotSubmitted' AND 1 = 0 ORDER BY ISNULL(q.ApprovalSubmittedAt, q.CreatedDate) DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_ListApprovals"
+      },
+      "params": {
+        "M": "Int",
+        "PendingOnly": "Bit",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(NULL AS INT) AS M, CAST(0 AS BIT) AS PendingOnly, CAST('-1' AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "name": "QuotationApprovalRepository.GetDueRemindersAsync: WN_Quotations_GetDueApprovalReminders",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT q.Id, q.DiscountReason, q.ApprovalStatus, q.ApprovalManagerUserId, mu.Name AS ManagerName,\n                q.ApprovalSubmittedAt, q.ApprovalDecidedAt, q.ApprovalDecidedByUserId, q.ApprovalNote, q.LastReminderAt, q.CreatedById,\n                cu.Name AS ExecutiveName, s.LocationId,\n                (SELECT TOP 1 h.ByUserId FROM dbo.WN_QuotationHistory h WITH (NOLOCK)\n                   WHERE h.QuotationId = q.Id AND h.Action IN ('submitted', 'resubmitted') ORDER BY h.Id DESC) AS SubmittedByUserId\n            FROM dbo.WN_Quotations q WITH (NOLOCK)\n            LEFT JOIN dbo.WN_Users mu WITH (NOLOCK) ON mu.Id = q.ApprovalManagerUserId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = q.CreatedById\n            LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE q.ApprovalStatus = 'PendingManager' AND ISNULL(q.LastReminderAt, q.ApprovalSubmittedAt) <= @Cut ORDER BY q.ApprovalSubmittedAt"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_GetDueApprovalReminders"
+      },
+      "params": {
+        "Cut": "DateTime2"
+      },
+      "paramSql": "SELECT CAST('2026-12-21T10:00:00' AS DATETIME2) AS Cut UNION ALL SELECT '2026-12-18T08:42:19' UNION ALL SELECT '2026-12-18T08:42:18' UNION ALL SELECT '2020-01-01'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "QuotationApprovalRepository.SetDiscountReasonAsync: WN_Quotations_SetDiscountReason",
+      "old": {
+        "sql": "UPDATE dbo.WN_Quotations SET DiscountReason = @R WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_SetDiscountReason"
+      },
+      "params": {
+        "R": "NVarChar(1000)",
+        "Id": "Int"
+      },
+      "snapshot": "SELECT Id, DiscountReason, ApprovalStatus, ApprovalManagerUserId, ApprovalSubmittedAt, ApprovalDecidedAt, ApprovalDecidedByUserId, ApprovalNote, LastReminderAt\n  FROM dbo.WN_Quotations WHERE Id IN (264, 270, 273, 275, 276, 277, 278, 279, 280, 290, 291, 529) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT CAST(N'harness reason' AS NVARCHAR(1000)) AS R, 280 AS Id UNION ALL SELECT NULL, 279 UNION ALL SELECT N'x', 529 UNION ALL SELECT N'y', -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "name": "QuotationApprovalRepository.MarkNotSubmittedAsync (count read): WN_Quotations_MarkApprovalNotSubmitted",
+      "old": {
+        "sql": "UPDATE dbo.WN_Quotations SET ApprovalStatus = 'NotSubmitted' WHERE Id = @Id AND ApprovalStatus IS NULL"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_MarkApprovalNotSubmitted"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "snapshot": "SELECT Id, DiscountReason, ApprovalStatus, ApprovalManagerUserId, ApprovalSubmittedAt, ApprovalDecidedAt, ApprovalDecidedByUserId, ApprovalNote, LastReminderAt\n  FROM dbo.WN_Quotations WHERE Id IN (264, 270, 273, 275, 276, 277, 278, 279, 280, 290, 291, 529) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 529 AS Id UNION ALL SELECT 291 UNION ALL SELECT 277 UNION ALL SELECT 280 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "name": "QuotationApprovalRepository.SubmitAsync (count read): WN_Quotations_SubmitForApproval",
+      "old": {
+        "sql": "UPDATE dbo.WN_Quotations SET ApprovalStatus = 'PendingManager', ApprovalManagerUserId = @M,\n                    ApprovalSubmittedAt = @Now, ApprovalDecidedAt = NULL, ApprovalDecidedByUserId = NULL, ApprovalNote = NULL, LastReminderAt = NULL\n                WHERE Id = @Id AND ISNULL(ApprovalStatus, '') <> 'PendingManager'"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_SubmitForApproval"
+      },
+      "params": {
+        "M": "Int",
+        "Now": "DateTime2",
+        "Id": "Int"
+      },
+      "snapshot": "SELECT Id, DiscountReason, ApprovalStatus, ApprovalManagerUserId, ApprovalSubmittedAt, ApprovalDecidedAt, ApprovalDecidedByUserId, ApprovalNote, LastReminderAt\n  FROM dbo.WN_Quotations WHERE Id IN (264, 270, 273, 275, 276, 277, 278, 279, 280, 290, 291, 529) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 82 AS M, CAST('2026-12-21T10:00:00' AS DATETIME2) AS Now, 280 AS Id UNION ALL SELECT 83, '2026-12-21T10:00:00', 278 UNION ALL SELECT 82, '2026-12-21T10:00:00', 270 UNION ALL SELECT 82, '2026-12-21T10:00:00', 529 UNION ALL SELECT 82, '2026-12-21T10:00:00', -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "name": "QuotationApprovalRepository.DecideAsync ('Approved' / 'SentBack', count read): WN_Quotations_DecideApproval",
+      "old": {
+        "sql": "UPDATE dbo.WN_Quotations SET ApprovalStatus = @S, ApprovalDecidedAt = @Now,\n                    ApprovalDecidedByUserId = @By, ApprovalNote = @Note\n                WHERE Id = @Id AND ApprovalStatus = 'PendingManager'"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_DecideApproval"
+      },
+      "params": {
+        "S": "VarChar(20)",
+        "Now": "DateTime2",
+        "By": "Int",
+        "Note": "NVarChar(1000)",
+        "Id": "Int"
+      },
+      "snapshot": "SELECT Id, DiscountReason, ApprovalStatus, ApprovalManagerUserId, ApprovalSubmittedAt, ApprovalDecidedAt, ApprovalDecidedByUserId, ApprovalNote, LastReminderAt\n  FROM dbo.WN_Quotations WHERE Id IN (264, 270, 273, 275, 276, 277, 278, 279, 280, 290, 291, 529) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT CAST('Approved' AS VARCHAR(20)) AS S, CAST('2026-12-21T10:00:00' AS DATETIME2) AS Now, 82 AS [By], CAST(NULL AS NVARCHAR(1000)) AS Note, 270 AS Id UNION ALL SELECT 'SentBack', '2026-12-21T10:00:00', 82, N'harness note', 273 UNION ALL SELECT 'Approved', '2026-12-21T10:00:00', 82, NULL, 280 UNION ALL SELECT 'SentBack', '2026-12-21T10:00:00', 82, N'n', -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "QuotationApprovalRepository.MarkRemindedAsync: WN_Quotations_MarkApprovalReminded",
+      "old": {
+        "sql": "UPDATE dbo.WN_Quotations SET LastReminderAt = @Now WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_MarkApprovalReminded"
+      },
+      "params": {
+        "Now": "DateTime2",
+        "Id": "Int"
+      },
+      "snapshot": "SELECT Id, DiscountReason, ApprovalStatus, ApprovalManagerUserId, ApprovalSubmittedAt, ApprovalDecidedAt, ApprovalDecidedByUserId, ApprovalNote, LastReminderAt\n  FROM dbo.WN_Quotations WHERE Id IN (264, 270, 273, 275, 276, 277, 278, 279, 280, 290, 291, 529) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT CAST('2026-12-21T10:00:00' AS DATETIME2) AS Now, 264 AS Id UNION ALL SELECT '2026-12-21T10:00:00', 275 UNION ALL SELECT '2026-12-21T10:00:00', -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "QuotationApprovalRepository.CopyReasonToNewVersionAsync: WN_Quotations_CopyDiscountReason",
+      "old": {
+        "sql": "UPDATE n SET n.DiscountReason = q.DiscountReason\n                FROM dbo.WN_Quotations n JOIN dbo.WN_Quotations q ON q.Id = @Src WHERE n.Id = @New"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_CopyDiscountReason"
+      },
+      "params": {
+        "Src": "Int",
+        "New": "Int"
+      },
+      "snapshot": "SELECT Id, DiscountReason, ApprovalStatus, ApprovalManagerUserId, ApprovalSubmittedAt, ApprovalDecidedAt, ApprovalDecidedByUserId, ApprovalNote, LastReminderAt\n  FROM dbo.WN_Quotations WHERE Id IN (264, 270, 273, 275, 276, 277, 278, 279, 280, 290, 291, 529) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "seed": "UPDATE dbo.WN_Quotations SET DiscountReason = N'harness copy' WHERE Id = 280;",
+      "paramSql": "SELECT 280 AS Src, 529 AS New UNION ALL SELECT 291, 279 UNION ALL SELECT -1, 278 UNION ALL SELECT 280, -1"
+    }
+  ]
+}

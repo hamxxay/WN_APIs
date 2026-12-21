@@ -1,0 +1,36 @@
+// SQLMOVE_30: the day-pass booking row, moved and fixed (OUTPUT ... INTO). old = the C# text with INTO added; new = the procedure.
+{
+  "cases": [
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "ignoreColumns": [
+        "Id",
+        "IdGUID"
+      ],
+      "name": "DayPassRepository.CreateAsync (booking row; old = the C# text with OUTPUT ... INTO, as the C# text cannot run: Msg 334): WN_Bookings_InsertDayPass",
+      "old": {
+        "sql": "DECLARE @new TABLE (Id INT, IdGUID UNIQUEIDENTIFIER);\nINSERT INTO dbo.WN_Bookings (BookingDate, CustomerCode, UserId, SpaceId, StartOn, EndOn, BookingStatusId, IsDeleted, CreatedById, CreatedOn,\n                        SubtotalAmount, TotalAmount, BillingPeriodMonths, ShiftType, Capacity, BookingKind, Notes,\n                        AccountReceivableId, RentAccountId, ServicesIncomeId, SalesTaxId, SecurityReceivedId, SecurityRecivedId)\n                    OUTPUT inserted.Id, inserted.IdGUID INTO @new\n                    SELECT SYSUTCDATETIME(), @cc, @u, s.Id, @bs, @be, 33, 0, @by, SYSDATETIME(),\n                        @sub, @tot, 1, @shift, @seats, N'DayPass', @note,\n                        COALESCE(s.AccountReceivableId, st.AccountReceivableId), COALESCE(s.RentAccountId, st.RentAccountId), COALESCE(s.ServicesIncomeId, st.ServicesIncomeId),\n                        COALESCE(s.SalesTaxId, st.SalesTaxId), COALESCE(s.SecurityReceivedId, st.SecurityReceivedId, s.SecurityRecivedId), COALESCE(s.SecurityReceivedId, st.SecurityReceivedId, s.SecurityRecivedId)\n                    FROM dbo.WN_Spaces s JOIN dbo.WN_SpaceTypes st ON st.Id = s.SpaceTypeId WHERE s.Id = @s;\nSELECT Id, IdGUID FROM @new;"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_InsertDayPass"
+      },
+      "params": {
+        "cc": "NVarChar(4000)",
+        "u": "Int",
+        "bs": "DateTime2",
+        "be": "DateTime2",
+        "by": "Int",
+        "sub": "Decimal(38,20)",
+        "tot": "Decimal(38,20)",
+        "shift": "NVarChar(4000)",
+        "seats": "Int",
+        "note": "NVarChar(MAX)",
+        "s": "Int"
+      },
+      "snapshot": "SELECT CustomerCode, UserId, SpaceId, StartOn, EndOn, BookingStatusId, IsDeleted, CreatedById, SubtotalAmount, TotalAmount, BillingPeriodMonths,\n  ShiftType, Capacity, BookingKind, Notes, AccountReceivableId, RentAccountId, ServicesIncomeId, SalesTaxId, SecurityReceivedId, SecurityRecivedId\n  FROM dbo.WN_Bookings WHERE BookingKind = N'DayPass' ORDER BY SpaceId, StartOn",
+      "paramSql": "SELECT * FROM (SELECT TOP 1 b.CustomerCode AS cc, b.UserId AS u, CAST('2026-12-22 09:00' AS DATETIME2) AS bs, CAST('2026-12-22 18:00' AS DATETIME2) AS be, b.UserId AS [by],\n      CAST(2500.125 AS DECIMAL(38,20)) AS sub, CAST(2900.145 AS DECIMAL(38,20)) AS tot, CAST(N'Morning' AS NVARCHAR(4000)) AS shift, 2 AS seats,\n      CAST(N'harness note' AS NVARCHAR(MAX)) AS note, 119 AS s FROM dbo.WN_Bookings b WHERE b.CustomerCode IS NOT NULL AND b.UserId IS NOT NULL ORDER BY b.Id DESC) t1\n    UNION ALL SELECT * FROM (SELECT TOP 1 b.CustomerCode AS cc, b.UserId AS u, CAST('2026-12-23 00:00' AS DATETIME2) AS bs, CAST('2026-12-23 23:59:59' AS DATETIME2) AS be, b.UserId AS [by], CAST(1000 AS DECIMAL(38,20)) AS sub, CAST(1160 AS DECIMAL(38,20)) AS tot, CAST(N'Full' AS NVARCHAR(4000)) AS shift, 1 AS seats, CAST(NULL AS NVARCHAR(MAX)) AS note, 76 AS s\n      FROM dbo.WN_Bookings b WHERE b.CustomerCode IS NOT NULL AND b.UserId IS NOT NULL ORDER BY b.Id) t2\n    UNION ALL SELECT N'x', 1, '2026-12-24', '2026-12-24', 1, 1, 1, N'Full', 1, NULL, -1"
+    }
+  ]
+}

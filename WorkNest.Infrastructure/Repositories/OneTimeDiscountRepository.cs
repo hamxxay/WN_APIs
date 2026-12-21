@@ -277,20 +277,7 @@ namespace WorkNest.Infrastructure.Repositories
             DateTime? latestInvPeriodEnd = null;
 
             // Combined invoice (CMB_02): the booking's invoices are counted by booking through the view (as WN_OneTimeDiscounts_Create).
-            string source = await InvoiceCoverageSql.SourceAsync(conn);
-            string metaSql = $@"
-                SELECT TOP 1
-                    CAST(b.StartOn AS DATE) AS StartOn,
-                    CAST(b.EndOn AS DATE)   AS EndOn,
-                    ISNULL(NULLIF(b.BillingPeriodMonths, 0), 1) AS BillingPeriodMonths,
-                    (SELECT COUNT(*) FROM {source} i WITH (NOLOCK)
-                     WHERE i.BookingId = b.Id AND i.InvoiceTypeId <> 7 AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) NOT IN (5, 40)) AS ExistingInvCount,
-                    (SELECT MAX(CAST(ISNULL(i.BillingPeriodEnd, i.DueOn) AS DATE)) FROM {source} i WITH (NOLOCK)
-                     WHERE i.BookingId = b.Id AND i.InvoiceTypeId <> 7 AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) NOT IN (5, 40)) AS LatestPeriodEnd
-                FROM dbo.WN_Bookings b WITH (NOLOCK)
-                WHERE b.Id = @BookingId;";
-
-            await using (var cmd = new SqlCommand(metaSql, conn))
+            await using (var cmd = new SqlCommand("dbo.WN_OneTimeDiscounts_GetBookingInvoiceMeta", conn) { CommandType = CommandType.StoredProcedure })
             {
                 cmd.Parameters.AddWithValue("@BookingId", bookingId);
                 await using var r = await cmd.ExecuteReaderAsync();

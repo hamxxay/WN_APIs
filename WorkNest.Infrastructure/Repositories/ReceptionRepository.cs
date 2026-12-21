@@ -7,9 +7,10 @@ using WorkNest.Application.Interfaces;
 namespace WorkNest.Infrastructure.Repositories
 {
     /// <summary>
-    /// Front desk (api/reception/*): plain reads of dbo.WN_Contacts / WN_Bookings / WN_Spaces / WN_Invoices, and the writes of the
-    /// columns script ROLE_01_receptionist adds. Column checks (COL_LENGTH) are cached for a minute, so the API notices the
-    /// script soon after it is run, no restart needed.
+    /// Front desk (api/reception/*): reads of dbo.WN_Contacts / WN_Bookings / WN_Spaces / WN_Invoices, and the writes of the
+    /// columns script ROLE_01_receptionist adds, through procedures (SQLMOVE_26). Column checks (COL_LENGTH, the set-up checks for check-in and
+    /// tour extras) are cached for a minute, so the API notices the script soon
+    /// after it is run, no restart needed.
     /// </summary>
     public class ReceptionRepository : IReceptionRepository
     {
@@ -29,6 +30,8 @@ namespace WorkNest.Infrastructure.Repositories
             await c.OpenAsync();
             return c;
         }
+
+        private static SqlCommand SP(string name, SqlConnection c) => new(name, c) { CommandType = CommandType.StoredProcedure };
 
         private async Task<bool> ColumnsExistAsync(params (string Table, string Column)[] columns)
         {
@@ -65,8 +68,6 @@ namespace WorkNest.Infrastructure.Repositories
         private static string? Csv(IReadOnlyList<int>? locations) =>
             locations == null ? null : (locations.Count == 0 ? "-1" : string.Join(",", locations));
 
-        private const string InLocations = "(@Locs IS NULL OR {0} IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@Locs, ',')))";
-
         private static void AddLocs(SqlCommand cmd, IReadOnlyList<int>? locations) =>
             cmd.Parameters.Add("@Locs", SqlDbType.NVarChar, -1).Value = (object?)Csv(locations) ?? DBNull.Value;
 
@@ -76,21 +77,9 @@ namespace WorkNest.Infrastructure.Repositories
 
         public async Task<List<ReceptionTourRow>> GetToursForDayAsync(IReadOnlyList<int>? locations, DateTime day)
         {
-            var withColumns = await HasTourColumnsAsync();
             await using var c = await OpenAsync();
-            var dayFilter = withColumns
-                ? "c.PreferredDate = @Day"
-                : "c.CreatedOn >= @Day AND c.CreatedOn < DATEADD(DAY, 1, @Day)";
-            // Own branches plus the inquiries without a branch, as the Tour Inquiries list.
-            var sql = $@"SELECT c.Id, c.PublicId, c.Name, c.PhoneNumber, c.Email, c.StatusId, l.Name AS LocationName,
-                       {(withColumns ? "c.PreferredDate, c.PreferredTime" : "CAST(NULL AS DATE) AS PreferredDate, CAST(NULL AS NVARCHAR(20)) AS PreferredTime")}
-                  FROM dbo.WN_Contacts c WITH (NOLOCK)
-                  LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = c.LocationId
-                 WHERE c.ContactType = N'book_tour'
-                   AND {dayFilter}
-                   AND (@Locs IS NULL OR c.LocationId IS NULL OR c.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@Locs, ',')))
-                 ORDER BY c.CreatedOn DESC";
-            await using var cmd = new SqlCommand(sql, c);
+            // Own branches plus the inquiries without a branch, as the Tour Inquiries list (dbo.WN_Reception_GetTours).
+            await using var cmd = SP("dbo.WN_Reception_GetTours", c);
             cmd.Parameters.Add("@Day", SqlDbType.DateTime2).Value = day.Date;
             AddLocs(cmd, locations);
             var list = new List<ReceptionTourRow>();
@@ -104,13 +93,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<List<ReceptionRoomRow>> GetMeetingRoomsAsync(IReadOnlyList<int>? locations)
         {
             await using var c = await OpenAsync();
-            var sql = $@"SELECT s.Id, s.Name, s.Capacity, s.LocationId, l.Name AS LocationName
-                  FROM dbo.WN_Spaces s WITH (NOLOCK)
-                  JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
-                  LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
-                 WHERE s.IsActive = 1 AND st.CategoryId = 2 AND {string.Format(InLocations, "s.LocationId")}
-                 ORDER BY l.Name, s.Name, s.Id";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Reception_GetMeetingRooms", c);
             AddLocs(cmd, locations);
             var list = new List<ReceptionRoomRow>();
             await using var r = await cmd.ExecuteReaderAsync();
@@ -118,15 +101,6 @@ namespace WorkNest.Infrastructure.Repositories
                 list.Add(new ReceptionRoomRow(Convert.ToInt32(r["Id"]), Str(r, "Name"), Int(r, "LocationId"), Str(r, "LocationName"), Int(r, "Capacity")));
             return list;
         }
-
-        private async Task<string> BookingSelectAsync() => $@"SELECT b.Id, b.SpaceId, s.Name AS SpaceName, s.LocationId, b.UserId, u.Name AS CustomerName,
-                       b.StartOn, b.EndOn, b.BookingStatusId, b.IsFree, cb.Name AS BookedBy,
-                       {(await HasCheckInColumnsAsync() ? "b.MeetingCheckedInAt AS CheckedInAt, b.MeetingCheckedOutAt AS CheckedOutAt" : "CAST(NULL AS DATETIME2) AS CheckedInAt, CAST(NULL AS DATETIME2) AS CheckedOutAt")}
-                  FROM dbo.WN_Bookings b WITH (NOLOCK)
-                  JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                  JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
-                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId
-                  LEFT JOIN dbo.WN_Users cb WITH (NOLOCK) ON cb.Id = b.CreatedById";
 
         private static ReceptionBookingRow ReadBooking(SqlDataReader r) =>
             new(Convert.ToInt32(r["Id"]), Convert.ToInt32(r["SpaceId"]), Str(r, "SpaceName"), Int(r, "LocationId"),
@@ -136,13 +110,8 @@ namespace WorkNest.Infrastructure.Repositories
 
         public async Task<List<ReceptionBookingRow>> GetMeetingBookingsAsync(IReadOnlyList<int>? locations, DateTime from, DateTime to)
         {
-            var select = await BookingSelectAsync();
             await using var c = await OpenAsync();
-            var sql = $@"{select}
-                 WHERE b.IsDeleted = 0 AND st.CategoryId = 2 AND b.BookingStatusId IN (1, 2, 5, 6, 33)
-                   AND b.StartOn < @To AND b.EndOn > @From AND {string.Format(InLocations, "s.LocationId")}
-                 ORDER BY b.StartOn, b.Id";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Reception_GetMeetingBookings", c);
             cmd.Parameters.Add("@From", SqlDbType.DateTime2).Value = from;
             cmd.Parameters.Add("@To", SqlDbType.DateTime2).Value = to;
             AddLocs(cmd, locations);
@@ -154,9 +123,8 @@ namespace WorkNest.Infrastructure.Repositories
 
         public async Task<ReceptionBookingRow?> GetMeetingBookingAsync(int bookingId)
         {
-            var select = await BookingSelectAsync();
             await using var c = await OpenAsync();
-            await using var cmd = new SqlCommand($"{select} WHERE b.Id = @Id AND b.IsDeleted = 0 AND st.CategoryId = 2", c);
+            await using var cmd = SP("dbo.WN_Reception_GetMeetingBooking", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = bookingId;
             await using var r = await cmd.ExecuteReaderAsync();
             return await r.ReadAsync() ? ReadBooking(r) : null;
@@ -166,16 +134,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var c = await OpenAsync();
             // The invoice's own location, else the location of its booked space.
-            var sql = $@"SELECT i.Id, i.InvoiceNumber, u.Name AS CustomerName, i.DueOn, i.BalanceDue
-                  FROM dbo.WN_Invoices i WITH (NOLOCK)
-                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = i.UserId
-                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
-                  LEFT JOIN dbo.WN_Spaces sp WITH (NOLOCK) ON sp.Id = b.SpaceId
-                 WHERE i.DueOn = @Day AND i.BalanceDue > 0 AND i.StatusId NOT IN (40, 62)
-                   AND ISNULL(i.ApprovalStatus, N'') <> N'PendingApproval'
-                   AND {string.Format(InLocations, "COALESCE(i.LocationId, sp.LocationId)")}
-                 ORDER BY i.Id";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Reception_GetInvoicesDue", c);
             cmd.Parameters.Add("@Day", SqlDbType.Date).Value = day.Date;
             AddLocs(cmd, locations);
             var list = new List<ReceptionInvoiceRow>();
@@ -191,8 +150,7 @@ namespace WorkNest.Infrastructure.Repositories
             if (!await HasCheckInColumnsAsync()) throw new ReceptionNotSetUpException();
             await using var c = await OpenAsync();
             // Only a confirmed booking that is not checked in yet.
-            await using var cmd = new SqlCommand(@"UPDATE dbo.WN_Bookings SET MeetingCheckedInAt = @At, MeetingCheckedInById = @By
-                 WHERE Id = @Id AND IsDeleted = 0 AND BookingStatusId = 33 AND MeetingCheckedInAt IS NULL", c);
+            await using var cmd = SP("dbo.WN_Bookings_SetMeetingCheckIn", c);   // returns the rows changed
             cmd.Parameters.Add("@At", SqlDbType.DateTime2).Value = at;
             cmd.Parameters.Add("@By", SqlDbType.Int).Value = (object?)byUserId ?? DBNull.Value;
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = bookingId;
@@ -203,8 +161,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             if (!await HasCheckInColumnsAsync()) throw new ReceptionNotSetUpException();
             await using var c = await OpenAsync();
-            await using var cmd = new SqlCommand(@"UPDATE dbo.WN_Bookings SET MeetingCheckedOutAt = @At, MeetingCheckedOutById = @By
-                 WHERE Id = @Id AND IsDeleted = 0 AND MeetingCheckedInAt IS NOT NULL AND MeetingCheckedOutAt IS NULL", c);
+            await using var cmd = SP("dbo.WN_Bookings_SetMeetingCheckOut", c);   // returns the rows changed
             cmd.Parameters.Add("@At", SqlDbType.DateTime2).Value = at;
             cmd.Parameters.Add("@By", SqlDbType.Int).Value = (object?)byUserId ?? DBNull.Value;
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = bookingId;
@@ -214,7 +171,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task SetBookingCreatorAsync(int bookingId, int staffUserId)
         {
             await using var c = await OpenAsync();
-            await using var cmd = new SqlCommand("UPDATE dbo.WN_Bookings SET CreatedById = @By WHERE Id = @Id AND IsFree = 1", c);
+            await using var cmd = SP("dbo.WN_Bookings_SetFreeBookingCreator", c);
             cmd.Parameters.Add("@By", SqlDbType.Int).Value = staffUserId;
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = bookingId;
             await cmd.ExecuteNonQueryAsync();
@@ -224,7 +181,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             if (!await HasTourColumnsAsync()) return false;
             await using var c = await OpenAsync();
-            await using var cmd = new SqlCommand(@"UPDATE dbo.WN_Contacts SET PreferredDate = @D, PreferredTime = @T, Company = @C, SpaceType = @S WHERE Id = @Id", c);
+            await using var cmd = SP("dbo.WN_Contacts_SaveTourExtras", c);   // returns the rows changed
             cmd.Parameters.Add("@D", SqlDbType.Date).Value = (object?)preferredDate?.Date ?? DBNull.Value;
             cmd.Parameters.Add("@T", SqlDbType.NVarChar, 20).Value = (object?)preferredTime ?? DBNull.Value;
             cmd.Parameters.Add("@C", SqlDbType.NVarChar, 200).Value = (object?)company ?? DBNull.Value;

@@ -28,21 +28,6 @@ namespace WorkNest.Infrastructure.Repositories
             return c;
         }
 
-        private static async Task<bool> HasAuditColumnsAsync(SqlConnection c, CancellationToken ct)
-        {
-            await using var cmd = new SqlCommand(
-                "SELECT CASE WHEN COL_LENGTH(N'dbo.WN_OfferingType', N'UpdatedBy') IS NOT NULL AND COL_LENGTH(N'dbo.WN_OfferingType', N'UpdatedAt') IS NOT NULL THEN 1 ELSE 0 END", c)
-            { CommandTimeout = CommandTimeoutSeconds };
-            return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) == 1;
-        }
-
-        private static string SelectSql(bool audit) => $@"
-            SELECT o.Id, o.Description, o.DiscountCap, ISNULL(o.Status, 1) AS Status, o.LocationId, l.Name AS LocationName,
-                   {(audit ? "o.UpdatedBy" : "CAST(NULL AS NVARCHAR(256))")} AS UpdatedBy,
-                   {(audit ? "o.UpdatedAt" : "CAST(NULL AS DATETIME2)")} AS UpdatedAt
-            FROM dbo.WN_OfferingType o WITH (NOLOCK)
-            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = o.LocationId";
-
         private static DiscountCapRow Map(SqlDataReader r) => new(
             r.GetInt32(r.GetOrdinal("Id")),
             r.IsDBNull(r.GetOrdinal("Description")) ? "" : r.GetString(r.GetOrdinal("Description")),
@@ -68,7 +53,7 @@ namespace WorkNest.Infrastructure.Repositories
             try
             {
                 await using var c = await OpenAsync(ct);
-                await using var cmd = new SqlCommand("SELECT Id, Name FROM dbo.WN_Locations WITH (NOLOCK) WHERE ISNULL(IsActive, 1) = 1 ORDER BY Id", c) { CommandTimeout = CommandTimeoutSeconds };
+                await using var cmd = new SqlCommand("dbo.WN_Locations_GetActiveIdName", c) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 var list = new List<(int, string)>();
                 while (await r.ReadAsync(ct)) list.Add((r.GetInt32(0), r.IsDBNull(1) ? "" : r.GetString(1)));
@@ -79,9 +64,8 @@ namespace WorkNest.Infrastructure.Repositories
 
         private static async Task<IReadOnlyList<DiscountCapRow>> ReadAsync(SqlConnection c, int? id, CancellationToken ct)
         {
-            var audit = await HasAuditColumnsAsync(c, ct);
-            await using var cmd = new SqlCommand(SelectSql(audit) + (id.HasValue ? " WHERE o.Id = @Id" : "") + " ORDER BY o.LocationId, o.Id", c) { CommandTimeout = CommandTimeoutSeconds };
-            if (id.HasValue) cmd.Parameters.Add("@Id", SqlDbType.Int).Value = id.Value;
+            await using var cmd = new SqlCommand("dbo.WN_OfferingType_GetDiscountCaps", c) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
+            cmd.Parameters.Add("@Id", SqlDbType.Int).Value = (object?)id ?? DBNull.Value;
             await using var r = await cmd.ExecuteReaderAsync(ct);
             var list = new List<DiscountCapRow>();
             while (await r.ReadAsync(ct)) list.Add(Map(r));
@@ -93,13 +77,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             try
             {
-                await using var cmd = new SqlCommand(@"
-                    SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON;
-                    DECLARE @ResolvedId INT = NULL;
-                    IF @UserEmail IS NOT NULL SELECT TOP 1 @ResolvedId = Id FROM dbo.WN_Users WITH (NOLOCK) WHERE Email = @UserEmail;
-                    IF @ResolvedId IS NOT NULL EXEC sp_set_session_context @key = N'AppUserId', @value = @ResolvedId;
-                    IF @UserEmail IS NOT NULL EXEC sp_set_session_context @key = N'AppUserEmail', @value = @UserEmail;
-                    EXEC sp_set_session_context @key = N'SourceApp', @value = N'WebAPI';", c);
+                await using var cmd = new SqlCommand("SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON; EXEC dbo.WN_SessionContext_Set @UserIdOrGuid = NULL, @UserEmail = @UserEmail;", c);
                 cmd.Parameters.Add("@UserEmail", SqlDbType.NVarChar, 256).Value = (object?)userEmail ?? DBNull.Value;
                 await cmd.ExecuteNonQueryAsync(ct);
             }
@@ -114,14 +92,11 @@ namespace WorkNest.Infrastructure.Repositories
                 await using var c = await OpenAsync(ct);
                 if ((await ReadAsync(c, id, ct)).Count == 0) return null;
                 await SetAuditContextAsync(c, userEmail, ct);
-                var audit = await HasAuditColumnsAsync(c, ct);
-                await using (var cmd = new SqlCommand(
-                    "UPDATE dbo.WN_OfferingType SET DiscountCap = @Cap" + (audit ? ", UpdatedBy = @By, UpdatedAt = SYSUTCDATETIME()" : "") + " WHERE Id = @Id", c)
-                { CommandTimeout = CommandTimeoutSeconds })
+                await using (var cmd = new SqlCommand("dbo.WN_OfferingType_SetDiscountCap", c) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds })
                 {
                     var p = cmd.Parameters.Add("@Cap", SqlDbType.Decimal); p.Precision = 5; p.Scale = 2; p.Value = discountCap;
                     cmd.Parameters.Add("@Id", SqlDbType.Int).Value = id;
-                    if (audit) cmd.Parameters.Add("@By", SqlDbType.NVarChar, 256).Value = (object?)userEmail ?? DBNull.Value;
+                    cmd.Parameters.Add("@By", SqlDbType.NVarChar, 256).Value = (object?)userEmail ?? DBNull.Value;
                     await cmd.ExecuteNonQueryAsync(ct);
                 }
                 return (await ReadAsync(c, id, ct)).FirstOrDefault();
