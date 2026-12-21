@@ -116,29 +116,11 @@ namespace WorkNest.API.Services
         /// <summary>Customer, location and balance of the paid invoice; null when it cannot be read (the alert still goes out).</summary>
         private async Task<InvoiceInfo?> LoadAsync(int invoiceId, CancellationToken ct)
         {
-            const string sql = @"
-                SELECT TOP 1 i.InvoiceNumber,
-                       ISNULL(i.CurrencyCode, 'PKR') AS CurrencyCode,
-                       ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0) AS Outstanding,
-                       l.Name AS LocationName,
-                       COALESCE(NULLIF(s.Name, ''), s.Code) AS SpaceName,
-                       COALESCE(cust.Name, NULLIF(u.Name, ''), NULLIF(u.Email, '')) AS CustomerName
-                  FROM dbo.WN_Invoices i WITH (NOLOCK)
-                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
-                  LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                  LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = COALESCE(i.LocationId, s.LocationId)
-                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = ISNULL(b.UserId, i.UserId)
-                 OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email) AS Name
-                                FROM dbo.WN_Customers cu WITH (NOLOCK)
-                               WHERE (b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode)
-                                  OR (ISNULL(b.UserId, i.UserId) IS NOT NULL AND cu.UserId = ISNULL(b.UserId, i.UserId))
-                                  OR (u.Email IS NOT NULL AND cu.Email = u.Email)) cust
-                 WHERE i.Id = @Id;";
             try
             {
                 await using var conn = new SqlConnection(_config.GetConnectionString("DefaultConnection"));
                 await conn.OpenAsync(ct);
-                await using var cmd = new SqlCommand(sql, conn);
+                await using var cmd = new SqlCommand("dbo.WN_Invoices_GetPaymentAlertInfo", conn) { CommandType = CommandType.StoredProcedure };
                 cmd.Parameters.Add("@Id", SqlDbType.Int).Value = invoiceId;
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 if (!await r.ReadAsync(ct)) return null;

@@ -105,33 +105,7 @@ namespace WorkNest.Infrastructure.Repositories
 
                 if (!string.IsNullOrWhiteSpace(userIdOrGuid) || !string.IsNullOrWhiteSpace(userEmail))
                 {
-                    await using var setCtx = new SqlCommand(@"
-                        DECLARE @ResolvedId INT = NULL;
-                        
-                        IF @UserIdOrGuid IS NOT NULL AND ISNUMERIC(@UserIdOrGuid) = 1
-                        BEGIN
-                            SET @ResolvedId = CAST(@UserIdOrGuid AS INT);
-                        END
-                        
-                        IF @ResolvedId IS NULL
-                        BEGIN
-                            SELECT TOP 1 @ResolvedId = Id 
-                            FROM dbo.WN_Users WITH (NOLOCK)
-                            WHERE (CAST(IdGUID AS NVARCHAR(64)) = @UserIdOrGuid OR Email = @UserIdOrGuid OR Email = @UserEmail);
-                        END
-
-                        IF @ResolvedId IS NOT NULL
-                        BEGIN
-                            EXEC sp_set_session_context @key = N'AppUserId', @value = @ResolvedId;
-                        END
-
-                        IF @UserEmail IS NOT NULL
-                        BEGIN
-                            EXEC sp_set_session_context @key = N'AppUserEmail', @value = @UserEmail;
-                        END
-
-                        EXEC sp_set_session_context @key = N'SourceApp', @value = N'WebAPI';", c);
-
+                    await using var setCtx = SP("dbo.WN_SessionContext_Set", c);
                     setCtx.Parameters.AddWithValue("@UserIdOrGuid", (object?)userIdOrGuid ?? DBNull.Value);
                     setCtx.Parameters.AddWithValue("@UserEmail", (object?)userEmail ?? DBNull.Value);
                     await setCtx.ExecuteNonQueryAsync();
@@ -189,7 +163,7 @@ namespace WorkNest.Infrastructure.Repositories
                 upd.Parameters.AddWithValue("@Notes", DBNull.Value);
                 await upd.ExecuteNonQueryAsync();
 
-                await using var rawCmd = new SqlCommand("UPDATE dbo.WN_Users SET RoleId = ISNULL(RoleId, @RoleId), UserName = ISNULL(UserName, @UserName), CompanyId = COALESCE(@CompanyId, CompanyId) WHERE Id = @Id", c);
+                await using var rawCmd = SP("dbo.WN_Users_FillDefaults", c);
                 rawCmd.Parameters.AddWithValue("@RoleId", (object?)roleToSet ?? DBNull.Value);
                 rawCmd.Parameters.AddWithValue("@UserName", (object?)userNameToSet ?? DBNull.Value);
                 rawCmd.Parameters.AddWithValue("@CompanyId", (object?)companyToSet ?? DBNull.Value);
@@ -223,7 +197,7 @@ namespace WorkNest.Infrastructure.Repositories
 
                 if (insertedId.HasValue)
                 {
-                    await using var rawCmd = new SqlCommand("UPDATE dbo.WN_Users SET UserName = ISNULL(UserName, @UserName), RoleId = ISNULL(RoleId, @RoleId), CompanyId = COALESCE(@CompanyId, CompanyId) WHERE Id = @Id", c);
+                    await using var rawCmd = SP("dbo.WN_Users_FillDefaults", c);
                     rawCmd.Parameters.AddWithValue("@UserName", (object?)userName ?? DBNull.Value);
                     rawCmd.Parameters.AddWithValue("@RoleId", (object?)finalRoleId ?? DBNull.Value);
                     rawCmd.Parameters.AddWithValue("@CompanyId", (object?)companyId ?? DBNull.Value);
@@ -293,40 +267,24 @@ namespace WorkNest.Infrastructure.Repositories
                 // The deposit worked out by QuotationService from the months (SecurityDepositRules); the override is ignored.
                 decimal secDeposit = securityDeposit ?? 0m;
 
-                var updateParts = new List<string> {
-                    "DiscountType = @DT",
-                    "DiscountAmount = @DA",
-                    "SecurityDeposit = @SD"
-                };
-                if (floorId.HasValue) updateParts.Add("FloorId = @FID");
-                if (billingPeriodMonths.HasValue) updateParts.Add("BillingPeriodMonths = @BPM");
-                if (securityDepositMonths.HasValue) updateParts.Add("SecurityDepositMonths = @SDM");
-                if (perSeatBasePrice.HasValue) updateParts.Add("PerSeatBasePrice = @PSBP");
-                if (capacity.HasValue) updateParts.Add("Capacity = @CAP");
-                if (monthlyBasePrice.HasValue) updateParts.Add("MonthlyBasePrice = @MBP");
-                if (maxDiscountPercent.HasValue) updateParts.Add("MaxDiscountPercent = @MDP");
-                if (!string.IsNullOrWhiteSpace(offeringType)) updateParts.Add("OfferingType = @OT");
-                // WHT columns are only written when a value is passed (Create Quotation no longer passes one: WHT is
-                // chosen on the Initial Invoice Preview), so WN_Quotations.WHTaxId keeps its default.
-                if (withholdingTaxRate.HasValue)
-                    updateParts.Add($"{await WhtIdColumnAsync(c, "dbo.WN_Quotations", "WithholdingTaxRate")} = @WTR");
-                if (sendWhtInvoice == true) updateParts.Add("SendWhtInvoice = 1"); // only when ticked: untouched quotations keep the default 0
-
-                var updateSql = $"UPDATE dbo.WN_Quotations SET {string.Join(", ", updateParts)} WHERE Id = @QID";
-                await using var upd = new SqlCommand(updateSql, c);
+                // One procedure (SQLMOVE_19): a NULL parameter leaves its column as it is.
+                await using var upd = SP("dbo.WN_Quotations_SetBreakdown", c);
+                upd.Parameters.AddWithValue("@QID", quotationId);
                 upd.Parameters.AddWithValue("@DT", discountType);
                 upd.Parameters.AddWithValue("@DA", discountAmount);
                 upd.Parameters.AddWithValue("@SD", secDeposit);
-                upd.Parameters.AddWithValue("@QID", quotationId);
-                if (floorId.HasValue) upd.Parameters.AddWithValue("@FID", floorId.Value);
-                if (billingPeriodMonths.HasValue) upd.Parameters.AddWithValue("@BPM", billingPeriodMonths.Value);
-                if (securityDepositMonths.HasValue) upd.Parameters.AddWithValue("@SDM", securityDepositMonths.Value);
-                if (perSeatBasePrice.HasValue) upd.Parameters.AddWithValue("@PSBP", perSeatBasePrice.Value);
-                if (capacity.HasValue) upd.Parameters.AddWithValue("@CAP", capacity.Value);
-                if (monthlyBasePrice.HasValue) upd.Parameters.AddWithValue("@MBP", monthlyBasePrice.Value);
-                if (maxDiscountPercent.HasValue) upd.Parameters.AddWithValue("@MDP", maxDiscountPercent.Value);
-                if (!string.IsNullOrWhiteSpace(offeringType)) upd.Parameters.AddWithValue("@OT", offeringType);
-                if (withholdingTaxRate.HasValue) upd.Parameters.AddWithValue("@WTR", withholdingTaxRate.Value);
+                upd.Parameters.AddWithValue("@FID", (object?)floorId ?? DBNull.Value);
+                upd.Parameters.AddWithValue("@BPM", (object?)billingPeriodMonths ?? DBNull.Value);
+                upd.Parameters.AddWithValue("@SDM", (object?)securityDepositMonths ?? DBNull.Value);
+                upd.Parameters.AddWithValue("@PSBP", (object?)perSeatBasePrice ?? DBNull.Value);
+                upd.Parameters.AddWithValue("@CAP", (object?)capacity ?? DBNull.Value);
+                upd.Parameters.AddWithValue("@MBP", (object?)monthlyBasePrice ?? DBNull.Value);
+                upd.Parameters.AddWithValue("@MDP", (object?)maxDiscountPercent ?? DBNull.Value);
+                upd.Parameters.AddWithValue("@OT", string.IsNullOrWhiteSpace(offeringType) ? DBNull.Value : offeringType);
+                // WHT columns are only written when a value is passed (Create Quotation no longer passes one: WHT is
+                // chosen on the Initial Invoice Preview), so WN_Quotations.WHTaxId keeps its default.
+                upd.Parameters.AddWithValue("@WTR", (object?)withholdingTaxRate ?? DBNull.Value);
+                upd.Parameters.AddWithValue("@SendWht", sendWhtInvoice == true); // only when ticked: untouched quotations keep the default 0
 
                 await upd.ExecuteNonQueryAsync();
 
@@ -354,17 +312,9 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<IEnumerable<IDictionary<string, object?>>> GetOfferingTypesAsync(bool? activeOnly = null, int? locationId = null)
         {
             await using var c = await Open();
-            string sql = "SELECT Id, Description, DiscountCap, ISNULL(Status, 1) AS Status, LocationId FROM dbo.WN_OfferingType WHERE 1=1";
-            if (activeOnly.HasValue)
-            {
-                sql += activeOnly.Value ? " AND ISNULL(Status, 1) = 1" : " AND ISNULL(Status, 1) = 0";
-            }
-            if (locationId.HasValue && locationId.Value > 0)
-            {
-                sql += $" AND (LocationId = {locationId.Value} OR LocationId IS NULL)";
-            }
-            sql += " ORDER BY Id ASC";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_OfferingType_GetList", c);
+            cmd.Parameters.Add("@ActiveOnly", SqlDbType.Bit).Value = (object?)activeOnly ?? DBNull.Value;
+            cmd.Parameters.Add("@LocationId", SqlDbType.Int).Value = (object?)locationId ?? DBNull.Value; // <= 0 means every location
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAll(r);
         }
@@ -382,17 +332,8 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<IEnumerable<IDictionary<string, object?>>> GetQuotationsByCustomerAsync(int customerId)
         {
             await using var c = await Open();
-            await using var cmd = new SqlCommand(
-                "SELECT q.*, CONCAT(cu.FirstName, ' ', ISNULL(cu.LastName, '')) AS CustomerName, cu.Email AS CustomerEmail, cu.Company AS CustomerCompany, " +
-                "s.Name AS SpaceName, s.Code AS SpaceCode, l.Name AS LocationName, st.Name AS SpaceTypeName " +
-                "FROM dbo.WN_Quotations q " +
-                "LEFT JOIN dbo.WN_Customers cu ON cu.Id = q.CustomerId " +
-                "LEFT JOIN dbo.WN_Spaces s ON s.Id = q.SpaceId " +
-                "LEFT JOIN dbo.WN_Locations l ON l.Id = s.LocationId " +
-                "LEFT JOIN dbo.WN_SpaceTypes st ON st.Id = s.SpaceTypeId " +
-                "WHERE q.CustomerId = @CustomerId " +
-                "ORDER BY q.CreatedDate DESC", c);
-            cmd.Parameters.AddWithValue("@CustomerId", customerId);
+            await using var cmd = SP("dbo.WN_Quotations_GetByCustomer", c);
+            cmd.Parameters.Add("@CustomerId", SqlDbType.Int).Value = customerId;
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAll(r);
         }
@@ -448,103 +389,19 @@ namespace WorkNest.Infrastructure.Repositories
             await using var c = await Open();
             int offset = Math.Max(0, (page - 1) * limit);
 
-            var conditions = new List<string>();
-            if (!string.IsNullOrWhiteSpace(search))
-            {
-                string escaped = search.Replace("'", "''");
-                conditions.Add($"(q.QuotationNumber LIKE '%{escaped}%' OR c.FirstName LIKE '%{escaped}%' OR c.LastName LIKE '%{escaped}%' OR c.Company LIKE '%{escaped}%' OR c.Email LIKE '%{escaped}%' OR qr.Note LIKE '%{escaped}%' OR qr.ResponseType LIKE '%{escaped}%')");
-            }
-            // Location-bound staff: only quotations of their locations. Ids are ints from the caller's claims.
-            if (locationIds != null)
-                conditions.Add($"s.LocationId IN ({string.Join(",", locationIds)})");
-            string whereClause = conditions.Count > 0 ? "WHERE " + string.Join(" AND ", conditions) : "";
-
-            string countSql = $@"
-                SELECT COUNT(1)
-                FROM dbo.WN_QuotationResponses qr WITH (NOLOCK)
-                LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = qr.QuotationId
-                LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = COALESCE(qr.RespondedByCustomerId, q.CustomerId)
-                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId
-                {whereClause};";
-
-            await using var countCmd = new SqlCommand(countSql, c);
-            int total = Convert.ToInt32(await countCmd.ExecuteScalarAsync());
-
-            string sql = $@"
-                SELECT 
-                    qr.Id,
-                    qr.QuotationId,
-                    qr.Version,
-                    qr.ResponseType,
-                    qr.Note,
-                    qr.RespondedByUserId,
-                    qr.RespondedByCustomerId,
-                    qr.RespondedDate,
-                    q.QuotationNumber,
-                    q.Status AS QuotationStatus,
-                    COALESCE(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company, 'Customer') AS CustomerName,
-                    c.Email AS CustomerEmail,
-                    c.PhoneNumber AS CustomerPhone,
-                    s.Name AS SpaceName
-                FROM dbo.WN_QuotationResponses qr WITH (NOLOCK)
-                LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = qr.QuotationId
-                LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = COALESCE(qr.RespondedByCustomerId, q.CustomerId)
-                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId
-                {whereClause}
-                ORDER BY qr.RespondedDate DESC
-                OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY;";
-
-            await using var cmd = new SqlCommand(sql, c);
+            // Result set 1: the total; result set 2: the page (SQLMOVE_01). Blank search = no search.
+            // Location ids are ints from the caller's claims; NULL = every location.
+            await using var cmd = SP("dbo.WN_QuotationResponses_GetList", c);
+            cmd.Parameters.Add("@Offset", SqlDbType.Int).Value = offset;
+            cmd.Parameters.Add("@Limit", SqlDbType.Int).Value = limit;
+            cmd.Parameters.Add("@Search", SqlDbType.VarChar, -1).Value = string.IsNullOrWhiteSpace(search) ? DBNull.Value : search;
+            cmd.Parameters.Add("@LocationIds", SqlDbType.VarChar, -1).Value = locationIds == null ? DBNull.Value : string.Join(",", locationIds);
             await using var r = await cmd.ExecuteReaderAsync();
+            int total = await r.ReadAsync() ? Convert.ToInt32(r.GetValue(0)) : 0;
+            await r.NextResultAsync();
             var resRows = await ReadAll(r);
             return (resRows, total);
         }
-
-        /// <summary>The batch ConvertQuotationToBookingAsync runs after the procedure (booking totals, deposit, invoices).</summary>
-        public const string ConvertSyncSql = @"
-                    UPDATE dbo.WN_Bookings
-                    SET MonthlyRent = @MonthlyRent,
-                        SubtotalAmount = @SubtotalAmount,
-                        BillingPeriodMonths = @BPM,
-                        AdvanceRentMonths = @BPM,
-                        SecurityDepositMonths = @SecMonths,
-                        SecurityDepositRequired = @SecurityDeposit,
-                        DiscountType = @DiscountType,
-                        DiscountPercentage = @DiscountPct,
-                        DiscountValue = @DiscountVal,
-                        DiscountAmount = @DiscountVal,
-                        WHTRate = @WhtRate
-                    WHERE Id = @BookingId;
-
-                    -- WHT invoice flag travels with the quotation (rate already copied above as WHTRate).
-                    IF COL_LENGTH('dbo.WN_Bookings', 'SendWhtInvoice') IS NOT NULL AND COL_LENGTH('dbo.WN_Quotations', 'SendWhtInvoice') IS NOT NULL
-                        EXEC sp_executesql
-                            N'UPDATE b SET SendWhtInvoice = ISNULL(q.SendWhtInvoice, 0)
-                                FROM dbo.WN_Bookings b JOIN dbo.WN_Quotations q ON q.Id = @QID
-                               WHERE b.Id = @BID',
-                            N'@QID INT, @BID INT', @QID = @QuotationId, @BID = @BookingId;
-
-                    UPDATE dbo.WN_BookingDetails
-                    SET SecurityDeposit = @SecurityDeposit
-                    WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId);
-
-                    UPDATE dbo.WN_Invoices
-                    SET AdvanceRentMonths = @BPM,
-                        BillingPeriodMonths = @BPM,
-                        SecurityDepositMonths = @SecMonths,
-                        SecurityDepositAmount = @SecurityDeposit
-                    WHERE BookingId = @BookingId;";
-
-        private const string ConvertDetailDepositWhere = "WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId);";
-
-        /// <summary>
-        /// <see cref="ConvertSyncSql"/>; for a multi-room booking the deposit goes on the first detail row only (the other rooms' rows keep 0).
-        /// A single-room booking gets today's text unchanged.
-        /// </summary>
-        public static string ConvertSyncSqlFor(bool multiRoom) => multiRoom
-            ? ConvertSyncSql.Replace(ConvertDetailDepositWhere,
-                "WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId) AND Id = (SELECT MIN(d.Id) FROM dbo.WN_BookingDetails d WHERE d.BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BookingId));")
-            : ConvertSyncSql;
 
         /// <summary>
         /// The first row of the convert procedure's first result set; but MRQ_05 can answer a later error row (BookingId NULL, ErrorMessage set,
@@ -640,10 +497,10 @@ namespace WorkNest.Infrastructure.Repositories
                 if (resolvedSecDeposit <= 0m) secMonths = 0;
 
                 bool multiRoom = await BookingRoomsRepository.IsMultiRoomQuotationAsync(c, quotationId);
-                string syncSql = ConvertSyncSqlFor(multiRoom);
-
-                syncSql = syncSql.Replace("WHTRate = @WhtRate", (await WhtIdColumnAsync(c, "dbo.WN_Bookings", "WHTRate")) + " = @WhtRate");
-                await using var syncCmd = new SqlCommand(syncSql, c);
+                // The booking's totals, deposit, WHT and invoices (WN_Bookings_SyncFromQuotation, SQLMOVE_19); for a multi-room booking the
+                // deposit goes on the first detail row only (the other rooms' rows keep 0).
+                await using var syncCmd = SP("dbo.WN_Bookings_SyncFromQuotation", c);
+                syncCmd.Parameters.AddWithValue("@MultiRoom", multiRoom);
                 syncCmd.Parameters.AddWithValue("@MonthlyRent", resolvedMonthlyRent);
                 syncCmd.Parameters.AddWithValue("@SubtotalAmount", subtotal > 0 ? subtotal : (resolvedMonthlyRent * bpm));
                 syncCmd.Parameters.AddWithValue("@BPM", bpm);
@@ -668,10 +525,7 @@ namespace WorkNest.Infrastructure.Repositories
                         await RentScheduleBookingRepository.RemoveOfferFromBookingRowsAsync(c, bookingId, resolvedSecDeposit);
                         if (multiRoom) await BookingRoomsRepository.RemoveOfferFromRoomRowsAsync(c, bookingId, resolvedSecDeposit);   // each room's rows too
                     }
-                    await using var depCmd = new SqlCommand(@"
-                        UPDATE dbo.WN_SecurityDeposits SET Amount = @SD WHERE BookingId = @BID AND RefId IS NULL AND @SD > 0;
-                        UPDATE dbo.WN_BookingLines SET UnitPrice = CASE WHEN @SDM > 0 THEN @SD / @SDM ELSE @SD END, Quantity = CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END
-                        WHERE BookingId = @BID AND ChargeTypeId = 2 AND @SD > 0;", c);
+                    await using var depCmd = SP("dbo.WN_Bookings_SetFullDeposit", c);
                     depCmd.Parameters.AddWithValue("@SD", resolvedSecDeposit);
                     depCmd.Parameters.AddWithValue("@SDM", secMonths);
                     depCmd.Parameters.AddWithValue("@BID", bookingId);
@@ -702,11 +556,9 @@ namespace WorkNest.Infrastructure.Repositories
             string qNo = q["QuotationNumber"]?.ToString() ?? "";
             await UpdateQuotationStatusAsync(quotationId, "Accepted");
 
-            const string respSql = @"
-INSERT INTO dbo.WN_QuotationResponses (QuotationId, Version, ResponseType, Note, RespondedByUserId, RespondedByCustomerId, RespondedDate)
-VALUES (@QuotationId, @Version, 'Accepted', @Note, @UserId, @CustomerId, SYSUTCDATETIME())";
-            await using (var respCmd = new SqlCommand(respSql, c))
+            await using (var respCmd = SP("dbo.WN_QuotationResponses_Insert", c))
             {
+                respCmd.Parameters.AddWithValue("@ResponseType", "Accepted");
                 respCmd.Parameters.AddWithValue("@QuotationId", quotationId);
                 respCmd.Parameters.AddWithValue("@Version", version);
                 respCmd.Parameters.AddWithValue("@Note", (object?)note ?? DBNull.Value);
@@ -748,11 +600,9 @@ VALUES (@QuotationId, @Version, 'Accepted', @Note, @UserId, @CustomerId, SYSUTCD
             string qNo = q["QuotationNumber"]?.ToString() ?? "";
             await UpdateQuotationStatusAsync(quotationId, "Declined");
 
-            const string respSql = @"
-INSERT INTO dbo.WN_QuotationResponses (QuotationId, Version, ResponseType, Note, RespondedByUserId, RespondedByCustomerId, RespondedDate)
-VALUES (@QuotationId, @Version, 'Declined', @Note, @UserId, @CustomerId, SYSUTCDATETIME())";
-            await using (var respCmd = new SqlCommand(respSql, c))
+            await using (var respCmd = SP("dbo.WN_QuotationResponses_Insert", c))
             {
+                respCmd.Parameters.AddWithValue("@ResponseType", "Declined");
                 respCmd.Parameters.AddWithValue("@QuotationId", quotationId);
                 respCmd.Parameters.AddWithValue("@Version", version);
                 respCmd.Parameters.AddWithValue("@Note", note);
@@ -772,20 +622,6 @@ VALUES (@QuotationId, @Version, 'Declined', @Note, @UserId, @CustomerId, SYSUTCD
                 { "Note", note }
             };
         }
-
-        /// <summary>The copy a new quotation version is saved with (Draft); it keeps the deposit months and amount.</summary>
-        public const string QuotationNewVersionInsertSql = @"
-INSERT INTO dbo.WN_Quotations (
-    QuotationNumber, QuotationDate, ValidUntil, CustomerId, SpaceId, StartDateTime, EndDateTime,
-    SubtotalAmount, DiscountPercentage, DiscountAmount, TotalAmount, Remarks, Status,
-    Version, IsActive, CreatedById, DiscountType, SecurityDeposit, SecurityDepositMonths, FloorId, BillingPeriodMonths
-)
-VALUES (
-    @QuotationNumber, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE), @ValidUntil, @CustomerId, @SpaceId, @StartDateTime, @EndDateTime,
-    @SubtotalAmount, @DiscountPercentage, @DiscountAmount, @TotalAmount, @Remarks, 'Draft',
-    @Version, 1, @CreatedById, @DiscountType, @SecurityDeposit, @SecurityDepositMonths, @FloorId, @BillingPeriodMonths
-);
-SELECT SCOPE_IDENTITY() AS NewId;";
 
         /// <summary>
         /// A new quotation version copies the source's stored deposit amount AND months as they are (no default months:
@@ -826,7 +662,8 @@ SELECT SCOPE_IDENTITY() AS NewId;";
                 ? (rawDiscountType.Equals("Fixed", StringComparison.OrdinalIgnoreCase) ? "Fixed" : "Amount")
                 : "Percentage";
 
-            await using var cmd = new SqlCommand(QuotationNewVersionInsertSql, c);
+            // The copy a new version is saved with (Draft); it keeps the deposit months and amount.
+            await using var cmd = SP("dbo.WN_Quotations_InsertNewVersion", c);
             cmd.Parameters.AddWithValue("@QuotationNumber", qNo);
             cmd.Parameters.AddWithValue("@ValidUntil", Convert.ToDateTime(source["ValidUntil"]));
             cmd.Parameters.AddWithValue("@CustomerId", source["CustomerId"]);
@@ -854,13 +691,9 @@ SELECT SCOPE_IDENTITY() AS NewId;";
             await OfferSnapshotStore.CopyQuotationToQuotationAsync(c, quotationId, newQuotationId);
 
             var details = await GetQuotationDetailsAsync(quotationId);
-            const string detSql = @"
-INSERT INTO dbo.WN_QuotationDetails (QuotationId, FeeType, Description, Quantity, UnitPrice, Amount, CreatedById)
-VALUES (@QuotationId, @FeeType, @Description, @Quantity, @UnitPrice, @Amount, @CreatedById)";
-
             foreach (var d in details)
             {
-                await using var detCmd = new SqlCommand(detSql, c);
+                await using var detCmd = SP("dbo.WN_QuotationDetails_Insert", c);
                 detCmd.Parameters.AddWithValue("@QuotationId", newQuotationId);
                 detCmd.Parameters.AddWithValue("@FeeType", d["FeeType"] ?? DBNull.Value);
                 detCmd.Parameters.AddWithValue("@Description", d["Description"] ?? DBNull.Value);
@@ -886,10 +719,7 @@ VALUES (@QuotationId, @FeeType, @Description, @Quantity, @UnitPrice, @Amount, @C
         public async Task<int> GetNextQuotationVersionAsync(int quotationId)
         {
             await using var c = await Open();
-            const string sql = @"SELECT ISNULL(MAX(v.Version), 0) + 1 FROM dbo.WN_Quotations q
-JOIN dbo.WN_Quotations v ON v.QuotationNumber = q.QuotationNumber AND v.CustomerId = q.CustomerId
-WHERE q.Id = @Id";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Quotations_GetNextVersion", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             var o = await cmd.ExecuteScalarAsync();
             int next = o == null || o is DBNull ? 0 : Convert.ToInt32(o);
@@ -900,7 +730,7 @@ WHERE q.Id = @Id";
         public async Task MarkQuotationAsNewVersionAsync(int quotationId, int version)
         {
             await using var c = await Open();
-            await using var cmd = new SqlCommand("UPDATE dbo.WN_Quotations SET Version = @V, Status = 'Draft', IsActive = 1 WHERE Id = @Id", c);
+            await using var cmd = SP("dbo.WN_Quotations_MarkAsNewVersion", c);
             cmd.Parameters.Add("@V", SqlDbType.Int).Value = version;
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             await cmd.ExecuteNonQueryAsync();
@@ -923,16 +753,11 @@ WHERE q.Id = @Id";
         {
             await using var c = await Open();
 
-            var conditions = new List<string>();
-            if (quotationId.HasValue) conditions.Add($"a.QuotationId = {quotationId.Value}");
-            // Location ids are ints from the caller's claims, never user text.
-            if (locationIds != null)
-                conditions.Add($@"EXISTS (SELECT 1 FROM dbo.WN_Quotations q WITH (NOLOCK)
-                    JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId
-                    WHERE q.Id = a.QuotationId AND s.LocationId IN ({string.Join(",", locationIds)}))");
-            string whereClause = conditions.Count > 0 ? "WHERE " + string.Join(" AND ", conditions) : "";
-            string sql = $"SELECT TOP ({limit}) a.* FROM dbo.WN_QuotationActivities a {whereClause} ORDER BY a.CreatedDate DESC";
-            await using var cmd = new SqlCommand(sql, c);
+            // Location ids are ints from the caller's claims; NULL = every location.
+            await using var cmd = SP("dbo.WN_QuotationActivities_GetList", c);
+            cmd.Parameters.Add("@QuotationId", SqlDbType.Int).Value = (object?)quotationId ?? DBNull.Value;
+            cmd.Parameters.Add("@Limit", SqlDbType.Int).Value = limit;
+            cmd.Parameters.Add("@LocationIds", SqlDbType.VarChar, -1).Value = locationIds == null ? DBNull.Value : string.Join(",", locationIds);
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAll(r);
         }
@@ -981,7 +806,7 @@ WHERE q.Id = @Id";
         {
             if (string.IsNullOrWhiteSpace(email)) return null;
             await using var c = await Open();
-            await using var cmd = new SqlCommand("SELECT TOP 1 Id, IsActive FROM dbo.WN_Users WITH (NOLOCK) WHERE Email = @Email", c);
+            await using var cmd = SP("dbo.WN_Users_GetEmailStatus", c);
             cmd.Parameters.Add(new SqlParameter("@Email", SqlDbType.NVarChar, 256) { Value = email.Trim() });
             await using var r = await cmd.ExecuteReaderAsync();
             if (await r.ReadAsync())
@@ -997,8 +822,7 @@ WHERE q.Id = @Id";
         {
             if (string.IsNullOrWhiteSpace(email)) return null;
             await using var c = await Open();
-            await using var cmd = new SqlCommand(
-                "SELECT TOP 1 Id, IsActive, PasswordHash FROM dbo.WN_Users WITH (NOLOCK) WHERE Email = @Email ORDER BY IsActive DESC, Id DESC", c);
+            await using var cmd = SP("dbo.WN_Users_GetSignInStatus", c);
             cmd.Parameters.Add(new SqlParameter("@Email", SqlDbType.NVarChar, 256) { Value = email.Trim() });
             await using var r = await cmd.ExecuteReaderAsync();
             if (!await r.ReadAsync()) return null;
@@ -1047,14 +871,8 @@ WHERE q.Id = @Id";
             if (ids.Count == 0) return result;
 
             await using var c = await Open();
-            var names = string.Join(",", ids.Select((_, i) => "@U" + i));
-            await using var cmd = new SqlCommand($@"
-                SELECT u.Id, u.ManagerId,
-                       COALESCE(NULLIF(m.Name, N''), NULLIF(m.UserName, N''), m.Email) AS ManagerName
-                FROM dbo.WN_Users u WITH (NOLOCK)
-                LEFT JOIN dbo.WN_Users m WITH (NOLOCK) ON m.Id = u.ManagerId
-                WHERE u.Id IN ({names})", c);
-            for (var i = 0; i < ids.Count; i++) cmd.Parameters.AddWithValue("@U" + i, ids[i]);
+            await using var cmd = SP("dbo.WN_Users_GetManagerMap", c);
+            cmd.Parameters.Add("@UserIds", SqlDbType.VarChar, -1).Value = string.Join(",", ids);
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync())
                 result[r.GetInt32(0)] = (r.IsDBNull(1) ? null : r.GetInt32(1), r.IsDBNull(2) ? null : r.GetString(2));
@@ -1067,21 +885,7 @@ WHERE q.Id = @Id";
             if (locations.Count == 0) return new List<WorkNest.Application.DTOs.User.EligibleManagerDto>();
 
             await using var c = await Open();
-            await using var cmd = new SqlCommand(@"
-                SELECT DISTINCT m.Id,
-                       COALESCE(NULLIF(m.Name, N''), NULLIF(m.UserName, N''), m.Email) AS Name
-                FROM dbo.WN_Users m WITH (NOLOCK)
-                WHERE m.IsActive = 1 AND m.RoleId = 18
-                  AND (
-                    m.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@LocationIds, N','))
-                    OR EXISTS (
-                        SELECT 1
-                        FROM dbo.WN_UserLocations ul WITH (NOLOCK)
-                        WHERE ul.UserId = m.Id
-                          AND ul.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@LocationIds, N','))
-                    )
-                  )
-                ORDER BY Name, m.Id", c);
+            await using var cmd = SP("dbo.WN_Users_GetEligibleManagers", c);
             cmd.Parameters.Add("@LocationIds", SqlDbType.NVarChar, -1).Value = string.Join(",", locations);
             await using var r = await cmd.ExecuteReaderAsync();
             var result = new List<WorkNest.Application.DTOs.User.EligibleManagerDto>();
@@ -1095,66 +899,25 @@ WHERE q.Id = @Id";
         }
 
         /// <summary>
-        /// The bookings of user @UserId (alias b): booked under their user id, or under their customer code (a booking staff
-        /// made for the customer).
-        /// </summary>
-        private const string UserBookingsFilter =
-            "(b.UserId = @UserId OR b.CustomerCode IN (SELECT c.Code FROM dbo.WN_Customers c WITH (NOLOCK) WHERE c.UserId = @UserId AND c.Code IS NOT NULL))";
-
-        /// <summary>
-        /// The payments of user @UserId's bookings: on the booking itself, or on one of its invoices. Status and method as the
-        /// Payments list shows them (WN_Payments_GetList). Newest first.
+        /// The payments of user @UserId's bookings (booked under their user id, or under their customer code: a booking staff
+        /// made for the customer): on the booking itself, or on one of its invoices. Status and method as the Payments list
+        /// shows them (WN_Payments_GetList). Newest first.
         /// </summary>
         public async Task<IEnumerable<IDictionary<string, object?>>> GetUserPaymentHistoryAsync(int userId)
         {
             await using var c = await Open();
-            string sql = @"
-                WITH bk AS (SELECT b.Id FROM dbo.WN_Bookings b WITH (NOLOCK) WHERE b.IsDeleted = 0 AND " + UserBookingsFilter + @")
-                SELECT p.Id AS PaymentId, p.IdGUID AS PaymentPublicId, p.Amount, p.StatusId,
-                       ISNULL(pm.Label, 'Bank Transfer / Challan') AS PaymentMethod,
-                       CASE WHEN ISNULL(p.StatusId, 1) = 2 THEN 'Paid' WHEN ISNULL(p.StatusId, 1) = 3 THEN 'Failed'
-                            WHEN ISNULL(p.StatusId, 1) = 4 THEN 'Refunded' WHEN ISNULL(p.StatusId, 1) = 5 THEN 'Cancelled' ELSE 'Pending' END AS PaymentStatus,
-                       p.TransactionRef, p.PaidOn, p.CreatedOn, p.BookingIdInt AS BookingId, p.InvoiceId
-                FROM dbo.WN_Payments p WITH (NOLOCK)
-                LEFT JOIN dbo.WN_PaymentMethods pm WITH (NOLOCK) ON pm.Id = p.PaymentMethodId
-                WHERE p.BookingIdInt IN (SELECT Id FROM bk)
-                   OR p.InvoiceId IN (SELECT i.Id FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.BookingId IN (SELECT Id FROM bk))
-                ORDER BY ISNULL(p.PaidOn, p.CreatedOn) DESC, p.Id DESC;";
-            await using var cmd = new SqlCommand(sql, c);
-            cmd.Parameters.AddWithValue("@UserId", userId);
+            await using var cmd = SP("dbo.WN_Users_GetPaymentHistory", c);
+            cmd.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAll(r);
         }
 
+        /// <summary>The user's bookings (same rule as the payments above). Newest first.</summary>
         public async Task<IEnumerable<IDictionary<string, object?>>> GetUserHistoryAsync(int userId)
         {
             await using var c = await Open();
-            string sql = @"
-                SELECT
-                    b.Id            AS BookingId,
-                    b.IdGUID        AS BookingPublicId,
-                    s.Name          AS SpaceName,
-                    s.Code          AS SpaceCode,
-                    ISNULL(st.Name, st.Description) AS SpaceTypeName,
-                    b.StartOn, b.EndOn,
-                    bs.Label        AS BookingStatus,
-                    bp.Label        AS BillingPeriod,
-                    ISNULL(b.SubtotalAmount, b.TotalAmount) AS RoomPrice,
-                    b.TotalAmount,
-                    b.BookingStatusId,
-                    b.CreatedOn     AS BookedOn
-                FROM dbo.WN_Bookings        b  WITH (NOLOCK)
-                LEFT JOIN dbo.WN_Spaces          s  WITH (NOLOCK) ON s.Id  = b.SpaceId
-                LEFT JOIN dbo.WN_SpaceTypes      st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
-                LEFT JOIN dbo.WN_SpacePricing    sp WITH (NOLOCK) ON sp.Id = b.PricingId
-                LEFT JOIN dbo.WN_BillingPeriods  bp WITH (NOLOCK) ON bp.Id = sp.BillingPeriodId
-                LEFT JOIN dbo.WN_BookingStatuses bs WITH (NOLOCK) ON bs.Id = b.BookingStatusId
-                WHERE b.IsDeleted = 0
-                  AND " + UserBookingsFilter + @"
-                ORDER BY b.CreatedOn DESC;";
-
-            await using var cmd = new SqlCommand(sql, c);
-            cmd.Parameters.AddWithValue("@UserId", userId);
+            await using var cmd = SP("dbo.WN_Users_GetBookingHistory", c);
+            cmd.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAll(r);
         }
@@ -1257,7 +1020,7 @@ WHERE q.Id = @Id";
                 cmd.Parameters.AddWithValue("@Id", id);
                 await cmd.ExecuteNonQueryAsync();
             }
-            await using (var cleanup = new SqlCommand("UPDATE dbo.WN_Users SET ManagerId = NULL WHERE ManagerId = @Id;", c, tx))
+            await using (var cleanup = SP("dbo.WN_Users_ClearManagerOfReports", c, tx))
             {
                 cleanup.Parameters.AddWithValue("@Id", id);
                 await cleanup.ExecuteNonQueryAsync();
@@ -1277,7 +1040,7 @@ WHERE q.Id = @Id";
                     statusCmd.Parameters.AddWithValue("@IsActive", 0);
                     await statusCmd.ExecuteNonQueryAsync();
                 }
-                await using (var cleanup = new SqlCommand("UPDATE dbo.WN_Users SET ManagerId = NULL WHERE ManagerId = @Id;", c, tx))
+                await using (var cleanup = SP("dbo.WN_Users_ClearManagerOfReports", c, tx))
                 {
                     cleanup.Parameters.AddWithValue("@Id", id);
                     await cleanup.ExecuteNonQueryAsync();
@@ -1443,8 +1206,7 @@ WHERE q.Id = @Id";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetBillingPeriodsAsync()
         {
             await using var c = await Open();
-            await using var cmd = new Microsoft.Data.SqlClient.SqlCommand(
-                "SELECT Id, Code, Label, DurationDays, SortOrder, IsActive FROM dbo.WN_BillingPeriods WHERE IsActive = 1 ORDER BY SortOrder, Id", c);
+            await using var cmd = SP("dbo.WN_BillingPeriods_GetActive", c);
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAll(r);
         }
@@ -1678,68 +1440,20 @@ WHERE q.Id = @Id";
                 }
                 if (secDepReq <= 0m) secDepM = 0;
 
-                var updateParts = new List<string> {
-                    "DiscountType = @DT",
-                    "DiscountAmount = @DA",
-                    "AdvanceRentMonths = @ARM",
-                    "SecurityDepositMonths = @SDM",
-                    "SecurityDepositRequired = @SDR",
-                    "SecurityDepositPaid = ISNULL(SecurityDepositPaid, 0.00)"
-                };
-                if (billingPeriodMonths.HasValue) updateParts.Add("BillingPeriodMonths = @BPM");
-                if (securityDepositOverride.HasValue) updateParts.Add("SecurityDepositOverride = @SDO");
-                if (floorId.HasValue) updateParts.Add("FloorId = @FID");
-                if (!string.IsNullOrWhiteSpace(shiftType)) updateParts.Add("ShiftType = @ST");
-                if (sendWhtInvoice && whtRate is > 0) { updateParts.Add("SendWhtInvoice = 1"); updateParts.Add((await WhtIdColumnAsync(c, "dbo.WN_Bookings", "WHTRate", tx)) + " = @WHTR"); } // rate snapshot
-
-                var updateSql = $@"
-                    UPDATE dbo.WN_Bookings 
-                    SET {string.Join(", ", updateParts)},
-                        TotalAmount = CASE WHEN @SDR > 0 THEN SubtotalAmount - @DA + ISNULL((SELECT TOP 1 TaxTotal FROM dbo.WN_Invoices WHERE BookingId = @BID), 0) + @SDR ELSE TotalAmount END
-                    WHERE Id = @BID;
-
-                    UPDATE dbo.WN_BookingDetails
-                    SET SecurityDeposit = @SDR
-                    WHERE BookingGuid = (SELECT IdGUID FROM dbo.WN_Bookings WHERE Id = @BID);
-
-                    -- The deposit record WN_Bookings_Insert just made (not invoiced yet) gets the discounted amount too.
-                    UPDATE dbo.WN_SecurityDeposits
-                    SET Amount = @SDR
-                    WHERE BookingId = @BID AND RefId IS NULL AND @SDR > 0;
-
-                    UPDATE dbo.WN_BookingLines
-                    SET DiscountAmount = CASE WHEN ChargeTypeId = 1 THEN @DA ELSE 0 END,
-                        Quantity = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END) ELSE Quantity END,
-                        UnitPrice = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDR / @SDM ELSE @SDR END) ELSE UnitPrice END
-                    WHERE BookingId = @BID;
-
-                    UPDATE dbo.WN_Invoices
-                    SET SecurityDepositAmount = @SDR,
-                        SecurityDepositMonths = @SDM,
-                        DiscountTotal = @DA,
-                        GrandTotal = SubTotal - @DA + ISNULL(TaxTotal, 0) + @SDR,
-                        LocationId = COALESCE(LocationId, (SELECT COALESCE(s.LocationId, f.LocationId) FROM dbo.WN_Bookings b LEFT JOIN dbo.WN_Spaces s ON s.Id = b.SpaceId LEFT JOIN dbo.WN_Floors f ON f.Id = b.FloorId WHERE b.Id = @BID))
-                    WHERE BookingId = @BID;
-
-                    UPDATE dbo.WN_InvoiceLines
-                    SET DiscountAmount = CASE WHEN ChargeTypeId = 1 THEN @DA ELSE 0 END,
-                        Quantity = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDM ELSE 1 END) ELSE Quantity END,
-                        UnitPrice = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 0 THEN @SDR / @SDM ELSE @SDR END) ELSE UnitPrice END,
-                        Description = CASE WHEN ChargeTypeId = 2 THEN (CASE WHEN @SDM > 1 THEN 'Security Deposit (' + CAST(@SDM AS NVARCHAR(5)) + ' Month(s) Refundable)' ELSE 'Security Deposit (Refundable)' END) ELSE Description END
-                    WHERE InvoiceId IN (SELECT Id FROM dbo.WN_Invoices WHERE BookingId = @BID);
-                ";
-                await using var upd = new SqlCommand(updateSql, c, tx);
+                // One procedure (SQLMOVE_19): the booking, its detail rows, its deposit record (the one WN_Bookings_Insert just made, not
+                // invoiced yet, gets the discounted amount too), its lines, invoices and invoice lines. A NULL parameter leaves its column as it is.
+                await using var upd = SP("dbo.WN_Bookings_SetCreateBreakdown", c, tx);
                 upd.Parameters.AddWithValue("@DT", discountType);
                 upd.Parameters.AddWithValue("@DA", discountAmount);
                 upd.Parameters.AddWithValue("@ARM", advRentM);
                 upd.Parameters.AddWithValue("@SDM", secDepM);
                 upd.Parameters.AddWithValue("@SDR", secDepReq);
                 upd.Parameters.AddWithValue("@BID", bookingId);
-                if (billingPeriodMonths.HasValue) upd.Parameters.AddWithValue("@BPM", billingPeriodMonths.Value);
-                if (securityDepositOverride.HasValue) upd.Parameters.AddWithValue("@SDO", securityDepositOverride.Value);
-                if (floorId.HasValue) upd.Parameters.AddWithValue("@FID", floorId.Value);
-                if (!string.IsNullOrWhiteSpace(shiftType)) upd.Parameters.AddWithValue("@ST", shiftType);
-                if (sendWhtInvoice && whtRate is > 0) upd.Parameters.AddWithValue("@WHTR", whtRate.Value);
+                upd.Parameters.AddWithValue("@BPM", (object?)billingPeriodMonths ?? DBNull.Value);
+                upd.Parameters.AddWithValue("@SDO", (object?)securityDepositOverride ?? DBNull.Value);
+                upd.Parameters.AddWithValue("@FID", (object?)floorId ?? DBNull.Value);
+                upd.Parameters.AddWithValue("@ST", string.IsNullOrWhiteSpace(shiftType) ? DBNull.Value : shiftType);
+                upd.Parameters.AddWithValue("@WHTR", sendWhtInvoice && whtRate is > 0 ? whtRate.Value : DBNull.Value); // rate snapshot: SendWhtInvoice 1 and this WHT id
                 await upd.ExecuteNonQueryAsync();
 
                 // The booking's TotalAmount (= the amount of the WN_Payments challan record made below) is one month of rent - discount + deposit:
@@ -1751,7 +1465,7 @@ WHERE q.Id = @Id";
                     offerTotalCut = (offerSnap.OfferDiscountAmount ?? 0m) + (offerSnap.ManualDiscountAmount ?? discountAmount) - discountAmount;
                     if (offerTotalCut != 0m)
                     {
-                        await using var totCmd = new SqlCommand("UPDATE dbo.WN_Bookings SET TotalAmount = CASE WHEN TotalAmount - @Cut < 0 THEN 0 ELSE TotalAmount - @Cut END WHERE Id = @BID AND TotalAmount IS NOT NULL", c, tx);
+                        await using var totCmd = SP("dbo.WN_Bookings_ReduceTotal", c, tx);
                         totCmd.Parameters.Add("@Cut", SqlDbType.Decimal).Value = offerTotalCut;
                         totCmd.Parameters.Add("@BID", SqlDbType.Int).Value = bookingId;
                         await totCmd.ExecuteNonQueryAsync();
@@ -1785,45 +1499,15 @@ WHERE q.Id = @Id";
                     var challanNum = result.TryGetValue("ChallanNumber", out var cn) ? cn?.ToString() : null;
                     var validity = result.TryGetValue("ChallanValidUntil", out var vu) && vu is not null && vu is not DBNull ? Convert.ToDateTime(vu) : _clock.Today.AddDays(5);
 
-                    await using var amtCmd = new SqlCommand("SELECT TotalAmount FROM dbo.WN_Bookings WHERE Id = @BID", c);
-                    amtCmd.Parameters.AddWithValue("@BID", bookingId);
-                    var amtObj = await amtCmd.ExecuteScalarAsync();
-                    decimal totalAmt = amtObj is null or DBNull ? 0m : Convert.ToDecimal(amtObj);
-
-                    var checkPaymentSql = "SELECT COUNT(1) FROM dbo.WN_Payments WHERE (BookingIdInt = @BID OR TransactionRef = @Ref)";
-                    await using var checkCmd = new SqlCommand(checkPaymentSql, c);
-                    checkCmd.Parameters.AddWithValue("@BID", bookingId);
-                    checkCmd.Parameters.AddWithValue("@Ref", (object?)challanNum ?? DBNull.Value);
-                    var existingCount = Convert.ToInt32(await checkCmd.ExecuteScalarAsync());
-
-                    if (existingCount == 0 && totalAmt > 0)
-                    {
-                        var invSql = "SELECT TOP 1 Id FROM dbo.WN_Invoices WHERE BookingId = @BID ORDER BY Id DESC";
-                        await using var invCmd = new SqlCommand(invSql, c);
-                        invCmd.Parameters.AddWithValue("@BID", bookingId);
-                        var invIdObj = await invCmd.ExecuteScalarAsync();
-                        int? invoiceId = invIdObj != null && invIdObj != DBNull.Value ? Convert.ToInt32(invIdObj) : null;
-
-                        // The columns WN_Payments has (as WN_RecordInvoicePayment writes them): a pending (StatusId 1) record,
-                        // method 1 and the challan number as reference, as the rows made before this insert broke in August 2026.
-                        const string paySql = @"
-                            INSERT INTO dbo.WN_Payments (
-                                IdGUID, Amount, TransactionRef, InvoiceId, PaymentMethodId, CurrencyCode, GatewayRef,
-                                StatusId, ExpiresOn, CreatedById, CreatedOn, UserIdInt, BookingIdInt
-                            ) VALUES (
-                                NEWID(), @AMT, @REF, @INV, 1, 'PKR', @REF,
-                                1, @EXP, @CBY, SYSDATETIME(), @UID, @BID
-                            );";
-                        await using var payCmd = new SqlCommand(paySql, c);
-                        payCmd.Parameters.AddWithValue("@UID", userId);
-                        payCmd.Parameters.AddWithValue("@BID", bookingId);
-                        payCmd.Parameters.AddWithValue("@INV", (object?)invoiceId ?? DBNull.Value);
-                        payCmd.Parameters.AddWithValue("@AMT", totalAmt);
-                        payCmd.Parameters.AddWithValue("@REF", (object?)challanNum ?? $"WN-BK-{bookingId}");
-                        payCmd.Parameters.AddWithValue("@EXP", validity);
-                        payCmd.Parameters.AddWithValue("@CBY", (object?)createdById ?? DBNull.Value);
-                        await payCmd.ExecuteNonQueryAsync();
-                    }
+                    // Writes a pending (StatusId 1) record for the booking's total when the booking has none yet and the
+                    // total is above 0; the reference is the challan number, else WN-BK- and the booking id.
+                    await using var payCmd = SP("dbo.WN_Payments_EnsureBookingChallanRecord", c);
+                    payCmd.Parameters.AddWithValue("@BID", bookingId);
+                    payCmd.Parameters.AddWithValue("@Ref", (object?)challanNum ?? DBNull.Value);
+                    payCmd.Parameters.AddWithValue("@UID", userId);
+                    payCmd.Parameters.AddWithValue("@EXP", validity);
+                    payCmd.Parameters.AddWithValue("@CBY", (object?)createdById ?? DBNull.Value);
+                    await payCmd.ExecuteNonQueryAsync();
                 }
                 catch (Exception ex)
                 {
@@ -1975,18 +1659,11 @@ WHERE q.Id = @Id";
             // IDs are ints from code (OrderStatus / booking status lookups), never user input.
             static string List(IEnumerable<int> ids) { var l = ids.Distinct().ToList(); return l.Count == 0 ? "-1" : string.Join(",", l); }
             await using var c = await Open();
-            string source = await InvoiceCoverageSql.SourceAsync(c);   // combined invoice (CMB_02): by booking through the view
-            var sql = $@"
-                SELECT b.Id
-                FROM dbo.WN_Bookings b WITH (NOLOCK)
-                CROSS APPLY (SELECT TOP 1 i.StatusId
-                               FROM {source} i WITH (NOLOCK)
-                              WHERE i.BookingId = b.Id AND i.StatusId NOT IN ({List(voidStatusIds)})
-                              ORDER BY i.IssuedOn, i.Id) fi
-                WHERE ISNULL(b.IsDeleted, 0) = 0
-                  AND b.BookingStatusId IN ({List(pendingStatusIds)})
-                  AND fi.StatusId IN ({List(paidStatusIds)});";
-            await using var cmd = new SqlCommand(sql, c);
+            // Combined invoice (CMB_02): the first invoice is read by booking through the view (SQLMOVE_19).
+            await using var cmd = SP("dbo.WN_Bookings_GetPendingWithPaidFirstInvoice", c);
+            cmd.Parameters.Add("@PendingStatusIds", SqlDbType.VarChar, -1).Value = List(pendingStatusIds);
+            cmd.Parameters.Add("@PaidStatusIds", SqlDbType.VarChar, -1).Value = List(paidStatusIds);
+            cmd.Parameters.Add("@VoidStatusIds", SqlDbType.VarChar, -1).Value = List(voidStatusIds);
             var ids = new List<int>();
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync()) ids.Add(r.GetInt32(0));
@@ -1996,17 +1673,7 @@ WHERE q.Id = @Id";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetCustomerAgreementsDbAsync(int customerId)
         {
             await using var c = await Open();
-            const string sql = @"
-                SELECT a.Id, a.QuotationId, q.QuotationNumber, a.BookingId, a.Status, a.SentDate, a.SignedDate,
-                       a.SignedPdfUploadedAt, CAST(CASE WHEN a.SignedPdfPath IS NULL OR a.SignedPdfPath = '' THEN 0 ELSE 1 END AS BIT) AS HasSignedCopy,
-                       a.FeeAmount, a.SecurityDeposit, a.CustomerName, a.CompanyName,
-                       COALESCE(NULLIF(s.Name, ''), s.Code) AS SpaceName
-                  FROM dbo.WN_Agreements a WITH (NOLOCK)
-                  JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = a.QuotationId
-                  LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId
-                 WHERE q.CustomerId = @CustomerId
-                 ORDER BY a.Id DESC;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Agreements_GetByCustomer", c);
             cmd.Parameters.Add("@CustomerId", SqlDbType.Int).Value = customerId;
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAll(r);
@@ -2015,11 +1682,7 @@ WHERE q.Id = @Id";
         public async Task SetAgreementStatusDbAsync(int agreementId, string status, DateTime? signedDate = null)
         {
             await using var c = await Open();
-            const string sql = @"
-                UPDATE dbo.WN_Agreements
-                   SET Status = @Status, SignedDate = COALESCE(@Signed, SignedDate)
-                 WHERE Id = @Id AND BookingId IS NULL;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Agreements_SetStatus", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = agreementId;
             cmd.Parameters.Add("@Status", SqlDbType.NVarChar, 50).Value = status;
             cmd.Parameters.Add("@Signed", SqlDbType.DateTime2).Value = (object?)signedDate?.Date ?? DBNull.Value;
@@ -2029,14 +1692,8 @@ WHERE q.Id = @Id";
         public async Task MarkAgreementEmailHeldDbAsync(int agreementId, int outboxId)
         {
             await using var c = await Open();
-            // AGR_04 adds HeldEmailOutboxId; before it, only the status changes (the agreement then stays "Email switched off").
-            bool hasColumn;
-            await using (var chk = new SqlCommand("SELECT CASE WHEN COL_LENGTH(N'dbo.WN_Agreements', N'HeldEmailOutboxId') IS NULL THEN 0 ELSE 1 END", c))
-                hasColumn = Convert.ToInt32(await chk.ExecuteScalarAsync()) == 1;
-            var sql = hasColumn
-                ? @"UPDATE dbo.WN_Agreements SET Status = 'EmailHeld', HeldEmailOutboxId = @Outbox WHERE Id = @Id AND BookingId IS NULL;"
-                : @"UPDATE dbo.WN_Agreements SET Status = 'EmailHeld' WHERE Id = @Id AND BookingId IS NULL;";
-            await using var cmd = new SqlCommand(sql, c);
+            // The status and the held e-mail (HeldEmailOutboxId, AGR_04).
+            await using var cmd = SP("dbo.WN_Agreements_MarkEmailHeld", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = agreementId;
             cmd.Parameters.Add("@Outbox", SqlDbType.Int).Value = outboxId;
             await cmd.ExecuteNonQueryAsync();
@@ -2045,13 +1702,7 @@ WHERE q.Id = @Id";
         public async Task<bool> IsInvoiceOwnedByDbAsync(int invoiceId, string email)
         {
             await using var c = await Open();
-            const string sql = @"
-                SELECT CASE WHEN EXISTS (
-                    SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK)
-                    LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
-                    JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = ISNULL(i.UserId, b.UserId)
-                    WHERE i.Id = @Id AND u.Email = @Email) THEN 1 ELSE 0 END;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Invoices_IsOwnedBy", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = invoiceId;
             cmd.Parameters.Add("@Email", SqlDbType.NVarChar, 256).Value = email;
             return Convert.ToInt32(await cmd.ExecuteScalarAsync()) == 1;
@@ -2060,12 +1711,7 @@ WHERE q.Id = @Id";
         public async Task<bool> IsBookingOwnedByDbAsync(int bookingId, string email)
         {
             await using var c = await Open();
-            const string sql = @"
-                SELECT CASE WHEN EXISTS (
-                    SELECT 1 FROM dbo.WN_Bookings b WITH (NOLOCK)
-                    JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId
-                    WHERE b.Id = @Id AND u.Email = @Email) THEN 1 ELSE 0 END;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Bookings_IsOwnedBy", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = bookingId;
             cmd.Parameters.Add("@Email", SqlDbType.NVarChar, 256).Value = email;
             return Convert.ToInt32(await cmd.ExecuteScalarAsync()) == 1;
@@ -2075,47 +1721,7 @@ WHERE q.Id = @Id";
         {
             await using var c = await Open();
             // Owner rule = IsInvoiceOwnedByDbAsync (invoice user, else its booking's user), so every row's PDF opens.
-            const string sql = @"
-                SELECT i.Id, i.PublicId, i.InvoiceNumber, i.BookingId, i.LocationId, i.InvoiceTypeId,
-                       i.IssuedOn, i.DueOn,
-                       COALESCE(i.BillingPeriodStart, b.StartOn) AS PeriodStart,
-                       COALESCE(i.BillingPeriodEnd, b.EndOn) AS PeriodEnd,
-                       ISNULL(i.SubTotal, 0) AS SubTotal,
-                       ISNULL(i.DiscountTotal, 0) AS DiscountTotal,
-                       ISNULL(i.RoomRentExclTax, 0) AS RoomRentExclTax,
-                       ISNULL(i.ServiceCharges, 0) AS ServiceCharges,
-                       ISNULL(i.TaxTotal, 0) AS TaxTotal,
-                       ISNULL(i.GrandTotal, 0) AS GrandTotal, ISNULL(i.WHTAmount, 0) AS WHTAmount, ISNULL(i.PaidTotal, 0) AS PaidTotal,
-                       ISNULL(i.CurrencyCode, 'PKR') AS CurrencyCode,
-                       CAST(ISNULL(i.StatusId, 0) AS INT) AS StatusId, LTRIM(RTRIM(os.Description)) AS StatusDescription,
-                       CAST(b.BookingStatusId AS INT) AS BookingStatusId, bs.Code AS BookingStatusCode, bs.Label AS BookingStatusLabel,
-                       COALESCE(NULLIF(s.Name, ''), s.Code) AS SpaceName, s.Code AS SpaceCode, l.Name AS LocationName,
-                       otd.AppliedDiscountAmount AS OneTimeDiscountAmount,
-                       otdLine.Description AS OneTimeDiscountDescription
-                  FROM dbo.WN_Invoices i WITH (NOLOCK)
-                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
-                  JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = ISNULL(i.UserId, b.UserId)
-                  LEFT JOIN dbo.OrderStatus os WITH (NOLOCK) ON os.Id = i.StatusId
-                  LEFT JOIN dbo.WN_BookingStatuses bs WITH (NOLOCK) ON bs.Id = b.BookingStatusId
-                  LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                  LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = COALESCE(i.LocationId, s.LocationId)
-                  OUTER APPLY (   -- combined invoice step 4.6: one discount per booking on it, so their sum (one row as before)
-                      SELECT SUM(x.AppliedDiscountAmount) AS AppliedDiscountAmount
-                      FROM dbo.WN_OneTimeDiscounts x WITH (NOLOCK)
-                      WHERE x.AppliedInvoiceId = i.Id AND x.Status = 'Applied'
-                  ) otd
-                  OUTER APPLY (
-                      SELECT TOP 1 il.Description
-                      FROM dbo.WN_InvoiceLines il WITH (NOLOCK)
-                      WHERE il.InvoiceId = i.Id AND il.UnitPrice < 0
-                      ORDER BY il.Id DESC
-                  ) otdLine
-                 WHERE u.Email = @Email
-                   AND (b.Id IS NULL OR ISNULL(b.IsDeleted, 0) = 0)
-                   AND ISNULL(i.StatusId, 0) <> 40
-                   AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus <> 'PendingApproval')
-                 ORDER BY i.Id DESC;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Invoices_GetMine", c);
             cmd.Parameters.Add("@Email", SqlDbType.NVarChar, 256).Value = email;
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAll(r);
@@ -2129,10 +1735,12 @@ WHERE q.Id = @Id";
             await using var c = await Open();
             // Invoice ids are ints, never user text. Nothing to read before CMB_01 (no share table).
             var combined = new List<int>();
-            await using (var cmd = new SqlCommand($@"IF OBJECT_ID(N'dbo.WN_InvoiceBookings', N'U') IS NOT NULL
-                EXEC (N'SELECT InvoiceId FROM dbo.WN_InvoiceBookings WITH (NOLOCK) WHERE InvoiceId IN ({string.Join(",", ids)}) GROUP BY InvoiceId HAVING COUNT(*) >= 2');", c))
-            await using (var r = await cmd.ExecuteReaderAsync())
+            await using (var cmd = SP("dbo.WN_InvoiceBookings_GetCombinedIds", c))
+            {
+                cmd.Parameters.Add("@InvoiceIds", SqlDbType.VarChar, -1).Value = string.Join(",", ids);
+                await using var r = await cmd.ExecuteReaderAsync();
                 while (await r.ReadAsync()) combined.Add(r.GetInt32(0));
+            }
             foreach (var id in combined)
             {
                 // The same reader as the PDF and e-mail (CMB_45): spaces as printed, several-room bookings with their rooms.
@@ -2151,15 +1759,8 @@ WHERE q.Id = @Id";
             await using var c = await Open();
             // Same "in force" rule as WN_HIK_AccessSuspension_Run step 3: not resolved and no temporary access running today.
             // Booking ids are ints read from the database, never user text.
-            var sql = $@"
-                SELECT s.BookingId, s.InvoiceId, i.InvoiceNumber, i.DueOn, s.SuspendedAt
-                  FROM dbo.WN_HIK_BookingAccessSuspensions s WITH (NOLOCK)
-                  LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = s.InvoiceId
-                 WHERE s.ResolvedAt IS NULL
-                   AND (s.OverrideUntil IS NULL OR s.OverrideUntil < @Today)
-                   AND s.BookingId IN ({string.Join(",", ids)})
-                 ORDER BY s.Id DESC;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_AccessSuspensions_GetOpenByBookings", c);
+            cmd.Parameters.Add("@BookingIds", SqlDbType.VarChar, -1).Value = string.Join(",", ids);
             cmd.Parameters.Add("@Today", SqlDbType.Date).Value = today.Date;
             try
             {
@@ -2189,59 +1790,18 @@ WHERE q.Id = @Id";
         // WN_RecordInvoicePayment set it) and its paid (StatusId 2) WN_Payments rows, by booking or by one of its
         // invoices. Larger, not sum: WN_RecordInvoicePayment writes both for the same money. Used by the customer
         // cancel check and GET booking/my (totalPaidAmount), so "anything paid" means the same in both.
-        private const string BookingPaidApplySql = @"
-                  OUTER APPLY (SELECT ISNULL(SUM(ISNULL(pi.PaidTotal, 0)), 0) AS InvoicePaid
-                                 FROM dbo.WN_Invoices pi WITH (NOLOCK) WHERE pi.BookingId = b.Id AND ISNULL(pi.StatusId, 0) <> 40) paid_inv
-                  OUTER APPLY (SELECT ISNULL(SUM(ISNULL(pp.Amount, 0)), 0) AS PaymentsPaid
-                                 FROM dbo.WN_Payments pp WITH (NOLOCK)
-                                WHERE pp.StatusId = 2
-                                  AND (pp.BookingIdInt = b.Id
-                                       OR pp.InvoiceId IN (SELECT pi2.Id FROM dbo.WN_Invoices pi2 WITH (NOLOCK) WHERE pi2.BookingId = b.Id AND ISNULL(pi2.StatusId, 0) <> 40))) paid_pay";
-
         // The same with combined invoices (CMB_56, step 3.5): the booking's share of each invoice it is on. A combined invoice's PaidTotal,
         // and a payment made on it, count for each booking times its share (share total / invoice total; the owner's decision of
         // 15 Dec 2026, display only). Every other invoice and payment counts exactly as above.
-        private const string BookingPaidApplySharesSql = @"
-                  OUTER APPLY (SELECT ISNULL(SUM(ISNULL(pi.PaidTotal, 0)), 0) AS InvoicePaid
-                                 FROM dbo.WN_vw_BookingInvoiceShares pi WITH (NOLOCK) WHERE pi.BookingId = b.Id AND ISNULL(pi.StatusId, 0) <> 40) paid_inv
-                  OUTER APPLY (SELECT ISNULL(SUM(ISNULL(pp.Amount, 0) * ISNULL(ps.ShareRatio, 1)), 0) AS PaymentsPaid
-                                 FROM dbo.WN_Payments pp WITH (NOLOCK)
-                                 OUTER APPLY (SELECT TOP 1 s.ShareRatio FROM dbo.WN_vw_BookingInvoiceShares s WITH (NOLOCK)
-                                               WHERE s.Id = pp.InvoiceId AND s.BookingId = b.Id AND s.IsCombined = 1 AND ISNULL(s.StatusId, 0) <> 40) ps
-                                WHERE pp.StatusId = 2
-                                  AND (ps.ShareRatio IS NOT NULL
-                                       OR (NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings cb WITH (NOLOCK) WHERE cb.InvoiceId = pp.InvoiceId)
-                                           AND (pp.BookingIdInt = b.Id
-                                                OR pp.InvoiceId IN (SELECT pi2.Id FROM dbo.WN_Invoices pi2 WITH (NOLOCK) WHERE pi2.BookingId = b.Id AND ISNULL(pi2.StatusId, 0) <> 40))))) paid_pay";
+        // Both rules live in dbo.WN_Bookings_GetCancelCheck and dbo.WN_Bookings_GetPaidAmounts (SQLMOVE_19).
 
-        private static volatile bool _bookingSharesView;
-        private static long _bookingSharesViewChecked;
-
-        /// <summary>The paid-on-a-booking APPLY for this database: share-aware once CMB_56 is there (re-checked each minute until then).</summary>
-        private static async Task<string> BookingPaidApplyAsync(SqlConnection c)
-        {
-            if (!_bookingSharesView && DateTime.UtcNow.Ticks - Interlocked.Read(ref _bookingSharesViewChecked) >= TimeSpan.FromMinutes(1).Ticks)
-            {
-                await using var chk = new SqlCommand("SELECT CASE WHEN OBJECT_ID(N'dbo.WN_vw_BookingInvoiceShares', N'V') IS NOT NULL THEN 1 ELSE 0 END", c);
-                _bookingSharesView = Convert.ToInt32(await chk.ExecuteScalarAsync()) == 1;
-                Interlocked.Exchange(ref _bookingSharesViewChecked, DateTime.UtcNow.Ticks);
-            }
-            return _bookingSharesView ? BookingPaidApplySharesSql : BookingPaidApplySql;
-        }
-
-        private const string BookingPaidAmountSql =
-            "CAST(CASE WHEN paid_inv.InvoicePaid > paid_pay.PaymentsPaid THEN paid_inv.InvoicePaid ELSE paid_pay.PaymentsPaid END AS DECIMAL(18,2))";
 
         public async Task<(int StatusId, bool HasPayment)?> GetBookingCancelCheckDbAsync(int bookingId, string email)
         {
             await using var c = await Open();
             // Same owner rule as WN_Bookings_Cancel (the booking's user has this email).
-            var sql = @"
-                SELECT b.BookingStatusId, " + BookingPaidAmountSql + @" AS TotalPaid
-                  FROM dbo.WN_Bookings b WITH (NOLOCK)
-                  JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId" + await BookingPaidApplyAsync(c) + @"
-                 WHERE b.Id = @Id AND b.IsDeleted = 0 AND u.Email = @Email;";
-            await using var cmd = new SqlCommand(sql, c);
+            // The amount paid counts each booking's share of a combined invoice (CMB_56; WN_Bookings_GetCancelCheck, SQLMOVE_19).
+            await using var cmd = SP("dbo.WN_Bookings_GetCancelCheck", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = bookingId;
             cmd.Parameters.Add("@Email", SqlDbType.NVarChar, 256).Value = email;
             await using var r = await cmd.ExecuteReaderAsync();
@@ -2256,11 +1816,8 @@ WHERE q.Id = @Id";
             if (ids.Count == 0) return result;
             await using var c = await Open();
             // Booking ids are ints read from the database, never user text.
-            var sql = @"
-                SELECT b.Id, " + BookingPaidAmountSql + @" AS TotalPaid
-                  FROM dbo.WN_Bookings b WITH (NOLOCK)" + await BookingPaidApplyAsync(c) + $@"
-                 WHERE b.Id IN ({string.Join(",", ids)});";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Bookings_GetPaidAmounts", c);
+            cmd.Parameters.Add("@Ids", SqlDbType.VarChar, -1).Value = string.Join(",", ids);
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync())
                 result[r.GetInt32(0)] = r.IsDBNull(1) ? 0m : Convert.ToDecimal(r.GetValue(1));
@@ -2270,7 +1827,7 @@ WHERE q.Id = @Id";
         public async Task<IDictionary<string, object?>?> GetBookingSummaryRowDbAsync(int bookingId)
         {
             await using var c = await Open();
-            await using var cmd = new SqlCommand("SELECT v.* FROM dbo.WN_vw_BookingSummary v WITH (NOLOCK) WHERE v.BookingId = @Id;", c);
+            await using var cmd = SP("dbo.WN_Bookings_GetSummaryRow", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = bookingId;
             await using var r = await cmd.ExecuteReaderAsync();
             return await r.ReadAsync() ? ToDict(r) : null;
@@ -2279,19 +1836,8 @@ WHERE q.Id = @Id";
         public async Task ApplyAgreementSignedDateDbAsync(int agreementId, int? bookingId, DateTime signedDate)
         {
             await using var c = await Open();
-            const string sql = @"
-                UPDATE dbo.WN_Agreements SET SignedDate = @Signed WHERE Id = @AgreementId;
-                IF @BookingId IS NOT NULL
-                BEGIN
-                    -- The booking is dated on the agreement; the challan is valid for 7 days from that date.
-                    UPDATE dbo.WN_Bookings
-                       SET BookingDate = @Signed, TransactionDate = @Signed, ValidityDate = DATEADD(DAY, 7, @Signed)
-                     WHERE Id = @BookingId;
-                    UPDATE dbo.WN_Challans
-                       SET IssuedOn = @Signed, ValidUntil = DATEADD(DAY, 7, @Signed)
-                     WHERE BookingId = @BookingId;
-                END";
-            await using var cmd = new SqlCommand(sql, c);
+            // The booking is dated on the agreement; the challan is valid for 7 days from that date.
+            await using var cmd = SP("dbo.WN_Agreements_ApplySignedDate", c);
             cmd.Parameters.Add("@AgreementId", SqlDbType.Int).Value = agreementId;
             cmd.Parameters.Add("@BookingId", SqlDbType.Int).Value = (object?)bookingId ?? DBNull.Value;
             cmd.Parameters.Add("@Signed", SqlDbType.DateTime2).Value = signedDate.Date;
@@ -2383,25 +1929,8 @@ WHERE q.Id = @Id";
         {
             // The oldest open invoice is paid first. Net due as WN_RecordInvoicePayment (CMB_73) and One Bill: GrandTotal less
             // WHT (WHTAmount, or WHTRate% of a type 6 invoice without it) less what is paid. 40 = deleted, 86 = cancelled.
-            const string sql = @"
-                SELECT TOP 1 i.Id, i.InvoiceNumber, i.DueOn,
-                       ROUND(ISNULL(i.GrandTotal, 0), 2)
-                       - CASE WHEN ISNULL(i.WHTAmount, 0) > 0 THEN ROUND(i.WHTAmount, 2)
-                              WHEN i.InvoiceTypeId = 6 THEN ROUND(ROUND(ISNULL(i.GrandTotal, 0), 2) * (ISNULL(i.WHTRate, 0) / 100.0), 2)
-                              ELSE 0 END
-                       - ISNULL(i.PaidTotal, 0) AS AmountDue
-                FROM dbo.WN_Invoices i WITH (NOLOCK)
-                WHERE i.BookingId = @BookingId
-                  AND ISNULL(i.StatusId, 0) NOT IN (40, 86)
-                  AND ISNULL(NULLIF(i.ApprovalStatus, ''), 'Approved') = 'Approved'
-                  AND ROUND(ISNULL(i.GrandTotal, 0), 2)
-                      - CASE WHEN ISNULL(i.WHTAmount, 0) > 0 THEN ROUND(i.WHTAmount, 2)
-                             WHEN i.InvoiceTypeId = 6 THEN ROUND(ROUND(ISNULL(i.GrandTotal, 0), 2) * (ISNULL(i.WHTRate, 0) / 100.0), 2)
-                             ELSE 0 END
-                      - ISNULL(i.PaidTotal, 0) >= 1
-                ORDER BY i.Id;";
             await using var c = await Open();
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Invoices_GetOldestOpenByBooking", c);
             cmd.Parameters.AddWithValue("@BookingId", bookingId);
             await using var r = await cmd.ExecuteReaderAsync();
             if (!await r.ReadAsync()) return null;
@@ -2927,8 +2456,7 @@ WHERE q.Id = @Id";
         public async Task DeleteSpaceConfigV2Async(int id)
         {
             await using var c = await Open();
-            await using var cmd = new Microsoft.Data.SqlClient.SqlCommand(
-                "UPDATE dbo.WN_SpaceConfig SET Status = 0, UpdatedOn = GETUTCDATE() WHERE Id = @Id", c);
+            await using var cmd = SP("dbo.WN_SpaceConfig_Deactivate", c);
             cmd.Parameters.AddWithValue("@Id", id);
             await cmd.ExecuteNonQueryAsync();
         }
@@ -2974,8 +2502,7 @@ WHERE q.Id = @Id";
             if (configId == 0)
             {
                 // Find config by locationId + spaceTypeId
-                await using var find = new Microsoft.Data.SqlClient.SqlCommand(
-                    "SELECT Id FROM dbo.WN_SpaceConfig WHERE LocationId=@L AND SpaceTypeId=@ST AND Status=1", c);
+                await using var find = SP("dbo.WN_SpaceConfig_FindActiveId", c);
                 find.Parameters.AddWithValue("@L", locationId);
                 find.Parameters.AddWithValue("@ST", spaceTypeId);
                 await using var fr = await find.ExecuteReaderAsync();
@@ -2990,10 +2517,7 @@ WHERE q.Id = @Id";
             int configMinCode = 0;
             int configTotalSpaces = 0;
 
-            await using (var configCmd = new Microsoft.Data.SqlClient.SqlCommand(
-                "SELECT sc.MinCode, sc.TotalSpaces, sc.LocationId, sc.SpaceTypeId " +
-                "FROM dbo.WN_SpaceConfig sc " +
-                "WHERE sc.Id = @ConfigId AND sc.Status = 1", c))
+            await using (var configCmd = SP("dbo.WN_SpaceConfig_GetGenerateInfo", c))
             {
                 configCmd.Parameters.AddWithValue("@ConfigId", configId);
                 await using var configReader = await configCmd.ExecuteReaderAsync();
@@ -3017,12 +2541,7 @@ WHERE q.Id = @Id";
 
             if (actualLocationId > 0 && actualSpaceTypeId > 0)
             {
-                await using var fix = new Microsoft.Data.SqlClient.SqlCommand(
-                    "UPDATE s SET " +
-                    "    IsActive = ISNULL(s.IsActive, 1)," +
-                    "    Status   = ISNULL(s.Status, 1) " +
-                    "FROM dbo.WN_Spaces s " +
-                    "WHERE s.LocationId = @LocationId AND s.SpaceTypeId = @SpaceTypeId;", c);
+                await using var fix = SP("dbo.WN_Spaces_FillActiveDefaults", c);
                 fix.Parameters.AddWithValue("@LocationId", actualLocationId);
                 fix.Parameters.AddWithValue("@SpaceTypeId", actualSpaceTypeId);
                 await fix.ExecuteNonQueryAsync();
@@ -3410,9 +2929,7 @@ WHERE q.Id = @Id";
             try
             {
                 await using var c = await Open();
-                await using var cmd = new SqlCommand(@"
-                    INSERT INTO dbo.WN_ContactFeedback (ContactId, Outcome, Reason, FollowUpOn, QuotationId, CreatedById)
-                    VALUES (@ContactId, @Outcome, @Reason, @FollowUpOn, @QuotationId, @CreatedById);", c);
+                await using var cmd = SP("dbo.WN_ContactFeedback_Insert", c);
                 cmd.Parameters.AddWithValue("@ContactId", contactId);
                 cmd.Parameters.AddWithValue("@Outcome", outcome);
                 cmd.Parameters.AddWithValue("@Reason", (object?)reason ?? DBNull.Value);
@@ -3434,12 +2951,8 @@ WHERE q.Id = @Id";
             {
                 await using var c = await Open();
                 // Ids are ints from the inquiry list, never user text.
-                await using var cmd = new SqlCommand($@"
-                    SELECT f.ContactId, f.Outcome, f.Reason, f.FollowUpOn, f.QuotationId, f.CreatedOn
-                    FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY ContactId ORDER BY Id DESC) AS rn
-                          FROM dbo.WN_ContactFeedback WITH (NOLOCK)
-                          WHERE ContactId IN ({string.Join(",", ids)})) f
-                    WHERE f.rn = 1;", c);
+                await using var cmd = SP("dbo.WN_ContactFeedback_GetLatest", c);
+                cmd.Parameters.Add("@ContactIds", SqlDbType.VarChar, -1).Value = string.Join(",", ids);
                 await using var r = await cmd.ExecuteReaderAsync();
                 foreach (var row in await ReadAll(r))
                     result[Convert.ToInt32(row["ContactId"])] = row;
@@ -3455,15 +2968,12 @@ WHERE q.Id = @Id";
             try
             {
                 await using var c = await Open();
-                // Location-bound staff: their inquiries + those without a branch (once BR_01 has added the column).
-                var branch = BranchSql.Contacts(await BranchSql.ContactsHaveLocationAsync(c), "ct", locationIds)
-                             + BranchSql.ContactsCategory(await BranchSql.ContactsHaveCategoryAsync(c), "ct", category);
-                await using var cmd = new SqlCommand($@"
-                    SELECT f.ContactId, f.FollowUpOn
-                    FROM (SELECT ContactId, Outcome, FollowUpOn, ROW_NUMBER() OVER (PARTITION BY ContactId ORDER BY Id DESC) AS rn
-                          FROM dbo.WN_ContactFeedback WITH (NOLOCK)) f
-                    JOIN dbo.WN_Contacts ct WITH (NOLOCK) ON ct.Id = f.ContactId
-                    WHERE f.rn = 1 AND f.Outcome = N'future_prospect' AND f.FollowUpOn <= @Today{branch};", c);
+                // Location-bound staff: their inquiries + those without a branch (BR_01); a category (INQ_01) when one is asked.
+                if (category is not null && category != "tour" && category != "general") throw new ArgumentException("Unknown inquiry category.", nameof(category));
+                await using var cmd = SP("dbo.WN_ContactFeedback_GetDueFollowUps", c);
+                cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = locationIds is null ? DBNull.Value
+                    : locationIds.Count == 0 ? "-1" : string.Join(",", locationIds.Distinct());
+                cmd.Parameters.Add("@Category", SqlDbType.NVarChar, 20).Value = (object?)category ?? DBNull.Value;
                 cmd.Parameters.Add("@Today", SqlDbType.Date).Value = today.Date;
                 await using var r = await cmd.ExecuteReaderAsync();
                 while (await r.ReadAsync()) list.Add((r.GetInt32(0), r.GetDateTime(1)));
@@ -3474,45 +2984,10 @@ WHERE q.Id = @Id";
 
         // --- Dashboard ---
 
-        /// <summary>
-        /// Live bookings on the admin dashboard: WN_BookingStatuses codes Pending / Confirmed (ids from the table). A space is "in use"
-        /// (Occupancy KPI and its list of rooms) when it is active (WN_Spaces.Status = 1) and a live, not deleted booking on it
-        /// has StartOn &lt;= now &lt;= EndOn (business time, to the second). Keep GetDashboardOverviewDbAsync and
-        /// GetDashboardOccupiedSpacesDbAsync on this rule so the list always matches the card.
-        /// </summary>
-        private const string DashboardLiveBookingStatuses =
-            "SELECT bs_.Id FROM dbo.WN_BookingStatuses bs_ WITH (NOLOCK) WHERE bs_.Code IN (N'Pending', N'Confirmed')";
-
-        /// <summary>Closed bookings (WN_BookingStatuses Rejected, NoShow, Cancelled), a subquery for IN (...).</summary>
-        private const string DashboardClosedBookingStatuses =
-            "SELECT bs_.Id FROM dbo.WN_BookingStatuses bs_ WITH (NOLOCK) WHERE bs_.Code IN (N'Rejected', N'NoShow', N'Cancelled')";
-
-        /// <summary>dbo.WN_BookingRoomLines (MRQ_61) is on the server: a yes is kept, a no is re-checked every minute (process-wide).</summary>
-        private static volatile bool _roomLines;
-        private static long _roomLinesCheckedTicks;
-
-        private static async Task<bool> HasRoomLinesAsync(SqlConnection c)
-        {
-            if (_roomLines) return true;
-            long last = Interlocked.Read(ref _roomLinesCheckedTicks);
-            if (last != 0 && DateTime.UtcNow.Ticks - last < TimeSpan.TicksPerMinute) return false;
-            await using var cmd = new SqlCommand("SELECT CASE WHEN OBJECT_ID(N'dbo.WN_BookingRoomLines', N'IF') IS NOT NULL THEN 1 ELSE 0 END", c);
-            bool ok = Convert.ToInt32(await cmd.ExecuteScalarAsync()) == 1;
-            if (ok) _roomLines = true; else Interlocked.Exchange(ref _roomLinesCheckedTicks, DateTime.UtcNow.Ticks);
-            return ok;
-        }
-
-        /// <summary>WN_Invoices has its own LocationId (custom invoices); read once, it does not go away.</summary>
-        private static bool? _invoicesHaveLocation;
-
-        private static async Task<bool> InvoicesHaveLocationColumnAsync(SqlConnection c)
-        {
-            if (_invoicesHaveLocation is bool known) return known;
-            await using var cmd = new SqlCommand("SELECT CASE WHEN COL_LENGTH(N'dbo.WN_Invoices', N'LocationId') IS NULL THEN 0 ELSE 1 END", c);
-            var has = Convert.ToInt32(await cmd.ExecuteScalarAsync()) == 1;
-            _invoicesHaveLocation = has;
-            return has;
-        }
+        // Live bookings on the admin dashboard: WN_BookingStatuses codes Pending / Confirmed. A space is "in use" (Occupancy KPI and
+        // its list of rooms) when it is active (WN_Spaces.Status = 1) and a live, not deleted booking on it has StartOn <= now <= EndOn
+        // (business time, to the second). dbo.WN_Dash_GetOverview and dbo.WN_Dash_GetOccupiedSpaces (SQLMOVE_21) keep this rule, so the
+        // list always matches the card. Every room of a multi-room booking counts (MRQ_61).
 
         /// <summary>
         /// Admin dashboard overview (read-only): [0] headline numbers, [1] last 6 months,
@@ -3545,198 +3020,15 @@ WHERE q.Id = @Id";
             static string List(IEnumerable<int> ids) { var l = ids.Distinct().ToList(); return l.Count == 0 ? "-1" : string.Join(",", l); }
             // Still owed is worked out from the amounts (Owed below, as the Invoices list), so openInvoiceStatusIds is not used.
             var paid = List(paidStatusIds); var voids = List(voidStatusIds);
-            // Location filter: null = all locations; otherwise only spaces in those locations (ints, never user text).
-            var spaceLocFilter = locationIds is null ? "1 = 1" : $"s.LocationId IN ({List(locationIds)})";
             await using var c = await Open();
-            // Every room of a multi-room booking counts for occupancy once MRQ_61 is on the server (DashboardRoomsSql); else today's text.
-            var roomLines = await HasRoomLinesAsync(c);
-            var bookingRows = DashboardRoomsSql.OverviewBookings(roomLines);
-            // An invoice belongs to its own location (custom invoices), else its booking's room location; the customer's
-            // profile location never counts. Same rule as the Invoices list (LST_02), so the cards and the list agree.
-            var invLocFilter = locationIds is null ? "1 = 1"
-                : await InvoicesHaveLocationColumnAsync(c)
-                    ? $"COALESCE(i.LocationId, s.LocationId) IN ({List(locationIds)})"
-                    : $"s.LocationId IN ({List(locationIds)})";
-            var sql = $@"
-                DECLARE @Now DATETIME2(0) = @BizNow;   -- business (Pakistan) wall-clock time from the app clock
-                -- same point, one period ago (a custom range: as many days ago as the range is long)
-                DECLARE @MonthAgo DATETIME2(0) = CASE WHEN @FromP IS NULL THEN DATEADD(MONTH, -@PMonths, @Now)
-                                                      ELSE DATEADD(DAY, -(DATEDIFF(DAY, @FromP, @ToP) + 1), @Now) END;
-                DECLARE @Today DATE = CAST(@Now AS DATE);
-                DECLARE @MonthStart DATE = DATEFROMPARTS(YEAR(@Today), MONTH(@Today), 1);
-                DECLARE @PStart DATE = CASE WHEN @FromP IS NOT NULL THEN @FromP ELSE CASE @PMonths
-                    WHEN 12 THEN DATEFROMPARTS(YEAR(@Today), 1, 1)
-                    WHEN 3  THEN DATEFROMPARTS(YEAR(@Today), ((MONTH(@Today) - 1) / 3) * 3 + 1, 1)
-                    ELSE @MonthStart END END;
-                DECLARE @PEnd DATE = DATEADD(DAY, 1, @ToP);   -- custom range: the day after its last day; NULL = to date
-                -- Invoiced / Paid / still owed of the period count invoices by their rent period, so the period has an END: the
-                -- whole month / quarter / year (an invoice made early for a later month belongs to that month, not to this one).
-                -- They are compared with the WHOLE previous period, as the CEO and Sales dashboards do.
-                DECLARE @PBillEnd DATE = COALESCE(@PEnd, DATEADD(MONTH, @PMonths, @PStart));
-                -- previous period to date (a custom range: the same number of days just before it)
-                DECLARE @PrevMonthStart DATE = CASE WHEN @FromP IS NULL THEN DATEADD(MONTH, -@PMonths, @PStart)
-                                                    ELSE DATEADD(DAY, -(DATEDIFF(DAY, @FromP, @ToP) + 1), @FromP) END;
-                DECLARE @PrevEnd DATE = CASE WHEN @FromP IS NULL THEN DATEADD(DAY, DATEDIFF(DAY, @PStart, @Today) + 1, @PrevMonthStart)
-                                             ELSE @FromP END;
-                -- never past the start of the current period (e.g. 31 Mar: the previous month to date would run into March)
-                IF @PrevEnd > @PStart SET @PrevEnd = @PStart;
-                DECLARE @SeriesEnd DATE = CASE WHEN @ToP IS NULL THEN @MonthStart ELSE DATEFROMPARTS(YEAR(@ToP), MONTH(@ToP), 1) END;
-                DECLARE @SoonEnd DATETIME2(0) = DATEADD(DAY, @Days, @Now);
-
-                DECLARE @Spaces TABLE (Id INT PRIMARY KEY, Name NVARCHAR(200));
-                INSERT INTO @Spaces (Id, Name)
-                SELECT s.Id, COALESCE(NULLIF(s.Name, ''), s.Code)
-                  FROM dbo.WN_Spaces s WITH (NOLOCK)
-                 WHERE s.Status = 1 AND {spaceLocFilter};
-
-{DashboardRoomsSql.OverviewLive(roomLines)}
-
-                DECLARE @Inv TABLE (Id INT PRIMARY KEY, InvoiceNumber NVARCHAR(50), BookingId INT NULL, UserId INT NULL, IssuedOn DATETIME NULL, DueOn DATE NULL, GrandTotal DECIMAL(18,4), PaidTotal DECIMAL(18,4), StatusId INT, WhtAmount DECIMAL(18,4), Owed BIT, PeriodStart DATETIME NULL,
-                                     Deposit DECIMAL(18,4) NOT NULL DEFAULT 0);   -- the refundable security deposit on the invoice (not revenue; capped at the total)
-                -- Owed = still owed, as the Invoices list works it out from the amounts: not Paid (nothing left after WHT, and
-                -- something paid or a Paid status). A Paid status with nothing paid is still owed.
-                INSERT INTO @Inv
-                SELECT i.Id, i.InvoiceNumber, i.BookingId, i.UserId, i.IssuedOn, i.DueOn, ISNULL(i.GrandTotal, 0), ISNULL(i.PaidTotal, 0), i.StatusId, ISNULL(i.WHTAmount, 0),
-                       CASE WHEN ROUND(ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0), 2) <= 0.005
-                                 AND (ISNULL(i.PaidTotal, 0) > 0 OR i.StatusId IN ({paid})) THEN 0 ELSE 1 END,
-                       COALESCE(i.BillingPeriodStart, b.StartOn, i.IssuedOn),  -- rent period the invoice is for (Invoiced / Paid / Owed cards of the period)
-                       CASE WHEN ISNULL(i.SecurityDepositAmount, 0) <= 0 OR ISNULL(i.GrandTotal, 0) <= 0 THEN 0
-                            WHEN i.SecurityDepositAmount > i.GrandTotal THEN i.GrandTotal ELSE i.SecurityDepositAmount END   -- as the CEO / Sales dashboards
-                  FROM dbo.WN_Invoices i WITH (NOLOCK)
-                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
-                  LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                 WHERE i.StatusId NOT IN ({voids})
-                    AND ISNULL(i.StatusId, 0) <> 40
-                    AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus = N'Approved')
-                   AND {invLocFilter};
-
-{DashboardRoomsSql.OverviewCounts(roomLines, paid)}
-
-                -- [1] last 12 months (occupancy measured at month end, or now for the current month); a custom range:
-                -- the months it touches, money and new bookings inside it
-                ;WITH m AS (
-                    SELECT n, DATEADD(MONTH, -n, @SeriesEnd) AS MStart
-                      FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11),(12),(13),(14),(15),(16),(17),(18),(19),(20),(21),(22),(23),(24)) v(n)
-                     WHERE n < @Series
-                )
-                SELECT CONVERT(VARCHAR(7), m.MStart, 126) AS Month,
-                       (SELECT COUNT(*) FROM dbo.WN_Bookings nb WITH (NOLOCK)
-                         WHERE ISNULL(nb.IsDeleted, 0) = 0 AND nb.SpaceId IN (SELECT Id FROM @Spaces)
-                           AND nb.CreatedOn >= m.MStart AND nb.CreatedOn < DATEADD(MONTH, 1, m.MStart)
-                           AND (@PEnd IS NULL OR (nb.CreatedOn >= DATEADD(MINUTE, -@UtcShift, CAST(@PStart AS DATETIME2(0)))
-                                                  AND nb.CreatedOn < DATEADD(MINUTE, -@UtcShift, CAST(@PEnd AS DATETIME2(0)))))   -- CreatedOn is UTC
-                           AND nb.BookingStatusId NOT IN ({DashboardClosedBookingStatuses})) AS NewBookings,
-                       (SELECT ISNULL(SUM(GrandTotal - Deposit), 0) FROM @Inv WHERE IssuedOn >= m.MStart AND IssuedOn < DATEADD(MONTH, 1, m.MStart)
-                           AND (@PEnd IS NULL OR (IssuedOn >= @PStart AND IssuedOn < @PEnd))) AS Invoiced,   -- without security deposits
-                       (SELECT ISNULL(SUM(GrandTotal - Deposit), 0) FROM @Inv WHERE IssuedOn >= m.MStart AND IssuedOn < DATEADD(MONTH, 1, m.MStart)
-                           AND (@PEnd IS NULL OR (IssuedOn >= @PStart AND IssuedOn < @PEnd)) AND StatusId IN ({paid})) AS Paid,
-                       (SELECT COUNT(DISTINCT SpaceId) FROM @Live
-                         WHERE StartOn <= x.At AND EndOn >= x.At) AS Occupied
-                  FROM m
-                 CROSS APPLY (SELECT CASE WHEN m.MStart = @MonthStart THEN @Now ELSE DATEADD(SECOND, -1, CAST(DATEADD(MONTH, 1, m.MStart) AS DATETIME2(0))) END AS At) x
-                 ORDER BY m.MStart;
-
-                -- [2] overdue invoices
-                SELECT TOP 6 i.BookingId, i.InvoiceNumber AS Reference, i.DueOn AS [Date], (i.GrandTotal - i.WhtAmount - i.PaidTotal) AS Amount,
-                       sp.Name AS Space,
-                       COALESCE(NULLIF(cust.Name, ''), NULLIF(u.Name, ''), NULLIF(u.UserName, ''), NULLIF(u.Email, ''), 'Customer') AS Customer
-                  FROM @Inv i
-                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
-                  LEFT JOIN @Spaces sp ON sp.Id = b.SpaceId
-                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = ISNULL(b.UserId, i.UserId)
-                 OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email) AS Name
-                                FROM dbo.WN_Customers cu WITH (NOLOCK)
-                               WHERE (b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode)
-                                  OR (ISNULL(b.UserId, i.UserId) IS NOT NULL AND cu.UserId = ISNULL(b.UserId, i.UserId))
-                                  OR (u.Email IS NOT NULL AND cu.Email = u.Email)) cust
-                 WHERE i.Owed = 1 AND i.DueOn < @Today
-                 ORDER BY i.DueOn, i.Id;
-
-                -- [3] leases ending soon
-                SELECT TOP 6 l.Id AS BookingId, CONCAT('#', l.Id) AS Reference, l.EndOn AS [Date], l.TotalAmount AS Amount,
-                       sp.Name AS Space,
-                       COALESCE(NULLIF(cust.Name, ''), NULLIF(u.Name, ''), NULLIF(u.UserName, ''), NULLIF(u.Email, ''), 'Customer') AS Customer
-                  FROM {bookingRows} l
-                  JOIN @Spaces sp ON sp.Id = l.SpaceId
-                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = l.UserId
-                 OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email) AS Name
-                                FROM dbo.WN_Customers cu WITH (NOLOCK)
-                               WHERE (l.CustomerCode IS NOT NULL AND cu.Code = l.CustomerCode)
-                                  OR (l.UserId IS NOT NULL AND cu.UserId = l.UserId)
-                                  OR (u.Email IS NOT NULL AND cu.Email = u.Email)) cust
-                 WHERE l.StatusCode = N'Confirmed' AND l.EndOn >= @Now AND l.EndOn <= @SoonEnd
-                 ORDER BY l.EndOn;
-
-                -- [4] bookings waiting for confirmation
-                SELECT TOP 6 l.Id AS BookingId, CONCAT('#', l.Id) AS Reference, l.StartOn AS [Date], l.TotalAmount AS Amount,
-                       sp.Name AS Space,
-                       COALESCE(NULLIF(cust.Name, ''), NULLIF(u.Name, ''), NULLIF(u.UserName, ''), NULLIF(u.Email, ''), 'Customer') AS Customer
-                  FROM {bookingRows} l
-                  JOIN @Spaces sp ON sp.Id = l.SpaceId
-                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = l.UserId
-                 OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email) AS Name
-                                FROM dbo.WN_Customers cu WITH (NOLOCK)
-                               WHERE (l.CustomerCode IS NOT NULL AND cu.Code = l.CustomerCode)
-                                  OR (l.UserId IS NOT NULL AND cu.UserId = l.UserId)
-                                  OR (u.Email IS NOT NULL AND cu.Email = u.Email)) cust
-                 WHERE l.StatusCode = N'Pending' AND l.EndOn >= @Now
-                 ORDER BY l.StartOn;
-
-                -- [5] receivables aging (open balance by days past due)
-                SELECT b.Bucket, b.SortOrder, ISNULL(SUM(x.Balance), 0) AS Amount, COUNT(x.Id) AS Invoices
-                  FROM (VALUES ('Not due', 0), ('1-30 days', 1), ('31-60 days', 2), ('61-90 days', 3), ('90+ days', 4)) b(Bucket, SortOrder)
-                  LEFT JOIN (
-                        SELECT i.Id, (i.GrandTotal - i.WhtAmount - i.PaidTotal) AS Balance,
-                               CASE WHEN i.DueOn IS NULL OR i.DueOn >= @Today THEN 0
-                                    WHEN DATEDIFF(DAY, i.DueOn, @Today) <= 30 THEN 1
-                                    WHEN DATEDIFF(DAY, i.DueOn, @Today) <= 60 THEN 2
-                                    WHEN DATEDIFF(DAY, i.DueOn, @Today) <= 90 THEN 3
-                                    ELSE 4 END AS SortOrder
-                          FROM @Inv i WHERE i.Owed = 1
-                  ) x ON x.SortOrder = b.SortOrder
-                 GROUP BY b.Bucket, b.SortOrder
-                 ORDER BY b.SortOrder;
-
-                -- [6] occupancy by space type (right now)
-                SELECT COALESCE(NULLIF(st.Description, ''), 'Other') AS SpaceType,
-                       COUNT(*) AS Total,
-                       SUM(occ.IsOccupied) AS Occupied
-                  FROM dbo.WN_Spaces s WITH (NOLOCK)
-                  JOIN @Spaces sp ON sp.Id = s.Id
-                  LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
-                 OUTER APPLY (SELECT CASE WHEN EXISTS (SELECT 1 FROM @Live l WHERE l.SpaceId = s.Id AND l.StartOn <= @Now AND l.EndOn >= @Now)
-                                          THEN 1 ELSE 0 END AS IsOccupied) occ
-                 GROUP BY COALESCE(NULLIF(st.Description, ''), 'Other')
-                 ORDER BY COUNT(*) DESC;
-
-                -- [7] top customers by invoiced amount, last 12 months
-                SELECT TOP 5 t.Customer, SUM(t.GrandTotal) AS Amount, COUNT(*) AS Invoices
-                  FROM (
-                        SELECT i.GrandTotal,
-                               COALESCE(NULLIF(cust.Name, ''), NULLIF(u.Name, ''), NULLIF(u.UserName, ''), CONCAT('Customer #', ISNULL(b.UserId, i.UserId))) AS Customer
-                          FROM @Inv i
-                          LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
-                          LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = ISNULL(b.UserId, i.UserId)
-                         OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email) AS Name
-                                        FROM dbo.WN_Customers cu WITH (NOLOCK)
-                                       WHERE (b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode)
-                                          OR (ISNULL(b.UserId, i.UserId) IS NOT NULL AND cu.UserId = ISNULL(b.UserId, i.UserId))
-                                          OR (u.Email IS NOT NULL AND cu.Email = u.Email)) cust
-                         WHERE i.IssuedOn >= @PStart AND (@PEnd IS NULL OR i.IssuedOn < @PEnd)
-                  ) t
-                 GROUP BY t.Customer
-                 ORDER BY SUM(t.GrandTotal) DESC;
-
-                -- [8] leases expiring, next 6 months
-                ;WITH f AS (
-                    SELECT n, DATEADD(MONTH, n, @MonthStart) AS MStart FROM (VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9),(10),(11)) v(n) WHERE n < @Ahead
-                )
-                SELECT CONVERT(VARCHAR(7), f.MStart, 126) AS Month,
-                       (SELECT COUNT(*) FROM {bookingRows} l WHERE l.EndOn >= f.MStart AND l.EndOn < DATEADD(MONTH, 1, f.MStart) AND l.EndOn >= @Now) AS Leases,
-                       (SELECT ISNULL(SUM(l.TotalAmount), 0) FROM {bookingRows} l WHERE l.EndOn >= f.MStart AND l.EndOn < DATEADD(MONTH, 1, f.MStart) AND l.EndOn >= @Now) AS Value
-                  FROM f
-                 ORDER BY f.MStart;";
-            await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 60 };
+            // dbo.WN_Dash_GetOverview (SQLMOVE_21). Location filter: null = all locations; otherwise only spaces in those locations
+            // (ints, never user text). An invoice belongs to its own location (custom invoices), else its booking's room location; the
+            // customer's profile location never counts. Same rule as the Invoices list (LST_02), so the cards and the list agree.
+            await using var cmd = SP("dbo.WN_Dash_GetOverview", c);
+            cmd.CommandTimeout = 60;
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = locationIds is null ? DBNull.Value : List(locationIds);
+            cmd.Parameters.Add("@Paid", SqlDbType.VarChar, -1).Value = paid;
+            cmd.Parameters.Add("@Voids", SqlDbType.VarChar, -1).Value = voids;
             cmd.Parameters.Add("@Days", SqlDbType.Int).Value = endingSoonDays;
             cmd.Parameters.Add("@PMonths", SqlDbType.Int).Value = months;
             cmd.Parameters.Add("@BizNow", SqlDbType.DateTime2).Value = businessNow ?? _clock.Now;
@@ -3751,7 +3043,7 @@ WHERE q.Id = @Id";
         }
 
         /// <summary>
-        /// The rooms behind the overview's Occupancy KPI (read-only), on the same rule (see DashboardLiveBookingStatuses):
+        /// The rooms behind the overview's Occupancy KPI (read-only), on the same rule (see the dashboard comment above):
         /// [0] TotalSpaces = active spaces in the locations, [1] one row per active space with a live booking covering now.
         /// When a space has several (e.g. morning + evening shifts) the row shows a confirmed one before a pending one,
         /// then the earliest start, and BookingCount says how many there are. Sorted by location, then room.
@@ -3759,44 +3051,10 @@ WHERE q.Id = @Id";
         public async Task<List<List<IDictionary<string, object?>>>> GetDashboardOccupiedSpacesDbAsync(IReadOnlyCollection<int>? locationIds, DateTime businessNow)
         {
             // Location filter as the overview: null = all locations; otherwise only spaces in those locations (ints, never user text).
-            var ids = locationIds?.Distinct().ToList();
-            var spaceLocFilter = ids is null ? "1 = 1" : $"s.LocationId IN ({(ids.Count == 0 ? "-1" : string.Join(",", ids))})";
             await using var c = await Open();
-            var roomLines = await HasRoomLinesAsync(c);   // every room of a multi-room booking (DashboardRoomsSql), as the overview
-            var sql = $@"
-                DECLARE @Now DATETIME2(0) = @BizNow;   -- business (Pakistan) wall-clock time from the app clock, as the overview
-
-                -- [0] the card's ""of Y"": active spaces
-                SELECT COUNT(*) AS TotalSpaces
-                  FROM dbo.WN_Spaces s WITH (NOLOCK)
-                 WHERE s.Status = 1 AND {spaceLocFilter};
-
-                -- [1] the card's ""X"": active spaces with a live booking right now, one row each
-{DashboardRoomsSql.OccupiedSpacesLive(roomLines, spaceLocFilter, DashboardLiveBookingStatuses)}
-                SELECT s.Id AS SpaceId, s.Code AS SpaceCode, COALESCE(NULLIF(s.Name, ''), s.Code) AS Room,
-                       s.LocationId, loc.Name AS Location, COALESCE(NULLIF(st.Description, ''), 'Other') AS SpaceType,
-                       s.Capacity AS Seats, NULLIF(l.Capacity, 0) AS BookedSeats,
-                       l.Id AS BookingId, l.StartOn, l.EndOn, l.BookingStatusId AS StatusId,
-                       COALESCE(NULLIF(bs.Label, ''),
-                                CASE l.BookingStatusId WHEN 1 THEN 'Pending' WHEN 2 THEN 'Confirmed' END,
-                                CONCAT('Status ', l.BookingStatusId)) AS Status,
-                       l.BookingCount, l.CustomerCode,
-                       COALESCE(NULLIF(cust.Name, ''), NULLIF(u.Name, ''), NULLIF(u.UserName, ''), NULLIF(u.Email, ''), 'Customer') AS Customer
-                  FROM live l
-                  JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = l.SpaceId
-                  LEFT JOIN dbo.WN_Locations loc WITH (NOLOCK) ON loc.Id = s.LocationId
-                  LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId
-                  LEFT JOIN dbo.WN_BookingStatuses bs WITH (NOLOCK) ON bs.Id = l.BookingStatusId
-                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = l.UserId
-                 OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email) AS Name
-                                FROM dbo.WN_Customers cu WITH (NOLOCK)
-                               WHERE (l.CustomerCode IS NOT NULL AND cu.Code = l.CustomerCode)
-                                  OR (l.UserId IS NOT NULL AND cu.UserId = l.UserId)
-                                  OR (u.Email IS NOT NULL AND cu.Email = u.Email)
-                               ORDER BY CASE WHEN cu.Code = l.CustomerCode THEN 0 WHEN cu.UserId = l.UserId THEN 1 ELSE 2 END, cu.Id) cust
-                 WHERE l.rn = 1
-                 ORDER BY loc.Name, Room, s.Code, s.Id;";
-            await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 60 };
+            await using var cmd = SP("dbo.WN_Dash_GetOccupiedSpaces", c);   // every room of a multi-room booking, as the overview
+            cmd.CommandTimeout = 60;
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = LocsValue(locationIds);
             cmd.Parameters.Add("@BizNow", SqlDbType.DateTime2).Value = businessNow;
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadResultSets(r);
@@ -3813,66 +3071,12 @@ WHERE q.Id = @Id";
         public async Task<List<List<IDictionary<string, object?>>>> GetDashboardSecurityCollectedDbAsync(IReadOnlyCollection<int>? locationIds, DateTime from,
             DateTime? toExclusive, DateTime prevFrom, DateTime prevToExclusive)
         {
-            var ids = locationIds?.Distinct().ToList();
             await using var c = await Open();
-            var locExpr = await InvoicesHaveLocationColumnAsync(c) ? "COALESCE(i.LocationId, s.LocationId)" : "s.LocationId";
-            // Location ids are ints from code, never user text.
-            var locFilter = ids is null ? "1 = 1" : $"{locExpr} IN ({(ids.Count == 0 ? "-1" : string.Join(",", ids))})";
-            // One SELECT (CTEs, no temporary tables): every receipt / payment with deposit money in the period or the previous one;
-            // the service totals them, so the card and the list can never disagree.
-            var sql = $@"
-                ;WITH rec AS (
-                    -- active fee receipts: the deposit inside the receipt, on the receipt date
-                    SELECT N'receipt' AS Kind, fr.Id AS RefId, fr.ReceiptDate AS ReceivedOn, CAST(fr.Code AS NVARCHAR(150)) AS ReceiptNumber,
-                           CAST(v.Code AS NVARCHAR(100)) AS VoucherNumber, i.Id AS InvoiceId, CAST(i.InvoiceNumber AS NVARCHAR(100)) AS InvoiceNumber,
-                           b.Id AS BookingId, CAST(b.ChallanNumber AS NVARCHAR(100)) AS ChallanNumber, COALESCE(NULLIF(s.Name, ''), s.Code) AS Space,
-                           {locExpr} AS LocationId, ISNULL(b.UserId, i.UserId) AS UserId, b.CustomerCode, fr.CustomerIdGUID AS CustomerGuid,
-                           CAST(CASE WHEN fr.SecurityDepositAmount > fr.TotalAmount THEN fr.TotalAmount ELSE fr.SecurityDepositAmount END AS DECIMAL(18,4)) AS Amount
-                      FROM dbo.WN_FeeReceipts fr WITH (NOLOCK)
-                      LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.PublicId = fr.InvoiceIdGUID
-                      LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
-                      LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                      LEFT JOIN dbo.Vouchers v WITH (NOLOCK) ON v.Id = fr.VoucherId
-                     WHERE fr.Status = 1 AND ISNULL(fr.SecurityDepositAmount, 0) > 0 AND ISNULL(fr.TotalAmount, 0) > 0
-                       AND (fr.ReceiptDate >= @PrevFrom AND fr.ReceiptDate < @PrevEnd OR fr.ReceiptDate >= @From AND (@To IS NULL OR fr.ReceiptDate < @To))
-                       AND {locFilter}
-                    UNION ALL
-                    -- paid payments (Pakistan day = UTC + the zone's offset): their share of the invoice's deposit
-                    SELECT N'payment', p.Id, pd.PaidDay,
-                           CAST(COALESCE(NULLIF(LTRIM(RTRIM(p.TransactionRef)), N''), NULLIF(LTRIM(RTRIM(p.GatewayRef)), N''), CONCAT(N'Payment #', p.Id)) AS NVARCHAR(150)),
-                           NULL, i.Id, CAST(i.InvoiceNumber AS NVARCHAR(100)), b.Id, CAST(b.ChallanNumber AS NVARCHAR(100)), COALESCE(NULLIF(s.Name, ''), s.Code),
-                           {locExpr}, COALESCE(b.UserId, i.UserId, p.UserIdInt), b.CustomerCode, NULL,
-                           CAST(ISNULL(p.Amount, 0) * (CASE WHEN i.SecurityDepositAmount > i.GrandTotal THEN i.GrandTotal ELSE i.SecurityDepositAmount END) / i.GrandTotal AS DECIMAL(18,4))
-                      FROM dbo.WN_Payments p WITH (NOLOCK)
-                      JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = p.InvoiceId
-                      LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = COALESCE(p.BookingIdInt, i.BookingId)
-                      LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                     CROSS APPLY (SELECT CAST(DATEADD(MINUTE, @UtcShift, COALESCE(p.PaidOn, p.CreatedOn)) AS DATE) AS PaidDay) pd
-                     WHERE p.StatusId = 2 AND ISNULL(p.Amount, 0) > 0 AND ISNULL(i.SecurityDepositAmount, 0) > 0 AND ISNULL(i.GrandTotal, 0) > 0
-                       AND (pd.PaidDay >= @PrevFrom AND pd.PaidDay < @PrevEnd OR pd.PaidDay >= @From AND (@To IS NULL OR pd.PaidDay < @To))
-                       AND {locFilter}
-                       AND NOT EXISTS (SELECT 1 FROM dbo.WN_FeeReceipts fr WITH (NOLOCK) WHERE fr.Status = 1 AND fr.InvoiceIdGUID = i.PublicId)
-                )
-                -- the customer of a row: the receipt's customer first, else the booking's code, else the user
-                SELECT r.Kind, r.RefId, r.ReceivedOn, r.ReceiptNumber, r.VoucherNumber, r.InvoiceId, r.InvoiceNumber, r.BookingId, r.ChallanNumber, r.Space,
-                       r.LocationId, loc.Name AS Location, r.Amount,
-                       COALESCE(NULLIF(cust.Person, N''), NULLIF(u.Name, N''), NULLIF(u.UserName, N''), NULLIF(cust.Company, N''), NULLIF(u.Email, N''),
-                                CASE WHEN r.UserId IS NOT NULL THEN CONCAT(N'Customer #', r.UserId) ELSE N'Customer' END) AS Customer,
-                       NULLIF(cust.Company, N'') AS Company,
-                       COALESCE(CAST(cust.Id AS NVARCHAR(60)), CONCAT(N'u', r.UserId), CONCAT(N'r', r.Kind, r.RefId)) AS CustomerKey,
-                       CASE WHEN r.ReceivedOn >= @From AND (@To IS NULL OR r.ReceivedOn < @To) THEN 1 ELSE 0 END AS InPeriod
-                  FROM rec r
-                  LEFT JOIN dbo.WN_Locations loc WITH (NOLOCK) ON loc.Id = r.LocationId
-                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = r.UserId
-                 OUTER APPLY (SELECT TOP 1 cu.Id, NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, N' ', cu.LastName))), N'') AS Person, cu.Company
-                                FROM dbo.WN_Customers cu WITH (NOLOCK)
-                               WHERE (r.CustomerGuid IS NOT NULL AND cu.IdGUID = r.CustomerGuid)
-                                  OR (r.CustomerCode IS NOT NULL AND cu.Code = r.CustomerCode)
-                                  OR (r.UserId IS NOT NULL AND cu.UserId = r.UserId)
-                               ORDER BY CASE WHEN r.CustomerGuid IS NOT NULL AND cu.IdGUID = r.CustomerGuid THEN 0
-                                             WHEN r.CustomerCode IS NOT NULL AND cu.Code = r.CustomerCode THEN 1 ELSE 2 END, cu.Id) cust
-                 ORDER BY r.ReceivedOn DESC, r.Kind, r.RefId DESC;";
-            await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 60 };
+            // dbo.WN_Dash_GetSecurityCollected (SQLMOVE_21): one SELECT (CTEs, no temporary tables), every receipt / payment with
+            // deposit money in the period or the previous one; the service totals them, so the card and the list can never disagree.
+            await using var cmd = SP("dbo.WN_Dash_GetSecurityCollected", c);
+            cmd.CommandTimeout = 60;
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = LocsValue(locationIds);
             cmd.Parameters.Add("@From", SqlDbType.Date).Value = from.Date;
             cmd.Parameters.Add("@To", SqlDbType.Date).Value = (object?)toExclusive?.Date ?? DBNull.Value;
             cmd.Parameters.Add("@PrevFrom", SqlDbType.Date).Value = prevFrom.Date;
@@ -3897,108 +3101,14 @@ WHERE q.Id = @Id";
             // part that makes an item new again (e.g. agreement status, quotation status, KYC document count).
             // Status IDs are ints from code (OrderStatus lookups), never user input.
             var open = openInvoiceStatusIds.Distinct().ToList();
-            var openList = open.Count == 0 ? "-1" : string.Join(",", open);
-            // Location-bound staff: every location they are assigned to (ints from claims, never user text); null = all.
-            var locList = locationIds is null ? null : (locationIds.Distinct().ToList() is { Count: > 0 } ll ? string.Join(",", ll) : "-1");
-            string InLoc(string column) => locList is null ? "1 = 1" : $"{column} IN ({locList})";
-            string SpaceIn(string spaceIdColumn) => locList is null ? "1 = 1"
-                : $"EXISTS (SELECT 1 FROM dbo.WN_Spaces s WITH (NOLOCK) WHERE s.Id = {spaceIdColumn} AND s.LocationId IN ({locList}))";
             await using var c = await Open();
-            // Offline machines of the caller's locations (and unassigned ones) once machines have a location.
-            var machinesLoc = DeviceLocationSql.Filter(await DeviceLocationSql.HasColumnAsync(c), "hd", locationIds);
-            // Tour inquiries of the caller's locations and those without a branch (once BR_01 has added WN_Contacts.LocationId).
-            var contactsLoc = BranchSql.Contacts(await BranchSql.ContactsHaveLocationAsync(c), "ct", branchLocationIds);
-            // INQ_01: the Tour Inquiries badge counts tour inquiries only; new Simple Inquiries have their own badge.
-            var hasCategory = await BranchSql.ContactsHaveCategoryAsync(c);
-            var tourOnly = BranchSql.ContactsCategory(hasCategory, "ct", InquiryCategories.Tour);
-            var sql = $@"
-                DECLARE @Items TABLE (K VARCHAR(20) NOT NULL, ItemKey NVARCHAR(100) NOT NULL);
-
-                -- KYC: the documents table is read only by stored procedures elsewhere; skip it if it is not there.
-                IF OBJECT_ID(N'dbo.WN_CustomerKYCDocuments', N'U') IS NOT NULL
-                    INSERT INTO @Items (K, ItemKey)
-                    SELECT 'Kyc', CONCAT(d.CustomerId, ':', COUNT(*))
-                      FROM dbo.WN_CustomerKYCDocuments d WITH (NOLOCK)
-                     WHERE d.IsActive = 1 AND d.Status = 0   -- KycDocumentStatus.Pending
-                       AND ({(locList is null ? "1 = 1" : $@"EXISTS (
-                            SELECT 1
-                              FROM dbo.WN_Customers cu WITH (NOLOCK)
-                              LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = cu.UserId
-                             WHERE cu.Id = d.CustomerId
-                               AND ({InLoc("u.LocationId")} OR EXISTS (
-                                    SELECT 1
-                                      FROM dbo.WN_Bookings kb WITH (NOLOCK)
-                                      JOIN dbo.WN_Spaces ks WITH (NOLOCK) ON ks.Id = kb.SpaceId
-                                     WHERE {InLoc("ks.LocationId")}
-                                       AND (kb.CustomerCode = cu.Code OR (cu.UserId IS NOT NULL AND kb.UserId = cu.UserId)))))")})
-                     GROUP BY d.CustomerId;
-
-                INSERT INTO @Items (K, ItemKey)
-                -- signed copy waiting for verification (customer upload or admin upload not yet confirmed) + send failures
-                SELECT 'Agreements', CONCAT(a.Id, ':', a.Status)
-                  FROM dbo.WN_Agreements a WITH (NOLOCK)
-                  JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = a.QuotationId
-                 WHERE a.BookingId IS NULL
-                   AND (a.Status IN ('EmailFailed', 'EmailHeld', 'EmailDiscarded') OR (a.SignedPdfPath IS NOT NULL AND a.SignedPdfPath <> ''))
-                   AND ISNULL(q.Status, '') NOT IN ('Declined', 'Rejected', 'Cancelled', 'Expired')
-                   AND NOT EXISTS (SELECT 1 FROM dbo.WN_Agreements a2 WITH (NOLOCK)
-                                    WHERE a2.QuotationId = a.QuotationId AND a2.Id > a.Id)
-                   AND {SpaceIn("q.SpaceId")}
-                UNION ALL
-                -- contact + book-tour messages still New (WN_Contacts_Insert writes StatusId 1), plus the old website bookings
-                -- still only in WN_BookTour (no branch; status 0 / 1 / empty = New, as the list shows them): the same
-                -- inquiries as the Tour Inquiries New filter and the dashboard figure. Their keys start with bt.
-                SELECT 'Contacts', CAST(ct.Id AS NVARCHAR(20)) FROM dbo.WN_Contacts ct WITH (NOLOCK) WHERE ct.StatusId = 1{contactsLoc}{tourOnly}
-                UNION ALL{(hasCategory ? $@"
-                -- Simple Inquiries (INQ_01): WhatsApp customers who typed free text, still New.
-                SELECT 'ContactsGeneral', CAST(ct.Id AS NVARCHAR(20)) FROM dbo.WN_Contacts ct WITH (NOLOCK)
-                 WHERE ct.StatusId = 1{contactsLoc}{BranchSql.ContactsCategory(true, "ct", InquiryCategories.General)}
-                UNION ALL" : "")}
-                SELECT 'Contacts', CONCAT('bt', bt.Id) FROM dbo.WN_BookTour bt WITH (NOLOCK) WHERE {BranchSql.OldWebsiteNewWhere}
-                UNION ALL
-                -- bookings waiting for confirmation (same rule as the dashboard's PendingConfirmations)
-                SELECT 'Bookings', CAST(b.Id AS NVARCHAR(20))
-                  FROM dbo.WN_Bookings b WITH (NOLOCK)
-                 WHERE ISNULL(b.IsDeleted, 0) = 0 AND b.BookingStatusId IN (1, 5) AND b.EndOn >= @Now
-                   AND {SpaceIn("b.SpaceId")}
-                UNION ALL
-                -- accepted by the customer (agreement not sent yet) + declined in the last 7 days
-                SELECT 'Quotations', CONCAT(q.Id, ':', q.Status)
-                  FROM dbo.WN_Quotations q WITH (NOLOCK)
-                 WHERE (q.Status = 'Accepted'
-                        OR (q.Status = 'Declined' AND EXISTS (
-                               SELECT 1 FROM dbo.WN_QuotationResponses qr WITH (NOLOCK)
-                                WHERE qr.QuotationId = q.Id AND qr.ResponseType = 'Declined'
-                                  AND qr.RespondedDate >= DATEADD(DAY, -7, GETUTCDATE()))))   -- RespondedDate is written with GETUTCDATE()
-                   AND {SpaceIn("q.SpaceId")}
-                UNION ALL
-                -- overdue: still owed (Unpaid / Partial / Challan Expire, legacy + OrderStatus) and past the due date
-                SELECT 'Invoices', CAST(i.Id AS NVARCHAR(20))
-                  FROM dbo.WN_Invoices i WITH (NOLOCK)
-                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
-                 WHERE i.StatusId IN ({openList}) AND i.DueOn < @Today AND ISNULL(i.StatusId, 0) <> 40
-                   AND {SpaceIn("b.SpaceId")}
-                UNION ALL
-                -- door access suspended right now: open suspension, no override running, booking still running
-                -- (same conditions as GetHikAccessOverviewDbAsync)
-                SELECT 'AccessSuspended', CAST(sus.Id AS NVARCHAR(20))
-                  FROM dbo.WN_HIK_BookingAccessSuspensions sus WITH (NOLOCK)
-                  JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = sus.BookingId
-                 WHERE sus.ResolvedAt IS NULL
-                   AND (sus.OverrideUntil IS NULL OR sus.OverrideUntil < @Today)
-                   AND ISNULL(b.IsDeleted, 0) = 0
-                   AND b.BookingStatusId NOT IN (3, 4, 6, 86) -- rejected / old cancelled / no show / cancelled
-                   AND EXISTS (SELECT 1 FROM dbo.WN_BookingDetails d WITH (NOLOCK)
-                                WHERE d.BookingGuid = b.IdGUID AND d.IsDeleted = 0
-                                  AND d.EndDateTime >= @Today)   -- = MAX(EndDateTime) >= @Today
-                   AND {SpaceIn("b.SpaceId")}
-                UNION ALL
-                -- offline door machines; Last_seen makes a machine that drops off again count as new
-                SELECT 'MachinesOffline', CONCAT(hd.Id, ':', CONVERT(VARCHAR(19), hd.Last_seen, 126))
-                  FROM dbo.WN_HIK_Devices hd WITH (NOLOCK) WHERE hd.Online = 0{machinesLoc};
-
-                SELECT K, ItemKey FROM @Items;";
-            await using var cmd = new SqlCommand(sql, c);
+            // dbo.WN_Nav_GetBadgeItems (SQLMOVE_21). Location-bound staff: every location they are assigned to (ints from claims, never
+            // user text); null = all. Offline machines of those locations and unassigned ones; tour inquiries of their branches and
+            // those without one (BR_01); new Simple Inquiries have their own badge (INQ_01).
+            await using var cmd = SP("dbo.WN_Nav_GetBadgeItems", c);
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = LocsValue(locationIds);
+            cmd.Parameters.Add("@BranchLocs", SqlDbType.VarChar, -1).Value = LocsValue(branchLocationIds);
+            cmd.Parameters.Add("@Open", SqlDbType.VarChar, -1).Value = open.Count == 0 ? "-1" : string.Join(",", open);
             cmd.Parameters.Add("@Today", SqlDbType.Date).Value = businessToday.Date;
             cmd.Parameters.Add("@Now", SqlDbType.DateTime2).Value = businessNow;
             var list = new List<(string, string)>();
@@ -4012,10 +3122,7 @@ WHERE q.Id = @Id";
         {
             // Item keys each user marked as read, per sidebar route (WN_NAV_BadgeReads; created by the user's script).
             await using var c = await Open();
-            const string sql = @"
-                IF OBJECT_ID(N'dbo.WN_NAV_BadgeReads', N'U') IS NOT NULL
-                    SELECT RouteKey, ReadItems FROM dbo.WN_NAV_BadgeReads WITH (NOLOCK) WHERE UserEmail = @Email;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_NAV_BadgeReads_GetByUser", c);
             cmd.Parameters.Add("@Email", SqlDbType.NVarChar, 200).Value = userEmail;
             var result = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
             await using var r = await cmd.ExecuteReaderAsync();
@@ -4030,29 +3137,12 @@ WHERE q.Id = @Id";
         public async Task<bool> SaveNavBadgeReadsDbAsync(string userEmail, IDictionary<string, List<string>> itemsByRoute)
         {
             await using var c = await Open();
-            const string ensureTableSql = @"
-                IF OBJECT_ID(N'dbo.WN_NAV_BadgeReads', N'U') IS NULL
-                BEGIN
-                    CREATE TABLE dbo.WN_NAV_BadgeReads (
-                        UserEmail NVARCHAR(200) NOT NULL,
-                        RouteKey NVARCHAR(100) NOT NULL,
-                        ReadItems NVARCHAR(MAX) NULL,
-                        ReadAt DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
-                        CONSTRAINT PK_WN_NAV_BadgeReads PRIMARY KEY CLUSTERED (UserEmail, RouteKey)
-                    );
-                END";
-            await using (var ensureCmd = new SqlCommand(ensureTableSql, c))
+            await using (var ensureCmd = SP("dbo.WN_NAV_BadgeReads_EnsureTable", c))
                 await ensureCmd.ExecuteNonQueryAsync();
 
-            const string sql = @"
-                UPDATE dbo.WN_NAV_BadgeReads SET ReadItems = @Items, ReadAt = SYSUTCDATETIME()
-                 WHERE UserEmail = @Email AND RouteKey = @Route;
-                IF @@ROWCOUNT = 0
-                    INSERT INTO dbo.WN_NAV_BadgeReads (UserEmail, RouteKey, ReadItems, ReadAt)
-                    VALUES (@Email, @Route, @Items, SYSUTCDATETIME());";
             foreach (var (route, items) in itemsByRoute)
             {
-                await using var cmd = new SqlCommand(sql, c);
+                await using var cmd = SP("dbo.WN_NAV_BadgeReads_Save", c);
                 cmd.Parameters.Add("@Email", SqlDbType.NVarChar, 200).Value = userEmail;
                 cmd.Parameters.Add("@Route", SqlDbType.NVarChar, 100).Value = route;
                 cmd.Parameters.Add("@Items", SqlDbType.NVarChar, -1).Value = System.Text.Json.JsonSerializer.Serialize(items);
@@ -4167,18 +3257,6 @@ WHERE q.Id = @Id";
             return (Convert.ToInt32(id), Convert.ToDecimal(rate), active);
         }
 
-        /// <summary>
-        /// Column holding the chosen WN_WHTaxRate Id: WHTaxId (after rename) or WHTRate_ID or the old name
-        /// (WN_Bookings.WHTRate / WN_Quotations.WithholdingTaxRate), so the API works across schema versions.
-        /// </summary>
-        private static async Task<string> WhtIdColumnAsync(SqlConnection c, string table, string oldName, SqlTransaction? tx = null)
-        {
-            await using var cmd = new SqlCommand("SELECT CASE WHEN COL_LENGTH(@T, 'WHTaxId') IS NOT NULL THEN 'WHTaxId' WHEN COL_LENGTH(@T, 'WHTRate_ID') IS NOT NULL THEN 'WHTRate_ID' ELSE @O END", c, tx);
-            cmd.Parameters.AddWithValue("@T", table);
-            cmd.Parameters.AddWithValue("@O", oldName);
-            return (string)(await cmd.ExecuteScalarAsync() ?? oldName);
-        }
-
         /// <summary>The WHT rate Id from a quotation / booking row, under WHTaxId, WHTRate_ID, or the old column name.</summary>
         public static object? WhtIdValue(IDictionary<string, object?> row, string oldName)
         {
@@ -4273,8 +3351,7 @@ WHERE q.Id = @Id";
             // WN_Customers_GetByGuid has no NTN / SECP columns; the list (WN_Customers_GetList) has them.
             if (!row.ContainsKey("NTN") && row.TryGetValue("Id", out var cid) && cid is not null)
             {
-                await using var tax = new SqlCommand(
-                    "SELECT NTN, SecpRegistrationNo FROM dbo.WN_Customers WITH (NOLOCK) WHERE Id = @Id;", c);
+                await using var tax = SP("dbo.WN_Customers_GetTaxIds", c);
                 tax.Parameters.Add("@Id", SqlDbType.Int).Value = Convert.ToInt32(cid);
                 await using var tr = await tax.ExecuteReaderAsync();
                 if (await tr.ReadAsync())
@@ -4290,19 +3367,11 @@ WHERE q.Id = @Id";
             return row;
         }
 
-        private static volatile bool _keepSeparateColumn;   // once there, kept
         private static volatile bool _customerOptionReady;  // CMB_44: once there, kept
 
         private static async Task<bool> ReadKeepInvoicesSeparateAsync(SqlConnection c, int customerId)
         {
-            if (!_keepSeparateColumn)
-            {
-                // A batch naming a missing column fails to compile, so look first.
-                await using var chk = new SqlCommand("SELECT CASE WHEN COL_LENGTH(N'dbo.WN_Customers', N'KeepInvoicesSeparate') IS NULL THEN 0 ELSE 1 END;", c);
-                if (Convert.ToInt32(await chk.ExecuteScalarAsync()) == 0) return false;
-                _keepSeparateColumn = true;
-            }
-            await using var cmd = new SqlCommand("SELECT CAST(KeepInvoicesSeparate AS BIT) FROM dbo.WN_Customers WITH (NOLOCK) WHERE Id = @Id;", c);
+await using var cmd = new SqlCommand("dbo.WN_Customers_GetKeepInvoicesSeparate", c) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = customerId;
             var v = await cmd.ExecuteScalarAsync();
             return v is bool b && b;
@@ -4478,15 +3547,7 @@ WHERE q.Id = @Id";
             // Same row WN_Bookings_Insert charges from (PRC_02): the space's location + space type, else a space type of the
             // same category at that location.
             await using var c = await Open();
-            await using var cmd = new SqlCommand(@"
-                SELECT TOP 1 pc.PricePerHour, pc.PricePerDay, pc.PricePerMonth, pc.SecurityDeposit
-                FROM dbo.WN_SpaceConfig pc WITH (NOLOCK)
-                JOIN dbo.WN_Spaces      s   WITH (NOLOCK) ON s.Id   = @SpaceId
-                JOIN dbo.WN_SpaceTypes  st  WITH (NOLOCK) ON st.Id  = s.SpaceTypeId
-                LEFT JOIN dbo.WN_SpaceTypes pst WITH (NOLOCK) ON pst.Id = pc.SpaceTypeId
-                WHERE pc.LocationId = s.LocationId AND pc.Status = 1
-                  AND (pc.SpaceTypeId = s.SpaceTypeId OR pst.CategoryId = st.CategoryId)
-                ORDER BY CASE WHEN pc.SpaceTypeId = s.SpaceTypeId THEN 0 ELSE 1 END, pc.Id DESC", c);
+            await using var cmd = SP("dbo.WN_SpaceConfig_GetPriceForSpace", c);
             cmd.Parameters.AddWithValue("@SpaceId", spaceId);
             await using var r = await cmd.ExecuteReaderAsync();
             return await r.ReadAsync() ? ToDict(r) : null;
@@ -4573,13 +3634,9 @@ WHERE q.Id = @Id";
         public async Task InsertQuotationDetailsAsync(int quotationId, IEnumerable<QuotationDetailDto> details, int? createdById)
         {
             await using var c = await Open();
-            const string sql = @"
-INSERT INTO dbo.WN_QuotationDetails (QuotationId, FeeType, Description, Quantity, UnitPrice, Amount, CreatedById)
-VALUES (@QuotationId, @FeeType, @Description, @Quantity, @UnitPrice, @Amount, @CreatedById)";
-
             foreach (var det in details)
             {
-                await using var cmd = new SqlCommand(sql, c);
+                await using var cmd = SP("dbo.WN_QuotationDetails_Insert", c);
                 cmd.Parameters.AddWithValue("@QuotationId", quotationId);
                 cmd.Parameters.AddWithValue("@FeeType", (object?)det.FeeType ?? DBNull.Value);
                 cmd.Parameters.AddWithValue("@Description", (object?)det.Description ?? DBNull.Value);
@@ -4813,8 +3870,7 @@ END";
         public async Task UpdatePersonAsync(int personId, string name, string email, string phone)
         {
             await using var c = await Open();
-            const string sql = @"UPDATE dbo.WN_Persons SET Name = @Name, Email = @Email, Phone = @Phone WHERE PersonId = @PersonId;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Persons_UpdateContact", c);
             cmd.Parameters.AddWithValue("@PersonId", personId);
             cmd.Parameters.AddWithValue("@Name", name);
             cmd.Parameters.AddWithValue("@Email", email);
@@ -4825,14 +3881,8 @@ END";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetCustomerAttendantsDbAsync(int customerId)
         {
             await using var c = await Open();
-            const string sql = @"
-                SELECT ca.Id AS CustomerAttendantId, p.PersonId, p.PersonGuid, p.Name, p.Email, p.Phone, p.IdType, p.IdNumber, ca.CustomerId, ca.IsActive, ca.CreatedAt
-                FROM dbo.WN_CustomerAttendants ca WITH (NOLOCK)
-                JOIN dbo.WN_Persons p WITH (NOLOCK) ON p.PersonId = ca.PersonId
-                WHERE ca.CustomerId = @CustomerId AND ca.IsActive = 1
-                ORDER BY p.Name ASC;";
-            await using var cmd = new SqlCommand(sql, c);
-            cmd.Parameters.AddWithValue("@CustomerId", customerId);
+            await using var cmd = SP("dbo.WN_CustomerAttendants_GetActiveByCustomer", c);
+            cmd.Parameters.Add("@CustomerId", SqlDbType.Int).Value = customerId;
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAllRowsAsync(r);
         }
@@ -4840,33 +3890,7 @@ END";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetBookingAttendantsDbAsync(int bookingDetailId)
         {
             await using var c = await Open();
-            const string sql = @"
-                SELECT 
-                    ba.Id,
-                    ba.BookingDetailId,
-                    ba.PersonId,
-                    p.PersonGuid,
-                    ba.CustomerId,
-                    p.Name,
-                    p.Email,
-                    p.Phone,
-                    p.IdType,
-                    p.IdNumber,
-                    ba.AssignedFrom,
-                    ba.AssignedTo,
-                    ISNULL(acc.IsEnabled, 1) AS IsEnabled,
-                    ba.IsOverCapacity,
-                    ba.ExcessSeatCount,
-                    ba.SurchargeApplied,
-                    hpm.MachineID AS MachineId,
-                    (SELECT COUNT(1) FROM dbo.WN_HIK_PendingOps po WITH (NOLOCK) WHERE po.employee_no = hpm.MachineID) AS HikPendingOps
-                FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)
-                JOIN dbo.WN_Persons p WITH (NOLOCK) ON p.PersonId = ba.PersonId
-                LEFT JOIN dbo.WN_AccessStatus acc WITH (NOLOCK) ON acc.BookingDetailId = ba.BookingDetailId AND acc.PersonId = ba.PersonId
-                LEFT JOIN dbo.WN_HIK_PersonMap hpm WITH (NOLOCK) ON hpm.PersonId = ba.PersonId
-                WHERE ba.BookingDetailId = @BookingDetailId AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))
-                ORDER BY p.Name ASC;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_BookingAttendants_GetCurrent", c);
             cmd.Parameters.AddWithValue("@BookingDetailId", bookingDetailId);
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAllRowsAsync(r);
@@ -4879,24 +3903,7 @@ END";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetActiveAttendantAssignmentCandidatesDbAsync(string email, string idNumber, string phoneKey, string name)
         {
             await using var c = await Open();
-            const string sql = @"
-                SELECT
-                    p.PersonId, p.PersonGuid, p.Name, p.Email, p.Phone, p.IdType, p.IdNumber,
-                    ba.BookingDetailId,
-                    ISNULL(bd.SpaceName, '') AS SpaceName,
-                    ISNULL(acc.IsEnabled, 1) AS IsEnabled
-                FROM dbo.WN_Persons p WITH (NOLOCK)
-                JOIN dbo.WN_BookingAttendants ba WITH (NOLOCK) ON ba.PersonId = p.PersonId
-                LEFT JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = ba.BookingDetailId
-                LEFT JOIN dbo.WN_AccessStatus acc WITH (NOLOCK) ON acc.BookingDetailId = ba.BookingDetailId AND acc.PersonId = ba.PersonId
-                WHERE (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))
-                  AND (
-                        (@Email <> '' AND LOWER(LTRIM(RTRIM(p.Email))) = @Email)
-                     OR (@IdNumber <> '' AND UPPER(REPLACE(REPLACE(p.IdNumber, '-', ''), ' ', '')) = @IdNumber)
-                     OR (@Phone <> '' AND REPLACE(REPLACE(REPLACE(p.Phone, '-', ''), ' ', ''), '+', '') LIKE '%' + @Phone)
-                     OR (@Name <> '' AND LOWER(LTRIM(RTRIM(p.Name))) = @Name)
-                  );";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_BookingAttendants_FindCandidates", c);
             cmd.Parameters.AddWithValue("@Email", (email ?? "").Trim().ToLowerInvariant());
             cmd.Parameters.AddWithValue("@IdNumber", idNumber ?? "");
             cmd.Parameters.AddWithValue("@Phone", phoneKey ?? "");
@@ -4911,7 +3918,7 @@ END";
             try
             {
                 await using var c = await Open();
-                await using var cmd = new SqlCommand("SELECT SendWhtInvoice FROM dbo.WN_Quotations WITH (NOLOCK) WHERE Id = @Id", c);
+                await using var cmd = SP("dbo.WN_Quotations_GetSendWhtInvoice", c);
                 cmd.Parameters.AddWithValue("@Id", quotationId);
                 var v = await cmd.ExecuteScalarAsync();
                 return v is not null && v is not DBNull && Convert.ToBoolean(v);
@@ -4922,8 +3929,7 @@ END";
         public async Task<(bool SendWht, decimal? WhTaxId)> GetBookingWhtAsync(int bookingId)
         {
             await using var c = await Open();
-            var col = await WhtIdColumnAsync(c, "dbo.WN_Bookings", "WHTRate");
-            await using var cmd = new SqlCommand($"SELECT ISNULL(SendWhtInvoice, 0) AS SendWhtInvoice, {col} AS WhTaxId FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @Id", c);
+            await using var cmd = SP("dbo.WN_Bookings_GetWht", c);
             cmd.Parameters.AddWithValue("@Id", bookingId);
             await using var r = await cmd.ExecuteReaderAsync();
             if (!await r.ReadAsync()) return (false, null);
@@ -4935,14 +3941,10 @@ END";
         public async Task SetBookingWhtAsync(int bookingId, decimal? whTaxId)
         {
             await using var c = await Open();
-            var col = await WhtIdColumnAsync(c, "dbo.WN_Bookings", "WHTRate");
             // Standard: flag off and no Id (the column may be NOT NULL on older schemas: then it is left as is).
-            var sql = whTaxId is > 0
-                ? $"UPDATE dbo.WN_Bookings SET SendWhtInvoice = 1, {col} = @W WHERE Id = @Id"
-                : $"UPDATE dbo.WN_Bookings SET SendWhtInvoice = 0, {col} = CASE WHEN COLUMNPROPERTY(OBJECT_ID(N'dbo.WN_Bookings'), '{col}', 'AllowsNull') = 1 THEN NULL ELSE {col} END WHERE Id = @Id";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Bookings_SetWht", c);
             cmd.Parameters.AddWithValue("@Id", bookingId);
-            if (whTaxId is > 0) cmd.Parameters.AddWithValue("@W", whTaxId.Value);
+            cmd.Parameters.AddWithValue("@W", whTaxId is > 0 ? whTaxId.Value : DBNull.Value);
             await cmd.ExecuteNonQueryAsync();
         }
 
@@ -4953,15 +3955,7 @@ END";
             try
             {
                 await using var c = await Open();
-                await using var ensureCmd = new SqlCommand(@"
-                    IF OBJECT_ID(N'dbo.WN_Roles', N'U') IS NOT NULL
-                    BEGIN
-                        IF NOT EXISTS (SELECT 1 FROM dbo.WN_Roles WHERE Id = 20 OR RoleName = N'network_engineer')
-                            INSERT INTO dbo.WN_Roles (Id, RoleName, DisplayName, IsActive, CreatedAt)
-                            VALUES (20, N'network_engineer', N'Network Engineer', 1, SYSUTCDATETIME());
-                        ELSE
-                            UPDATE dbo.WN_Roles SET IsActive = 1 WHERE (Id = 20 OR RoleName = N'network_engineer') AND IsActive = 0;
-                    END", c);
+                await using var ensureCmd = SP("dbo.WN_Roles_EnsureNetworkEngineer", c);
                 try { await ensureCmd.ExecuteNonQueryAsync(); } catch { }
                 await using var cmd = SP("dbo.WN_Roles_GetList", c);
                 await using var r = await cmd.ExecuteReaderAsync();
@@ -4979,8 +3973,8 @@ END";
             try
             {
                 await using var c = await Open();
-                await using var cmd = new SqlCommand("SELECT LocationId FROM dbo.WN_UserLocations WITH (NOLOCK) WHERE UserId = @UserId", c);
-                cmd.Parameters.AddWithValue("@UserId", userId);
+                await using var cmd = SP("dbo.WN_UserLocations_GetByUser", c);
+                cmd.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
                 await using var r = await cmd.ExecuteReaderAsync();
                 while (await r.ReadAsync()) ids.Add(r.GetInt32(0));
             }
@@ -4997,13 +3991,8 @@ END";
             try
             {
                 await using var c = await Open();
-                var names = string.Join(",", idList.Select((_, i) => "@U" + i));
-                await using var cmd = new SqlCommand($@"
-                    SELECT ul.UserId, ul.LocationId, ISNULL(l.Name, '') AS Name
-                    FROM dbo.WN_UserLocations ul WITH (NOLOCK)
-                    LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ul.LocationId
-                    WHERE ul.UserId IN ({names})", c);
-                for (int i = 0; i < idList.Count; i++) cmd.Parameters.AddWithValue("@U" + i, idList[i]);
+                await using var cmd = SP("dbo.WN_UserLocations_GetByUsers", c);
+                cmd.Parameters.Add("@UserIds", SqlDbType.VarChar, -1).Value = string.Join(",", idList);
                 await using var r = await cmd.ExecuteReaderAsync();
                 while (await r.ReadAsync())
                 {
@@ -5026,92 +4015,13 @@ END";
             {
                 await using var c = await Open();
                 await using var tx = (SqlTransaction)await c.BeginTransactionAsync();
-                await using (var userLock = new SqlCommand(
-                    "SELECT Id FROM dbo.WN_Users WITH (UPDLOCK, HOLDLOCK) WHERE Id = @UserId;", c, tx))
+                // Lock the user, replace the locations, then drop manager links that no longer share a location (one procedure).
+                await using (var set = SP("dbo.WN_UserLocations_Set", c, tx))
                 {
-                    userLock.Parameters.AddWithValue("@UserId", userId);
-                    await userLock.ExecuteScalarAsync();
-                }
-                await using (var del = new SqlCommand("DELETE FROM dbo.WN_UserLocations WHERE UserId = @UserId", c, tx))
-                {
-                    del.Parameters.AddWithValue("@UserId", userId);
-                    await del.ExecuteNonQueryAsync();
-                }
-                foreach (var locId in locationIds.Distinct())
-                {
-                    await using var ins = new SqlCommand(
-                        "INSERT INTO dbo.WN_UserLocations (UserId, LocationId, CreatedById) VALUES (@UserId, @LocationId, @CreatedById)", c, tx);
-                    ins.Parameters.AddWithValue("@UserId", userId);
-                    ins.Parameters.AddWithValue("@LocationId", locId);
-                    ins.Parameters.AddWithValue("@CreatedById", (object?)actorId ?? DBNull.Value);
-                    await ins.ExecuteNonQueryAsync();
-                }
-                await using (var clearOwn = new SqlCommand(
-                    "UPDATE dbo.WN_Users SET ManagerId = NULL WHERE Id = @UserId AND RoleId <> 16;", c, tx))
-                {
-                    clearOwn.Parameters.AddWithValue("@UserId", userId);
-                    await clearOwn.ExecuteNonQueryAsync();
-                }
-                await using (var clearStaleAssignment = new SqlCommand(@"
-                    UPDATE executive
-                    SET ManagerId = NULL
-                    FROM dbo.WN_Users executive
-                    WHERE executive.Id = @UserId
-                      AND executive.ManagerId IS NOT NULL
-                      AND NOT EXISTS (
-                        SELECT 1
-                        FROM dbo.WN_Users manager
-                        WHERE manager.Id = executive.ManagerId AND manager.IsActive = 1 AND manager.RoleId = 18
-                          AND (
-                            (manager.LocationId IS NOT NULL AND manager.LocationId = executive.LocationId)
-                            OR (manager.LocationId IS NOT NULL AND EXISTS (
-                                SELECT 1 FROM dbo.WN_UserLocations executiveLocation
-                                WHERE executiveLocation.UserId = executive.Id AND executiveLocation.LocationId = manager.LocationId))
-                            OR (executive.LocationId IS NOT NULL AND EXISTS (
-                                SELECT 1 FROM dbo.WN_UserLocations managerLocation
-                                WHERE managerLocation.UserId = manager.Id AND managerLocation.LocationId = executive.LocationId))
-                            OR EXISTS (
-                                SELECT 1
-                                FROM dbo.WN_UserLocations executiveLocation
-                                JOIN dbo.WN_UserLocations managerLocation ON managerLocation.LocationId = executiveLocation.LocationId
-                                WHERE executiveLocation.UserId = executive.Id AND managerLocation.UserId = manager.Id)
-                          )
-                      );", c, tx))
-                {
-                    clearStaleAssignment.Parameters.AddWithValue("@UserId", userId);
-                    await clearStaleAssignment.ExecuteNonQueryAsync();
-                }
-                await using (var cleanup = new SqlCommand(@"
-                    UPDATE report
-                    SET ManagerId = NULL
-                    FROM dbo.WN_Users report
-                    WHERE report.ManagerId = @UserId
-                      AND (
-                        NOT EXISTS (SELECT 1 FROM dbo.WN_Users manager
-                                    WHERE manager.Id = @UserId AND manager.IsActive = 1 AND manager.RoleId = 18)
-                        OR NOT EXISTS (
-                            SELECT 1
-                            FROM dbo.WN_Users manager
-                            WHERE manager.Id = @UserId
-                              AND (
-                                (manager.LocationId IS NOT NULL AND manager.LocationId = report.LocationId)
-                                OR (manager.LocationId IS NOT NULL AND EXISTS (
-                                    SELECT 1 FROM dbo.WN_UserLocations reportLocation
-                                    WHERE reportLocation.UserId = report.Id AND reportLocation.LocationId = manager.LocationId))
-                                OR (report.LocationId IS NOT NULL AND EXISTS (
-                                    SELECT 1 FROM dbo.WN_UserLocations managerLocation
-                                    WHERE managerLocation.UserId = @UserId AND managerLocation.LocationId = report.LocationId))
-                                OR EXISTS (
-                                    SELECT 1
-                                    FROM dbo.WN_UserLocations reportLocation
-                                    JOIN dbo.WN_UserLocations managerLocation ON managerLocation.LocationId = reportLocation.LocationId
-                                    WHERE reportLocation.UserId = report.Id AND managerLocation.UserId = @UserId)
-                              )
-                        )
-                      );", c, tx))
-                {
-                    cleanup.Parameters.AddWithValue("@UserId", userId);
-                    await cleanup.ExecuteNonQueryAsync();
+                    set.Parameters.AddWithValue("@UserId", userId);
+                    set.Parameters.Add("@LocationIds", SqlDbType.VarChar, -1).Value = string.Join(",", locationIds.Distinct());
+                    set.Parameters.AddWithValue("@CreatedById", (object?)actorId ?? DBNull.Value);
+                    await set.ExecuteNonQueryAsync();
                 }
                 await tx.CommitAsync();
                 return true;
@@ -5125,8 +4035,8 @@ END";
         public async Task<int?> GetSpaceLocationIdAsync(int spaceId)
         {
             await using var c = await Open();
-            await using var cmd = new SqlCommand("SELECT LocationId FROM dbo.WN_Spaces WITH (NOLOCK) WHERE Id = @Id", c);
-            cmd.Parameters.AddWithValue("@Id", spaceId);
+            await using var cmd = SP("dbo.WN_Spaces_GetLocationId", c);
+            cmd.Parameters.Add("@Id", SqlDbType.Int).Value = spaceId;
             var v = await cmd.ExecuteScalarAsync();
             return v is null || v is DBNull ? null : Convert.ToInt32(v);
         }
@@ -5197,8 +4107,7 @@ END";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetAccessStatusExportDbAsync()
         {
             await using var c = await Open();
-            const string sql = @"SELECT PersonGuid, Name, Phone, Email, IsEnabled, BookingDetailId, CustomerId FROM dbo.WN_vw_AccessStatusExport;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_AccessStatus_GetExport", c);
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAllRowsAsync(r);
         }
@@ -5206,34 +4115,8 @@ END";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetCustomerActiveSpacesDbAsync(int customerId)
         {
             await using var c = await Open();
-            const string sqlTemplate = @"
-                SELECT 
-                    bd.Id AS BookingDetailId,
-                    bd.BookingGuid,
-                    ISNULL(bd.SpaceName, N'Dedicated Space') AS SpaceName,
-                    ISNULL(bd.SpaceCode, N'') AS SpaceCode,
-                    ISNULL(bd.SpaceCategory, N'Private Office') AS SpaceCategory,
-                    bd.StartDateTime,
-                    bd.EndDateTime,
-                    ISNULL(s.Capacity, 1) AS Capacity,
-                    (SELECT COUNT(1) FROM dbo.WN_BookingAttendants ba WHERE ba.BookingDetailId = bd.Id AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))) AS ActiveAttendantsCount
-                FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
-                JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
-                CROSS JOIN (SELECT Code, Email FROM dbo.WN_Customers WITH (NOLOCK) WHERE Id = @CustomerId) cust
-                -- The detail's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity. A room of a multi-room booking uses its own detail's space.
-                OUTER APPLY (SELECT TOP 1 sp.Capacity, sp.Price FROM dbo.WN_Spaces sp WITH (NOLOCK)
-                              WHERE sp.Id = {room} OR ({room} IS NULL AND sp.Code = bd.SpaceCode)
-                              ORDER BY CASE WHEN sp.Id = {room} THEN 0 ELSE 1 END, sp.Id) s
-                WHERE (bd.CustomerCode = cust.Code OR (cust.Email IS NOT NULL AND bd.CustomerEmail = cust.Email))
-                  AND bd.IsDeleted = 0
-                  -- current bookings only (same rule as the door-access overview / suspensions):
-                  AND ISNULL(b.IsDeleted, 0) = 0
-                  AND b.BookingStatusId NOT IN (3, 4, 6, 86) -- rejected / old cancelled / no show / cancelled
-                  AND bd.EndDateTime >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE) -- not ended
-                ORDER BY bd.Id DESC;";
-            var room = await BookingRoomsRepository.HasRoomColumnsAsync(c) ? "COALESCE(bd.SpaceId, b.SpaceId)" : "b.SpaceId";
-            var sql = sqlTemplate.Replace("{room}", room);
-            await using var cmd = new SqlCommand(sql, c);
+            // A room of a multi-room booking uses its own detail's space (WN_Customers_GetActiveSpaces, SQLMOVE_19).
+            await using var cmd = SP("dbo.WN_Customers_GetActiveSpaces", c);
             cmd.Parameters.AddWithValue("@CustomerId", customerId);
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAllRowsAsync(r);
@@ -5242,28 +4125,8 @@ END";
         public async Task<IDictionary<string, object?>?> GetBookingDetailSummaryDbAsync(int bookingDetailId)
         {
             await using var c = await Open();
-            const string sqlTemplate = @"
-                SELECT 
-                    bd.Id AS BookingDetailId,
-                    bd.BookingGuid,
-                    bd.SpaceName,
-                    bd.SpaceCode,
-                    bd.SpaceCategory,
-                    bd.RentAmount,
-                    bd.Amount,
-                    s.Price AS SpacePrice,
-                    ISNULL(s.Capacity, 1) AS Capacity,
-                    (SELECT COUNT(1) FROM dbo.WN_BookingAttendants ba WHERE ba.BookingDetailId = bd.Id AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))) AS CurrentActiveAttendants
-                FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
-                LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
-                -- The detail's own space (two spaces can share a name, e.g. Office 312 at I-8 and at F-7): one row, its capacity. A room of a multi-room booking uses its own detail's space.
-                OUTER APPLY (SELECT TOP 1 sp.Capacity, sp.Price FROM dbo.WN_Spaces sp WITH (NOLOCK)
-                              WHERE sp.Id = {room} OR ({room} IS NULL AND sp.Code = bd.SpaceCode)
-                              ORDER BY CASE WHEN sp.Id = {room} THEN 0 ELSE 1 END, sp.Id) s
-                WHERE bd.Id = @BookingDetailId;";
-            var room = await BookingRoomsRepository.HasRoomColumnsAsync(c) ? "COALESCE(bd.SpaceId, b.SpaceId)" : "b.SpaceId";
-            var sql = sqlTemplate.Replace("{room}", room);
-            await using var cmd = new SqlCommand(sql, c);
+            // A room of a multi-room booking uses its own detail's space (WN_BookingDetails_GetSummary, SQLMOVE_19).
+            await using var cmd = SP("dbo.WN_BookingDetails_GetSummary", c);
             cmd.Parameters.AddWithValue("@BookingDetailId", bookingDetailId);
             await using var r = await cmd.ExecuteReaderAsync();
             if (await r.ReadAsync())
@@ -5291,48 +4154,6 @@ END";
             return new Dictionary<string, object?>();
         }
 
-        public async Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetCustomerQuotationsAsync(
-            int customerId,
-            int page,
-            int limit,
-            string? status)
-        {
-            await using var c = await Open();
-            if (page < 1) page = 1;
-            if (limit < 1) limit = 10;
-            int offset = (page - 1) * limit;
-
-            string whereClause = "WHERE q.CustomerId = @CustomerId AND (@Status IS NULL OR @Status = '' OR @Status = 'all' OR q.Status = @Status) ";
-
-            string countSql = $"SELECT COUNT(1) FROM dbo.WN_Quotations q {whereClause}";
-            await using var countCmd = new SqlCommand(countSql, c);
-            countCmd.Parameters.AddWithValue("@CustomerId", customerId);
-            countCmd.Parameters.AddWithValue("@Status", (object?)status ?? DBNull.Value);
-            int total = Convert.ToInt32(await countCmd.ExecuteScalarAsync());
-
-            string sql = $@"
-                SELECT q.*, CONCAT(cu.FirstName, ' ', ISNULL(cu.LastName, '')) AS CustomerName, cu.Email AS CustomerEmail, cu.Company AS CustomerCompany, 
-                       s.Name AS SpaceName, s.Code AS SpaceCode, l.Name AS LocationName, st.Name AS SpaceTypeName
-                FROM dbo.WN_Quotations q 
-                LEFT JOIN dbo.WN_Customers cu ON cu.Id = q.CustomerId 
-                LEFT JOIN dbo.WN_Spaces s ON s.Id = q.SpaceId 
-                LEFT JOIN dbo.WN_Locations l ON l.Id = s.LocationId 
-                LEFT JOIN dbo.WN_SpaceTypes st ON st.Id = s.SpaceTypeId 
-                {whereClause}
-                ORDER BY q.CreatedDate DESC 
-                OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY";
-
-            await using var cmd = new SqlCommand(sql, c);
-            cmd.Parameters.AddWithValue("@CustomerId", customerId);
-            cmd.Parameters.AddWithValue("@Status", (object?)status ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@Offset", offset);
-            cmd.Parameters.AddWithValue("@Limit", limit);
-
-            await using var r = await cmd.ExecuteReaderAsync();
-            var rows = await ReadAll(r);
-            return (rows, total);
-        }
-
         public async Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetCustomerInvoicesDbAsync(
             int customerId,
             int userId,
@@ -5346,91 +4167,10 @@ END";
             if (limit < 1) limit = 10;
             int offset = (page - 1) * limit;
 
-            // Combined invoice (CMB_02): the one-booking filter also finds a combined invoice that includes the booking. The list itself
-            // stays on dbo.WN_Invoices (by customer), so a combined invoice is listed once.
-            string bookingFilter = await InvoiceCoverageSql.HasViewAsync(c)
-                ? "(@BookingId IS NULL OR i.BookingId = @BookingId OR EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings ib WITH (NOLOCK) WHERE ib.InvoiceId = i.Id AND ib.BookingId = @BookingId))"
-                : "(@BookingId IS NULL OR i.BookingId = @BookingId)";
-
-            string whereClause = $@"
-                WHERE (
-                    (@CustomerId > 0 AND (
-                        -- Never compare i.UserId with @CustomerId: user and customer ids are different sequences,
-                        -- so customer #50 would get user #50's invoices (another person's).
-                        i.UserId IN (SELECT UserId FROM dbo.WN_Customers WHERE Id = @CustomerId AND UserId IS NOT NULL)
-                        -- WN_Bookings has no CustomerId: a booking belongs to the customer by CustomerCode or UserId.
-                        OR i.BookingId IN (
-                            SELECT bk.Id FROM dbo.WN_Bookings bk WITH (NOLOCK)
-                            JOIN dbo.WN_Customers cu WITH (NOLOCK) ON cu.Id = @CustomerId
-                            WHERE bk.CustomerCode = cu.Code OR (cu.UserId IS NOT NULL AND bk.UserId = cu.UserId)
-                        )
-                        OR i.UserId IN (
-                            SELECT u.Id FROM dbo.WN_Users u WITH (NOLOCK)
-                            INNER JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Email = u.Email
-                            WHERE c.Id = @CustomerId
-                              AND LTRIM(RTRIM(ISNULL(c.Email, ''))) <> ''  -- a blank email must not match other blank-email accounts
-                        )
-                    ))
-                    OR (@UserId > 0 AND i.UserId = @UserId)
-                )
-                AND (@StatusId IS NULL OR @StatusId <= 0 OR i.StatusId = @StatusId)
-                AND {bookingFilter}   -- one booking of the customer (customer page filter)
-                AND ISNULL(i.StatusId, 0) <> 40
-                AND (i.ApprovalStatus IS NULL OR i.ApprovalStatus <> 'PendingApproval')";
-
-            string countSql = $"SELECT COUNT(1) FROM dbo.WN_Invoices i WITH (NOLOCK) {whereClause}";
-            await using var countCmd = new SqlCommand(countSql, c);
-            countCmd.Parameters.AddWithValue("@CustomerId", customerId);
-            countCmd.Parameters.AddWithValue("@UserId", userId);
-            countCmd.Parameters.AddWithValue("@StatusId", (object?)statusId ?? DBNull.Value);
-            countCmd.Parameters.AddWithValue("@BookingId", bookingId is > 0 ? bookingId.Value : DBNull.Value);
-            int total = Convert.ToInt32(await countCmd.ExecuteScalarAsync());
-
-            string sql = $@"
-                SELECT 
-                    i.Id,
-                    i.PublicId,
-                    i.InvoiceNumber,
-                    i.UserId,
-                    i.BookingId,
-                    i.IssuedOn,
-                    i.DueOn,
-                    COALESCE(i.BillingPeriodStart, b.StartOn) AS BillingPeriodStart,
-                    COALESCE(i.BillingPeriodEnd, b.EndOn) AS BillingPeriodEnd,
-                    ISNULL(i.SubTotal, 0) AS SubTotal,
-                    ISNULL(i.DiscountTotal, 0) AS DiscountTotal,
-                    ISNULL(i.TaxTotal, 0) AS TaxTotal,
-                    ISNULL(i.GrandTotal, 0) AS GrandTotal,
-                    ISNULL(i.PaidTotal, 0) AS PaidTotal,
-                    ISNULL(i.GrandTotal - ISNULL(i.WHTAmount, 0) - i.PaidTotal, 0) AS BalanceDue,
-                    i.CurrencyCode,
-                    i.StatusId,
-                    i.InvoiceTypeId,
-                    i.Notes,
-                    i.CreatedOn,
-                    CASE
-                        WHEN bs.BaseStatus IN ('Paid', 'Cancelled') THEN bs.BaseStatus
-                        WHEN ISNULL(i.GrandTotal - ISNULL(i.WHTAmount, 0) - i.PaidTotal, 0) <= 0 THEN 'Paid'
-                        WHEN bs.BaseStatus IN ('Unpaid', 'Partial') AND i.DueOn IS NOT NULL AND CAST(i.DueOn AS DATE) < CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE) THEN 'Overdue'
-                        WHEN ISNULL(i.PaidTotal, 0) > 0 THEN 'Partial'
-                        ELSE bs.BaseStatus
-                    END AS StatusLabel
-                FROM dbo.WN_Invoices i WITH (NOLOCK)
-                LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
-                CROSS APPLY (
-                    SELECT COALESCE(
-                        -- legacy values on older rows
-                        CASE i.StatusId WHEN 1 THEN 'Unpaid' WHEN 2 THEN 'Paid' WHEN 3 THEN 'Partial' WHEN 4 THEN 'Overdue' WHEN 5 THEN 'Cancelled' END,
-                        -- OrderStatus IDs (looked up, not hard-coded)
-                        (SELECT CASE LTRIM(RTRIM(os.Description)) WHEN 'Un Paid' THEN 'Unpaid' WHEN 'Challan Expire' THEN 'Overdue' ELSE LTRIM(RTRIM(os.Description)) END
-                           FROM dbo.OrderStatus os WITH (NOLOCK) WHERE os.Id = i.StatusId),
-                        'Unknown') AS BaseStatus
-                ) bs
-                {whereClause}
-                ORDER BY i.Id DESC
-                OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY";
-
-            await using var cmd = new SqlCommand(sql, c);
+            // Result 1: the total; result 2: the page (WN_Invoices_GetByCustomer, SQLMOVE_19). Combined invoice (CMB_02): the one-booking
+            // filter also finds a combined invoice that includes the booking. The list itself stays on dbo.WN_Invoices (by customer), so a
+            // combined invoice is listed once.
+            await using var cmd = SP("dbo.WN_Invoices_GetByCustomer", c);
             cmd.Parameters.AddWithValue("@CustomerId", customerId);
             cmd.Parameters.AddWithValue("@UserId", userId);
             cmd.Parameters.AddWithValue("@StatusId", (object?)statusId ?? DBNull.Value);
@@ -5439,65 +4179,10 @@ END";
             cmd.Parameters.AddWithValue("@Limit", limit);
 
             await using var r = await cmd.ExecuteReaderAsync();
+            int total = await r.ReadAsync() ? Convert.ToInt32(r.GetValue(0)) : 0;
+            await r.NextResultAsync();
             var rows = await ReadAll(r);
             return (rows, total);
-        }
-
-        public async Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetCustomerAttendantsPaginatedDbAsync(
-            int customerId,
-            int page,
-            int limit)
-        {
-            await using var c = await Open();
-            if (page < 1) page = 1;
-            if (limit < 1) limit = 10;
-            int offset = (page - 1) * limit;
-
-            string countSql = "SELECT COUNT(1) FROM dbo.WN_CustomerAttendants ca WITH (NOLOCK) WHERE ca.CustomerId = @CustomerId AND ca.IsActive = 1";
-            await using var countCmd = new SqlCommand(countSql, c);
-            countCmd.Parameters.AddWithValue("@CustomerId", customerId);
-            int total = Convert.ToInt32(await countCmd.ExecuteScalarAsync());
-
-            string sql = @"
-                SELECT ca.Id AS CustomerAttendantId, p.PersonId, p.PersonGuid, p.Name, p.Email, p.Phone, p.IdType, p.IdNumber, ca.CustomerId, ca.IsActive, ca.CreatedAt,
-                       b.Id AS BookingId, s.Name AS SpaceName
-                FROM dbo.WN_CustomerAttendants ca WITH (NOLOCK)
-                JOIN dbo.WN_Persons p WITH (NOLOCK) ON p.PersonId = ca.PersonId
-                LEFT JOIN dbo.WN_BookingAttendants ba WITH (NOLOCK) ON ba.PersonId = p.PersonId AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))
-                LEFT JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = ba.BookingDetailId
-                LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
-                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                WHERE ca.CustomerId = @CustomerId AND ca.IsActive = 1
-                ORDER BY ca.Id DESC
-                OFFSET @Offset ROWS FETCH NEXT @Limit ROWS ONLY";
-
-            await using var cmd = new SqlCommand(sql, c);
-            cmd.Parameters.AddWithValue("@CustomerId", customerId);
-            cmd.Parameters.AddWithValue("@Offset", offset);
-            cmd.Parameters.AddWithValue("@Limit", limit);
-
-            await using var r = await cmd.ExecuteReaderAsync();
-            var rows = await ReadAll(r);
-            return (rows, total);
-        }
-
-        public async Task<bool> CheckBookingOwnershipAsync(int bookingId, int customerId, int userId)
-        {
-            await using var c = await Open();
-            string sql = @"
-                SELECT TOP 1 1 
-                FROM dbo.WN_Bookings b WITH (NOLOCK)
-                LEFT JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.BookingGuid = b.IdGUID
-                WHERE (b.Id = @BookingId OR bd.Id = @BookingId)
-                  AND (b.CustomerId = @CustomerId 
-                    OR b.UserGuid IN (SELECT IdGUID FROM dbo.WN_Users WHERE Id = @UserId)
-                    OR b.CustomerId IN (SELECT Id FROM dbo.WN_Customers WHERE UserId = @UserId))";
-            await using var cmd = new SqlCommand(sql, c);
-            cmd.Parameters.AddWithValue("@BookingId", bookingId);
-            cmd.Parameters.AddWithValue("@CustomerId", customerId);
-            cmd.Parameters.AddWithValue("@UserId", userId);
-            var res = await cmd.ExecuteScalarAsync();
-            return res != null && res != DBNull.Value;
         }
 
         public async Task<CustomerSTInvoiceDto?> GetCustomerSTInvoiceByPublicIdAsync(Guid publicId)
@@ -5585,9 +4270,8 @@ END";
         public async Task<Guid?> GetSTInvoicePublicIdByInvoiceIdAsync(int invoiceId)
         {
             await using var c = await Open();
-            string sql = "SELECT TOP 1 PublicId FROM dbo.WN_CustomerSTInvoice WITH (NOLOCK) WHERE CustomerInvoiceId = @InvoiceId ORDER BY Id DESC";
-            await using var cmd = new SqlCommand(sql, c);
-            cmd.Parameters.AddWithValue("@InvoiceId", invoiceId);
+            await using var cmd = SP("dbo.WN_CustomerSTInvoice_GetPublicIdByInvoice", c);
+            cmd.Parameters.Add("@InvoiceId", SqlDbType.Int).Value = invoiceId;
             var res = await cmd.ExecuteScalarAsync();
             if (res != null && res != DBNull.Value && res is Guid g)
             {
@@ -5685,13 +4369,7 @@ END";
         private async Task<Dictionary<int, int?>> GetAgreementLocationsDbAsync()
         {
             await using var c = await Open();
-            await using var cmd = new SqlCommand(@"
-                SELECT a.Id, COALESCE(sb.LocationId, sq.LocationId) AS LocationId
-                  FROM dbo.WN_Agreements a WITH (NOLOCK)
-                  LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = a.QuotationId
-                  LEFT JOIN dbo.WN_Spaces sq WITH (NOLOCK) ON sq.Id = q.SpaceId
-                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = a.BookingId
-                  LEFT JOIN dbo.WN_Spaces sb WITH (NOLOCK) ON sb.Id = b.SpaceId;", c);
+            await using var cmd = SP("dbo.WN_Agreements_GetLocations", c);
             var map = new Dictionary<int, int?>();
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync())
@@ -5796,32 +4474,7 @@ END";
             await using var c = await Open();
             // Reminders are logged per quotation; only those after this agreement's SentDate count, so a
             // re-sent agreement for the same quotation starts again. Only the newest agreement of a quotation is returned.
-            const string sql = @"
-                SELECT a.Id AS AgreementId, a.QuotationId, q.QuotationNumber, q.Version, a.Status, a.SentDate,
-                       COALESCE(NULLIF(LTRIM(RTRIM(a.CustomerName)), ''), NULLIF(LTRIM(RTRIM(a.CompanyName)), ''),
-                                NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', ISNULL(cu.LastName, '')))), '')) AS CustomerName,
-                       cu.Email AS CustomerEmail,
-                       COALESCE(NULLIF(s.Name, ''), s.Code) AS SpaceName,
-                       ISNULL(rem.ReminderCount, 0) AS ReminderCount, rem.LastReminderAt
-                  FROM dbo.WN_Agreements a WITH (NOLOCK)
-                  JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = a.QuotationId
-                  LEFT JOIN dbo.WN_Customers cu WITH (NOLOCK) ON cu.Id = q.CustomerId
-                  LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId
-                 OUTER APPLY (SELECT COUNT(1) AS ReminderCount, MAX(qa.CreatedDate) AS LastReminderAt
-                                FROM dbo.WN_QuotationActivities qa WITH (NOLOCK)
-                               WHERE qa.QuotationId = a.QuotationId
-                                 AND qa.ActivityType = 'AgreementReminder'
-                                 AND qa.CreatedDate >= a.SentDate) rem
-                 WHERE a.Status IN ('AgreementSent', 'EmailFailed', 'EmailHeld', 'EmailDiscarded')
-                   AND a.BookingId IS NULL
-                   AND (a.SignedPdfPath IS NULL OR a.SignedPdfPath = '')
-                   AND a.SentDate IS NOT NULL
-                   AND ISNULL(q.Status, '') NOT IN ('Declined', 'Rejected', 'Cancelled', 'Expired', 'Signed', 'Converted')
-                   AND NOT EXISTS (SELECT 1 FROM dbo.WN_Agreements a2 WITH (NOLOCK)
-                                    WHERE a2.QuotationId = a.QuotationId AND a2.Id > a.Id)
-                   AND (@AgreementId IS NULL OR a.Id = @AgreementId)
-                 ORDER BY a.SentDate, a.Id;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Agreements_GetAwaitingSignature", c);
             cmd.Parameters.Add("@AgreementId", SqlDbType.Int).Value = (object?)agreementId ?? DBNull.Value;
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAll(r);
@@ -5835,16 +4488,8 @@ END";
             if (ids.Count == 0) return result;
 
             await using var c = await Open();
-            string sql = $@"
-                SELECT a.Id, COUNT(qa.Id) AS ReminderCount, MAX(qa.CreatedDate) AS LastReminderAt
-                  FROM dbo.WN_Agreements a WITH (NOLOCK)
-                  JOIN dbo.WN_QuotationActivities qa WITH (NOLOCK)
-                    ON qa.QuotationId = a.QuotationId
-                   AND qa.ActivityType = 'AgreementReminder'
-                   AND qa.CreatedDate >= a.SentDate
-                 WHERE a.Id IN ({string.Join(",", ids)})
-                 GROUP BY a.Id;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Agreements_GetReminderStats", c);
+            cmd.Parameters.Add("@AgreementIds", SqlDbType.VarChar, -1).Value = string.Join(",", ids);
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync())
                 result[r.GetInt32(0)] = (r.GetInt32(1), r.IsDBNull(2) ? null : r.GetDateTime(2));
@@ -5856,11 +4501,7 @@ END";
             try
             {
                 await using var c = await Open();
-                const string sql = @"
-                    INSERT INTO dbo.WN_AgreementESignatures
-                        (AgreementId, SignerName, SignerEmail, SignedAt, IpAddress, UserAgent, DocumentSha256, SignatureImage)
-                    VALUES (@AgreementId, @SignerName, @SignerEmail, @SignedAt, @IpAddress, @UserAgent, @DocumentSha256, @SignatureImage);";
-                await using var cmd = new SqlCommand(sql, c);
+                await using var cmd = SP("dbo.WN_AgreementESignatures_Insert", c);
                 cmd.Parameters.Add("@AgreementId", SqlDbType.Int).Value = e.AgreementId;
                 cmd.Parameters.Add("@SignerName", SqlDbType.NVarChar, 100).Value = e.SignerName;
                 cmd.Parameters.Add("@SignerEmail", SqlDbType.NVarChar, 256).Value = (object?)e.SignerEmail ?? DBNull.Value;
@@ -5880,12 +4521,7 @@ END";
             try
             {
                 await using var c = await Open();
-                const string sql = @"
-                    SELECT TOP 1 Id, AgreementId, SignerName, SignerEmail, SignedAt, IpAddress, UserAgent, DocumentSha256, SignatureImage, CreatedOn
-                      FROM dbo.WN_AgreementESignatures WITH (NOLOCK)
-                     WHERE AgreementId = @AgreementId
-                     ORDER BY Id DESC;";
-                await using var cmd = new SqlCommand(sql, c);
+                await using var cmd = SP("dbo.WN_AgreementESignatures_GetLatest", c);
                 cmd.Parameters.Add("@AgreementId", SqlDbType.Int).Value = agreementId;
                 await using var r = await cmd.ExecuteReaderAsync();
                 return await r.ReadAsync() ? ToDict(r) : null;
@@ -5902,14 +4538,8 @@ END";
             try
             {
                 await using var c = await Open();
-                string sql = $@"
-                    SELECT e.AgreementId, e.SignerName, e.SignedAt
-                      FROM (SELECT AgreementId, SignerName, SignedAt,
-                                   ROW_NUMBER() OVER (PARTITION BY AgreementId ORDER BY Id DESC) AS rn
-                              FROM dbo.WN_AgreementESignatures WITH (NOLOCK)
-                             WHERE AgreementId IN ({string.Join(",", ids)})) e
-                     WHERE e.rn = 1;";
-                await using var cmd = new SqlCommand(sql, c);
+                await using var cmd = SP("dbo.WN_AgreementESignatures_GetStats", c);
+                cmd.Parameters.Add("@AgreementIds", SqlDbType.VarChar, -1).Value = string.Join(",", ids);
                 await using var r = await cmd.ExecuteReaderAsync();
                 while (await r.ReadAsync())
                     result[r.GetInt32(0)] = (r.IsDBNull(1) ? null : r.GetString(1), r.GetDateTime(2));
@@ -5923,11 +4553,7 @@ END";
             try
             {
                 await using var c = await Open();
-                const string sql = @"
-                    SELECT TOP 1 Id, AgreementId, SignedByUserId, SignerName, SignedAt, IpAddress, SignatureImage, CreatedOn
-                      FROM dbo.WN_AgreementProviderSignatures WITH (NOLOCK)
-                     WHERE AgreementId = @AgreementId;";
-                await using var cmd = new SqlCommand(sql, c);
+                await using var cmd = SP("dbo.WN_AgreementProviderSignatures_GetByAgreement", c);
                 cmd.Parameters.Add("@AgreementId", SqlDbType.Int).Value = agreementId;
                 await using var r = await cmd.ExecuteReaderAsync();
                 return (true, await r.ReadAsync() ? ToDict(r) : null);
@@ -5940,10 +4566,7 @@ END";
             try
             {
                 await using var c = await Open();
-                const string sql = @"
-                    INSERT INTO dbo.WN_AgreementProviderSignatures (AgreementId, SignedByUserId, SignerName, SignedAt, IpAddress, SignatureImage)
-                    VALUES (@AgreementId, @UserId, @SignerName, @SignedAt, @IpAddress, @SignatureImage);";
-                await using var cmd = new SqlCommand(sql, c);
+                await using var cmd = SP("dbo.WN_AgreementProviderSignatures_Insert", c);
                 cmd.Parameters.Add("@AgreementId", SqlDbType.Int).Value = agreementId;
                 cmd.Parameters.Add("@UserId", SqlDbType.Int).Value = (object?)userId ?? DBNull.Value;
                 cmd.Parameters.Add("@SignerName", SqlDbType.NVarChar, 200).Value = (object?)signerName ?? DBNull.Value;
@@ -5965,11 +4588,8 @@ END";
             try
             {
                 await using var c = await Open();
-                string sql = $@"
-                    SELECT AgreementId, SignerName, SignedAt
-                      FROM dbo.WN_AgreementProviderSignatures WITH (NOLOCK)
-                     WHERE AgreementId IN ({string.Join(",", ids)});";
-                await using var cmd = new SqlCommand(sql, c);
+                await using var cmd = SP("dbo.WN_AgreementProviderSignatures_GetStats", c);
+                cmd.Parameters.Add("@AgreementIds", SqlDbType.VarChar, -1).Value = string.Join(",", ids);
                 await using var r = await cmd.ExecuteReaderAsync();
                 while (await r.ReadAsync())
                     result[r.GetInt32(0)] = (r.IsDBNull(1) ? null : r.GetString(1), r.GetDateTime(2));
@@ -6027,21 +4647,7 @@ END";
         public async Task<IDictionary<string, object?>?> GetActiveLeaseTemplateByNameDbAsync(string name)
         {
             await using var c = await Open();
-            string sql = @"
-                SELECT TOP 1 
-                    t.Id,
-                    t.Name,
-                    t.ContentHtml,
-                    t.IsActive,
-                    t.CreatedAt,
-                    t.CreatedBy,
-                    ISNULL(u.Name, u.Email) AS CreatedByName
-                FROM dbo.WN_LeaseTemplates t WITH (NOLOCK)
-                LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = t.CreatedBy
-                WHERE t.Name = @Name AND t.IsActive = 1
-                ORDER BY t.Id DESC;";
-
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_LeaseTemplates_GetActive", c);
             cmd.Parameters.AddWithValue("@Name", name);
             await using var r = await cmd.ExecuteReaderAsync();
             if (await r.ReadAsync())
@@ -6053,35 +4659,8 @@ END";
         public async Task<IDictionary<string, object?>> PublishLeaseTemplateDbAsync(string name, string contentHtml, int? createdBy)
         {
             await using var c = await Open();
-            string sql = @"
-                BEGIN TRANSACTION;
-                BEGIN TRY
-                    UPDATE dbo.WN_LeaseTemplates
-                    SET IsActive = 0
-                    WHERE Name = @Name AND IsActive = 1;
-
-                    INSERT INTO dbo.WN_LeaseTemplates (
-                        Name, ContentHtml, IsActive, CreatedAt, CreatedBy
-                    )
-                    OUTPUT 
-                        INSERTED.Id,
-                        INSERTED.Name,
-                        INSERTED.ContentHtml,
-                        INSERTED.IsActive,
-                        INSERTED.CreatedAt,
-                        INSERTED.CreatedBy
-                    VALUES (
-                        @Name, @ContentHtml, 1, SYSUTCDATETIME(), @CreatedBy
-                    );
-
-                    COMMIT TRANSACTION;
-                END TRY
-                BEGIN CATCH
-                    IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
-                    THROW;
-                END CATCH;";
-
-            await using var cmd = new SqlCommand(sql, c);
+            // Deactivates the name's current version and inserts the new one, in one transaction.
+            await using var cmd = SP("dbo.WN_LeaseTemplates_PublishVersion", c);
             cmd.Parameters.AddWithValue("@Name", name);
             cmd.Parameters.AddWithValue("@ContentHtml", contentHtml);
             cmd.Parameters.AddWithValue("@CreatedBy", (object?)createdBy ?? DBNull.Value);
@@ -6403,35 +4982,14 @@ END";
         public async Task<IEnumerable<HikDeviceDto>> GetHikDevicesAsync(string? location = null, IReadOnlyCollection<int>? locationIds = null)
         {
             await using var conn = await Open();
-            var hasLoc = await DeviceLocationSql.HasColumnAsync(conn);
-            var sql = $@"SELECT 
-                            d.Id AS id, 
-                            d.Device_Name AS name, 
-                            g.Name AS grp, 
-                            d.Code AS code, 
-                            d.Location AS location, 
-                            d.Online AS online, 
-                            d.Last_seen AS last_seen,
-                            {(hasLoc ? "d.LocationId AS location_id, wl.Name AS location_name" : "CAST(NULL AS INT) AS location_id, CAST(NULL AS NVARCHAR(200)) AS location_name")}
-                        FROM dbo.WN_HIK_Devices d WITH (NOLOCK)
-                        LEFT JOIN dbo.WN_HIK_Groups g WITH (NOLOCK) ON g.Id = d.Group_id
-                        {(hasLoc ? "LEFT JOIN dbo.WN_Locations wl WITH (NOLOCK) ON wl.Id = d.LocationId" : "")}
-                        WHERE 1 = 1{DeviceLocationSql.Filter(hasLoc, "d", locationIds)}";
             var shouldFilterLocation = !string.IsNullOrWhiteSpace(location)
                 && !int.TryParse(location, out _)
                 && !string.Equals(location, "all", StringComparison.OrdinalIgnoreCase);
 
-            if (shouldFilterLocation)
-            {
-                sql += " AND d.Location = @Location";
-            }
-            sql += " ORDER BY d.Device_Name";
-
-            await using var cmd = new SqlCommand(sql, conn);
-            if (shouldFilterLocation)
-            {
-                cmd.Parameters.AddWithValue("@Location", location);
-            }
+            // SQLMOVE_20: a NULL @Location / @Locs means that filter is not used.
+            await using var cmd = SP("dbo.WN_HIK_Devices_GetList", conn);
+            cmd.Parameters.Add("@Location", SqlDbType.NVarChar, 4000).Value = shouldFilterLocation ? (object)location! : DBNull.Value;
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = LocsValue(locationIds);
 
             var devices = new List<HikDeviceDto>();
             await using var r = await cmd.ExecuteReaderAsync();
@@ -6534,13 +5092,7 @@ END";
             try
             {
                 await using var conn = await Open();
-                await using var cmd = new SqlCommand(@"
-                    UPDATE dbo.WN_MobileAccessVerifications
-                       SET BookingDetailId = @Bd, VerifiedAt = @At, ExpiresAt = @Exp
-                     WHERE PersonId = @P AND AccountEmail = @E;
-                    IF @@ROWCOUNT = 0
-                        INSERT INTO dbo.WN_MobileAccessVerifications (PersonId, BookingDetailId, AccountEmail, VerifiedAt, ExpiresAt)
-                        VALUES (@P, @Bd, @E, @At, @Exp);", conn);
+                await using var cmd = SP("dbo.WN_MobileAccessVerifications_Upsert", conn);
                 cmd.Parameters.Add("@P", SqlDbType.Int).Value = personId;
                 cmd.Parameters.Add("@Bd", SqlDbType.Int).Value = (object?)bookingDetailId ?? DBNull.Value;
                 cmd.Parameters.Add("@E", SqlDbType.NVarChar, 256).Value = accountEmail;
@@ -6557,9 +5109,7 @@ END";
             try
             {
                 await using var conn = await Open();
-                await using var cmd = new SqlCommand(@"
-                    UPDATE dbo.WN_MobileAccessVerifications SET LastUnlockAt = @At, UnlockCount = UnlockCount + 1
-                     WHERE PersonId = @P AND AccountEmail = @E;", conn);
+                await using var cmd = SP("dbo.WN_MobileAccessVerifications_TouchUnlock", conn);
                 cmd.Parameters.Add("@P", SqlDbType.Int).Value = personId;
                 cmd.Parameters.Add("@E", SqlDbType.NVarChar, 256).Value = accountEmail;
                 cmd.Parameters.Add("@At", SqlDbType.DateTime2).Value = atUtc;
@@ -6576,13 +5126,9 @@ END";
             try
             {
                 await using var conn = await Open();
-                // Person ids are ints from our own query results, never user text. Newest verification per person.
-                await using var cmd = new SqlCommand($@"
-                    SELECT PersonId, AccountEmail, VerifiedAt, ExpiresAt, LastUnlockAt, UnlockCount
-                      FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY PersonId ORDER BY VerifiedAt DESC) rn
-                              FROM dbo.WN_MobileAccessVerifications WITH (NOLOCK)
-                             WHERE PersonId IN ({string.Join(",", ids)})) x
-                     WHERE rn = 1;", conn);
+                // Newest verification per person.
+                await using var cmd = SP("dbo.WN_MobileAccessVerifications_GetLatest", conn);
+                cmd.Parameters.Add("@PersonIds", SqlDbType.VarChar, -1).Value = string.Join(",", ids);
                 await using var r = await cmd.ExecuteReaderAsync();
                 while (await r.ReadAsync())
                     map[r.GetInt32(0)] = new WorkNest.Application.DTOs.Attendant.MobileAccessVerificationDto
@@ -6601,9 +5147,7 @@ END";
         public async Task InsertHikDoorLogDbAsync(int deviceId, string action, bool ok, string detail)
         {
             await using var conn = await Open();
-            await using var cmd = new SqlCommand(@"
-                IF OBJECT_ID('dbo.WN_HIK_SyncLog', 'U') IS NOT NULL
-                    INSERT INTO dbo.WN_HIK_SyncLog (Employee_id, Device_id, Action, Ok, Detail) VALUES (NULL, @Device, @Action, @Ok, @Detail);", conn);
+            await using var cmd = SP("dbo.WN_HIK_SyncLog_InsertDoorLog", conn);
             cmd.Parameters.Add("@Device", SqlDbType.Int).Value = deviceId;
             cmd.Parameters.Add("@Action", SqlDbType.NVarChar, 50).Value = action;
             cmd.Parameters.Add("@Ok", SqlDbType.Bit).Value = ok;
@@ -6614,8 +5158,8 @@ END";
         public async Task<bool> SetHikDeviceLocationDbAsync(int deviceId, int? locationId)
         {
             await using var conn = await Open();
-            if (!await DeviceLocationSql.HasColumnAsync(conn)) return false;
-            await using var cmd = new SqlCommand("UPDATE dbo.WN_HIK_Devices SET LocationId = @Loc WHERE Id = @Id;", conn);
+            if (!await DeviceLocationSql.HasColumnAsync(conn)) return false;   // the controller asks for the column script
+            await using var cmd = SP("dbo.WN_HIK_Devices_SetLocation", conn);   // NOCOUNT off: the row count says whether the machine was found
             cmd.Parameters.Add("@Loc", SqlDbType.Int).Value = (object?)locationId ?? DBNull.Value;
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = deviceId;
             return await cmd.ExecuteNonQueryAsync() > 0;
@@ -6630,13 +5174,8 @@ END";
             // Prefer the machines' real user lists, cached by the HIK sync engine (UserInfo incl. numOfFP/numOfFace).
             await using (var cacheConn = await Open())
             {
-                var cacheSql = @"SELECT d.Id, dc.Users_snapshot
-                                 FROM dbo.WN_HIK_Devices d WITH (NOLOCK)
-                                 LEFT JOIN dbo.WN_HIK_DevCache dc WITH (NOLOCK) ON dc.Device_id = d.Id"
-                               + (shouldFilterLocation ? " WHERE d.Location = @Location" : "")
-                               + " ORDER BY d.Id";
-                await using var cacheCmd = new SqlCommand(cacheSql, cacheConn);
-                if (shouldFilterLocation) cacheCmd.Parameters.AddWithValue("@Location", location);
+                await using var cacheCmd = SP("dbo.WN_HIK_Devices_GetCachedRosters", cacheConn);
+                cacheCmd.Parameters.AddWithValue("@Location", shouldFilterLocation ? (object)location! : DBNull.Value);
                 var cached = new List<(int, string?)>();
                 await using (var cr = await cacheCmd.ExecuteReaderAsync())
                 {
@@ -6646,29 +5185,8 @@ END";
             }
 
             await using var conn = await Open();
-            var sql = @"SELECT 
-                            d.Id AS device_id,
-                            e.employee_no,
-                            e.name,
-                            e.card_no,
-                            e.valid_begin,
-                            e.valid_end,
-                            e.status,
-                            e.kind
-                        FROM dbo.WN_HIK_Devices d WITH (NOLOCK)
-                        LEFT JOIN dbo.WN_HIK_AccessGrants g WITH (NOLOCK) ON g.device_id = d.Id
-                        LEFT JOIN dbo.WN_HIK_Employees e WITH (NOLOCK) ON e.id = g.employee_id";
-            if (shouldFilterLocation)
-            {
-                sql += " WHERE d.Location = @Location";
-            }
-            sql += " ORDER BY d.Id, e.employee_no";
-
-            await using var cmd = new SqlCommand(sql, conn);
-            if (shouldFilterLocation)
-            {
-                cmd.Parameters.AddWithValue("@Location", location);
-            }
+            await using var cmd = SP("dbo.WN_HIK_Devices_GetGrantRosters", conn);
+            cmd.Parameters.AddWithValue("@Location", shouldFilterLocation ? (object)location! : DBNull.Value);
 
             var deviceMap = new Dictionary<int, List<object>>();
             await using var r = await cmd.ExecuteReaderAsync();
@@ -6713,10 +5231,7 @@ END";
         {
             await using var conn = await Open();
             var cnics = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            await using var cmd = new SqlCommand(
-                @"SELECT employee_no, name, cnic
-                  FROM dbo.WN_HIK_Users WITH (NOLOCK)
-                  WHERE employee_no IS NOT NULL AND cnic IS NOT NULL AND cnic <> ''", conn);
+            await using var cmd = SP("dbo.WN_HIK_Users_GetCnicMap", conn);
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync())
             {
@@ -6734,20 +5249,7 @@ END";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetHikBookedRoomsDbAsync()
         {
             await using var c = await Open();
-            const string sql = @"
-                SELECT DISTINCT
-                    hpm.MachineID AS employee_no,
-                    ISNULL(bd.SpaceName, N'') AS space,
-                    bd.SpaceCode AS space_code,
-                    bd.EndDateTime AS booking_end,
-                    COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email, bd.CustomerEmail) AS customer
-                FROM dbo.WN_HIK_PersonMap hpm WITH (NOLOCK)
-                JOIN dbo.WN_BookingAttendants ba WITH (NOLOCK) ON ba.PersonId = hpm.PersonId
-                JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = ba.BookingDetailId AND bd.IsDeleted = 0
-                OUTER APPLY (SELECT TOP 1 Company, FirstName, LastName, Email FROM dbo.WN_Customers WITH (NOLOCK)
-                             WHERE Code = bd.CustomerCode OR Email = bd.CustomerEmail) cu
-                WHERE ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_PersonMap_GetBookedRooms", c);
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAll(r);
         }
@@ -6755,10 +5257,7 @@ END";
         public async Task<Dictionary<string, string>> GetHikStaffTagMapDbAsync()
         {
             await using var c = await Open();
-            await using var cmd = new SqlCommand(
-                @"SELECT u.employee_no, t.Name
-                  FROM dbo.WN_HIK_Users u WITH (NOLOCK)
-                  JOIN dbo.WN_HIK_Tags t WITH (NOLOCK) ON t.Id = u.tag_id", c);
+            await using var cmd = SP("dbo.WN_HIK_Users_GetTagMap", c);
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync()) map[r.GetString(0)] = r.GetString(1);
@@ -6775,10 +5274,7 @@ END";
         public async Task<int> GetNextHikEmployeeNoAsync()
         {
             await using var conn = await Open();
-            await using var cmd = new SqlCommand(
-                @"SELECT MAX(n) FROM (
-                    SELECT TRY_CAST(employee_no AS INT) AS n FROM dbo.WN_HIK_Employees WITH (NOLOCK)
-                  ) t WHERE n IS NOT NULL AND n < 8500", conn);
+            await using var cmd = SP("dbo.WN_HIK_Employees_GetMaxNumber", conn);
             var max = await cmd.ExecuteScalarAsync();
             var next = (max is int m ? m : 999) + 1;
             return next;
@@ -6798,48 +5294,7 @@ END";
         public async Task<IEnumerable<HikAttendantContext>> GetHikAttendantContextsDbAsync(int? bookingDetailId, int? personId)
         {
             await using var c = await Open();
-            const string sqlTemplate = @"
-                SELECT
-                    p.PersonId,
-                    ba.BookingDetailId,
-                    p.Name,
-                    p.Email,
-                    p.IdType,
-                    p.IdNumber,
-                    bd.StartDateTime,
-                    bd.EndDateTime,
-                    bd.SpaceCode,
-                    bd.SpaceName,
-                    bd.SpaceCategory,
-                    spt.SpaceTypeName,
-                    spt.SpaceTypeCategory,
-                    bd.BookingGuid,
-                    ISNULL(acc.IsEnabled, 1) AS IsEnabled,
-                    hpm.MachineID AS EmployeeNo,
-                    CASE WHEN EXISTS (
-                        SELECT 1 FROM dbo.WN_HIK_BookingAccessSuspensions sus WITH (NOLOCK)
-                        JOIN dbo.WN_Bookings bk WITH (NOLOCK) ON bk.Id = sus.BookingId
-                        WHERE bk.IdGUID = bd.BookingGuid AND sus.ResolvedAt IS NULL
-                          AND (sus.OverrideUntil IS NULL OR sus.OverrideUntil < CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))
-                    ) THEN 1 ELSE 0 END AS IsSuspended
-                FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)
-                JOIN dbo.WN_Persons p WITH (NOLOCK) ON p.PersonId = ba.PersonId
-                JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = ba.BookingDetailId
-                LEFT JOIN dbo.WN_AccessStatus acc WITH (NOLOCK) ON acc.BookingDetailId = ba.BookingDetailId AND acc.PersonId = ba.PersonId
-                LEFT JOIN dbo.WN_HIK_PersonMap hpm WITH (NOLOCK) ON hpm.PersonId = ba.PersonId
-                -- The booked space's type (a shared space has no room machine: enrolment uses the entrance machines). A room of a multi-room booking uses its own detail's space.
-                OUTER APPLY (SELECT TOP 1 st.Name AS SpaceTypeName, sc.Label AS SpaceTypeCategory
-                             FROM dbo.WN_Bookings b WITH (NOLOCK)
-                             JOIN dbo.WN_Spaces sp WITH (NOLOCK) ON sp.Id = {room}
-                             JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = sp.SpaceTypeId
-                             LEFT JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId
-                             WHERE b.IdGUID = bd.BookingGuid) spt
-                WHERE (@BookingDetailId IS NULL OR ba.BookingDetailId = @BookingDetailId)
-                  AND (@PersonId IS NULL OR ba.PersonId = @PersonId)
-                  AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE));";
-            var room = await BookingRoomsRepository.HasRoomColumnsAsync(c) ? "COALESCE(bd.SpaceId, b.SpaceId)" : "b.SpaceId";
-            var sql = sqlTemplate.Replace("{room}", room);
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_AttendantContexts_Get", c);
             cmd.Parameters.Add("@BookingDetailId", SqlDbType.Int).Value = (object?)bookingDetailId ?? DBNull.Value;
             cmd.Parameters.Add("@PersonId", SqlDbType.Int).Value = (object?)personId ?? DBNull.Value;
             await using var r = await cmd.ExecuteReaderAsync();
@@ -6921,7 +5376,7 @@ END";
         public async Task<string> ReallocateHikEmployeeNoDbAsync(int personId, int floor)
         {
             await using (var c = await Open())
-            await using (var del = new SqlCommand("DELETE FROM dbo.WN_HIK_PersonMap WHERE PersonId = @PersonId;", c))
+            await using (var del = SP("dbo.WN_HIK_PersonMap_DeleteByPerson", c))
             {
                 del.Parameters.AddWithValue("@PersonId", personId);
                 await del.ExecuteNonQueryAsync();
@@ -6933,7 +5388,7 @@ END";
         public async Task<HashSet<int>> GetHikPendingOpDeviceIdsForEmployeeDbAsync(string employeeNo)
         {
             await using var c = await Open();
-            await using var cmd = new SqlCommand("SELECT DISTINCT device_id FROM dbo.WN_HIK_PendingOps WITH (NOLOCK) WHERE employee_no = @Emp;", c);
+            await using var cmd = SP("dbo.WN_HIK_PendingOps_GetDeviceIdsByEmployee", c);
             cmd.Parameters.AddWithValue("@Emp", employeeNo);
             var ids = new HashSet<int>();
             await using var r = await cmd.ExecuteReaderAsync();
@@ -6947,13 +5402,8 @@ END";
             if (ids.Count == 0) return Enumerable.Empty<HikDeviceConnection>();
 
             await using var c = await Open();
-            var names = ids.Select((_, i) => "@Id" + i).ToList();
-            var sql = $@"
-                SELECT Id, Device_Name, Host, Host2, Port, Use_https, Username, Password, Online, Code
-                FROM dbo.WN_HIK_Devices WITH (NOLOCK)
-                WHERE Id IN ({string.Join(",", names)});";
-            await using var cmd = new SqlCommand(sql, c);
-            for (var i = 0; i < ids.Count; i++) cmd.Parameters.AddWithValue(names[i], ids[i]);
+            await using var cmd = SP("dbo.WN_HIK_Devices_GetConnections", c);
+            cmd.Parameters.Add("@DeviceIds", SqlDbType.VarChar, -1).Value = string.Join(",", ids);
 
             var list = new List<HikDeviceConnection>();
             await using var r = await cmd.ExecuteReaderAsync();
@@ -6980,11 +5430,7 @@ END";
         public async Task<string?> GetHikPendingOpPayloadDbAsync(int deviceId, string op, string employeeNo)
         {
             await using var c = await Open();
-            const string sql = @"
-                SELECT TOP 1 payload FROM dbo.WN_HIK_PendingOps WITH (NOLOCK)
-                WHERE device_id = @DeviceId AND op = @Op AND ISNULL(employee_no, '') = @Emp
-                ORDER BY id DESC;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_PendingOps_GetLatestPayload", c);
             cmd.Parameters.AddWithValue("@DeviceId", deviceId);
             cmd.Parameters.AddWithValue("@Op", op);
             cmd.Parameters.AddWithValue("@Emp", employeeNo);
@@ -7041,20 +5487,10 @@ END";
             var result = new HashSet<int>();
             var ids = personIds.Where(i => i > 0).Distinct().ToList();
             if (ids.Count == 0) return result;
-            string list = string.Join(",", ids.Select(n => n.ToString(System.Globalization.CultureInfo.InvariantCulture)));   // ints only
             await using var c = await Open();
-            string sql = $@"
-                DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
-                SELECT DISTINCT ba.PersonId
-                FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)
-                JOIN dbo.WN_BookingDetails bd WITH (NOLOCK) ON bd.Id = ba.BookingDetailId
-                JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
-                WHERE ba.PersonId IN ({list})
-                  AND b.Id <> @BookingId AND b.IsDeleted = 0 AND b.BookingStatusId IN (1, 2, 5, 33)
-                  AND (b.EndOn IS NULL OR CAST(b.EndOn AS DATE) >= @Today)
-                  AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= @Today);";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_BookingAttendants_GetPeopleOnOtherActive", c);
             cmd.Parameters.AddWithValue("@BookingId", bookingId);
+            cmd.Parameters.Add("@PersonIds", SqlDbType.VarChar, -1).Value = string.Join(",", ids.Select(n => n.ToString(System.Globalization.CultureInfo.InvariantCulture)));
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync()) result.Add(r.GetInt32(0));
             return result;
@@ -7173,51 +5609,8 @@ END";
         public async Task<List<List<IDictionary<string, object?>>>> GetHikAccessOverviewDbAsync(IReadOnlyCollection<int>? locationIds = null)
         {
             await using var c = await Open();
-            var devLoc = DeviceLocationSql.Filter(await DeviceLocationSql.HasColumnAsync(c), "hd", locationIds);
-            // Machines are shared by the building, so they stay unfiltered; suspended bookings follow the location.
-            // Location ids are ints from the caller's claims, never user text.
-            var ids = locationIds?.Distinct().ToList();
-            var locFilter = ids is null ? "" :
-                $"AND EXISTS (SELECT 1 FROM dbo.WN_Spaces sp WITH (NOLOCK) WHERE sp.Id = b.SpaceId AND sp.LocationId IN ({(ids.Count == 0 ? "-1" : string.Join(",", ids))}))";
-            var sql = $@"
-                DECLARE @Today DATE = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE);
-                SELECT
-                    (SELECT COUNT(*) FROM dbo.WN_HIK_Devices hd WITH (NOLOCK) WHERE 1 = 1{devLoc}) AS Devices,
-                    (SELECT COUNT(*) FROM dbo.WN_HIK_Devices hd WITH (NOLOCK) WHERE hd.Online = 1{devLoc}) AS DevicesOnline,
-                    (SELECT COUNT(*) FROM dbo.WN_HIK_PendingOps po WITH (NOLOCK) JOIN dbo.WN_HIK_Devices hd WITH (NOLOCK) ON hd.Id = po.device_id WHERE 1 = 1{devLoc}) AS PendingOps,
-                    (SELECT COUNT(DISTINCT po.device_id) FROM dbo.WN_HIK_PendingOps po WITH (NOLOCK) JOIN dbo.WN_HIK_Devices hd WITH (NOLOCK) ON hd.Id = po.device_id WHERE 1 = 1{devLoc}) AS PendingOpsDevices;
-
-                SELECT
-                    s.Id AS SuspensionId, s.BookingId, s.Reason, s.SuspendedAt, s.OverrideUntil,
-                    bd.BookingDetailId, bd.SpaceName, bd.SpaceCode, bd.SpaceCount, bd.BookingEnd,
-                    COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email, bd.CustomerEmail) AS Customer,
-                    ppl.EnrolledPeople,
-                    ovr.CreatedByEmail AS OverrideByEmail, ovr.Reason AS OverrideReason
-                FROM dbo.WN_HIK_BookingAccessSuspensions s WITH (NOLOCK)
-                JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = s.BookingId
-                CROSS APPLY (SELECT MIN(d.Id) AS BookingDetailId, MIN(d.SpaceName) AS SpaceName, MIN(d.SpaceCode) AS SpaceCode,
-                                    COUNT(*) AS SpaceCount, MAX(d.EndDateTime) AS BookingEnd,
-                                    MIN(d.CustomerCode) AS CustomerCode, MIN(d.CustomerEmail) AS CustomerEmail
-                               FROM dbo.WN_BookingDetails d WITH (NOLOCK)
-                              WHERE d.BookingGuid = b.IdGUID AND d.IsDeleted = 0) bd
-                OUTER APPLY (SELECT TOP 1 Company, FirstName, LastName, Email FROM dbo.WN_Customers WITH (NOLOCK)
-                             WHERE Code = bd.CustomerCode OR Email = bd.CustomerEmail) cu
-                OUTER APPLY (SELECT COUNT(DISTINCT ba.PersonId) AS EnrolledPeople
-                               FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)
-                               JOIN dbo.WN_BookingDetails d2 WITH (NOLOCK) ON d2.Id = ba.BookingDetailId AND d2.IsDeleted = 0
-                               JOIN dbo.WN_HIK_PersonMap hpm WITH (NOLOCK) ON hpm.PersonId = ba.PersonId
-                              WHERE d2.BookingGuid = b.IdGUID
-                                AND (ba.AssignedTo IS NULL OR ba.AssignedTo >= @Today)) ppl
-                OUTER APPLY (SELECT TOP 1 o.CreatedByEmail, o.Reason FROM dbo.WN_HIK_BookingAccessOverrides o WITH (NOLOCK)
-                              WHERE o.SuspensionId = s.Id ORDER BY o.Id DESC) ovr
-                WHERE s.ResolvedAt IS NULL
-                  AND ISNULL(b.IsDeleted, 0) = 0
-                  AND b.BookingStatusId NOT IN (3, 4, 6, 86) -- rejected / old cancelled / no show / cancelled
-                  AND bd.BookingDetailId IS NOT NULL
-                  AND bd.BookingEnd >= @Today   -- booking still running
-                  {locFilter}
-                ORDER BY CASE WHEN s.OverrideUntil >= @Today THEN 1 ELSE 0 END, ppl.EnrolledPeople DESC, s.SuspendedAt DESC;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_GetAccessOverview", c);
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = LocsValue(locationIds);
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadResultSets(r);
         }
@@ -7246,40 +5639,7 @@ END";
         public async Task<List<List<IDictionary<string, object?>>>> GetBookingChallansByBookingDetailDbAsync(int bookingDetailId)
         {
             await using var c = await Open();
-            string source = await InvoiceCoverageSql.SourceAsync(c);   // combined invoice (CMB_02): by booking through the view
-            string sql = $@"
-                DECLARE @BookingId INT = (
-                    SELECT TOP 1 b.Id
-                    FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
-                    JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
-                    WHERE bd.Id = @BookingDetailId);
-
-                SELECT b.Id AS BookingId, b.ChallanNumber, b.ValidityDate
-                FROM dbo.WN_Bookings b WITH (NOLOCK)
-                WHERE b.Id = @BookingId;
-
-                SELECT i.Id, i.InvoiceNumber, i.InvoiceTypeId, i.IssuedOn, i.DueOn,
-                       i.BillingPeriodStart, i.BillingPeriodEnd,
-                       ISNULL(i.GrandTotal, 0) AS GrandTotal, ISNULL(i.PaidTotal, 0) AS PaidTotal, i.StatusId
-                FROM {source} i WITH (NOLOCK)
-                WHERE i.BookingId = @BookingId AND ISNULL(i.StatusId, 0) <> 5
-                  AND ISNULL(i.StatusId, 0) <> 40
-                  AND ISNULL(i.StatusId, 0) NOT IN (SELECT Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) IN ('Cancelled', 'Delete', 'Deleted'))
-                ORDER BY i.IssuedOn DESC, i.Id DESC;
-
-                SELECT c.Id, c.ChallanNumber, c.IssuedOn, c.ValidUntil, c.StatusId AS ChallanStatusId,
-                       (SELECT bk.ValidityDate FROM dbo.WN_Bookings bk WITH (NOLOCK) WHERE bk.Id = c.BookingId) AS BookingValidityDate,
-                       v.CurrentCycleAmount, v.TotalContractAmount, v.TotalPaidAmount, v.BalanceLeft,
-                       p.StatusId AS PaymentStatusId, p.Amount AS VoucherAmount
-                FROM dbo.WN_Challans c WITH (NOLOCK)
-                LEFT JOIN dbo.WN_vw_BookingSummary v WITH (NOLOCK) ON v.BookingId = c.BookingId
-                OUTER APPLY (SELECT TOP 1 pay.StatusId, pay.Amount
-                             FROM dbo.WN_Payments pay WITH (NOLOCK)
-                             WHERE pay.TransactionRef = c.ChallanNumber -- the challan's own voucher only
-                             ORDER BY pay.Id DESC) p
-                WHERE c.BookingId = @BookingId
-                ORDER BY c.CreatedOn DESC, c.Id DESC;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Bookings_GetChallansByDetail", c);   // invoices through the combined invoice view (CMB_02)
             cmd.Parameters.AddWithValue("@BookingDetailId", bookingDetailId);
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadResultSets(r);
@@ -7289,12 +5649,7 @@ END";
         public async Task<IEnumerable<int>> GetBookingDetailIdsForBookingDbAsync(int bookingId)
         {
             await using var c = await Open();
-            const string sql = @"
-                SELECT bd.Id
-                FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
-                JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
-                WHERE b.Id = @BookingId;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_BookingDetails_GetIdsByBooking", c);
             cmd.Parameters.AddWithValue("@BookingId", bookingId);
             var ids = new List<int>();
             await using var r = await cmd.ExecuteReaderAsync();
@@ -7307,14 +5662,7 @@ END";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetHikStaffDbAsync(string? employeeNo = null)
         {
             await using var c = await Open();
-            const string sql = @"
-                SELECT u.employee_no, u.name, u.cnic, u.tag_id, t.Name AS tag,
-                       (SELECT COUNT(1) FROM dbo.WN_HIK_PendingOps po WITH (NOLOCK) WHERE po.employee_no = u.employee_no) AS pending_ops
-                FROM dbo.WN_HIK_Users u WITH (NOLOCK)
-                LEFT JOIN dbo.WN_HIK_Tags t WITH (NOLOCK) ON t.Id = u.tag_id
-                WHERE u.tag_id IS NOT NULL AND (@Emp IS NULL OR u.employee_no = @Emp)
-                ORDER BY u.name;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_Users_GetStaff", c);
             cmd.Parameters.Add("@Emp", SqlDbType.NVarChar, 32).Value = string.IsNullOrWhiteSpace(employeeNo) ? DBNull.Value : employeeNo.Trim();
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAll(r);
@@ -7379,7 +5727,7 @@ END";
         public async Task DeleteHikStaffDbAsync(string employeeNo)
         {
             await using var c = await Open();
-            await using var cmd = new SqlCommand("DELETE FROM dbo.WN_HIK_Users WHERE employee_no = @Emp AND tag_id IS NOT NULL;", c);
+            await using var cmd = SP("dbo.WN_HIK_Users_DeleteStaff", c);
             cmd.Parameters.AddWithValue("@Emp", employeeNo);
             await cmd.ExecuteNonQueryAsync();
         }
@@ -7412,12 +5760,7 @@ END";
         public async Task<IEnumerable<int>> GetHikEntranceDeviceIdsDbAsync()
         {
             await using var c = await Open();
-            const string sql = @"
-                SELECT d.Id
-                FROM dbo.WN_HIK_Devices d WITH (NOLOCK)
-                JOIN dbo.WN_HIK_Groups g WITH (NOLOCK) ON g.Id = d.Group_id
-                WHERE g.Name LIKE N'Entrance%';";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_Devices_GetEntranceIds", c);
             var ids = new List<int>();
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync()) ids.Add(r.GetInt32(0));
@@ -7426,8 +5769,11 @@ END";
 
         // --- Hikvision Access Dashboard / Activity Log / Analytics (read-only) ---
 
-        // Denied codes used when WN_HIK_EventCategories has no row for an event code.
-        private const string HikDeniedFallbackSql = "CASE WHEN e.access_event IN (9, 23, 39, 76, 112) THEN 1 ELSE 0 END";
+        // Denied codes used when WN_HIK_EventCategories has no row for an event code (9, 23, 39, 76, 112) live in the SQLMOVE_20 procedures.
+
+        // @Locs of the HIK procedures: NULL = every location, else the caller's location ids ("-1" = none).
+        private static object LocsValue(IReadOnlyCollection<int>? locationIds) =>
+            locationIds is null ? DBNull.Value : locationIds.Count == 0 ? "-1" : string.Join(",", locationIds.Distinct());
 
         private static async Task<List<List<IDictionary<string, object?>>>> ReadResultSets(SqlDataReader r)
         {
@@ -7441,32 +5787,8 @@ END";
             await using var c = await Open();
             // Location-bound callers: machines of their locations (+ unassigned), scans on those machines,
             // members / grants with access on those machines.
-            var hasLoc = await DeviceLocationSql.HasColumnAsync(c);
-            var devLoc = DeviceLocationSql.Filter(hasLoc, "hd", locationIds);
-            var evDev = DeviceLocationSql.DeviceIdIn(hasLoc, "device_id", locationIds);
-            var evDevE = DeviceLocationSql.DeviceIdIn(hasLoc, "e.device_id", locationIds);
-            var grDev = DeviceLocationSql.DeviceIdIn(hasLoc, "device_id", locationIds);
-            var mem = DeviceLocationSql.MemberIn(hasLoc, "em.id", locationIds);
-            var sql = $@"
-                DECLARE @Today DATETIME2(0) = CAST(CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE) AS DATETIME2(0));
-                DECLARE @Tomorrow DATETIME2(0) = DATEADD(day, 1, @Today);
-                DECLARE @Yesterday DATETIME2(0) = DATEADD(day, -1, @Today);
-                SELECT
-                    (SELECT COUNT(*) FROM dbo.WN_HIK_Devices hd WITH (NOLOCK) WHERE 1 = 1{devLoc}) AS devices,
-                    (SELECT COUNT(*) FROM dbo.WN_HIK_Devices hd WITH (NOLOCK) WHERE hd.Online = 1{devLoc}) AS devicesOnline,
-                    (SELECT COUNT(*) FROM dbo.WN_HIK_Employees em WITH (NOLOCK) WHERE em.status = 'active'{mem}) AS activeMembers,
-                    (SELECT COUNT(*) FROM dbo.WN_HIK_Employees em WITH (NOLOCK) WHERE em.status = 'expired'{mem}) AS expiredMembers,
-                    (SELECT COUNT(*) FROM dbo.WN_HIK_Employees em WITH (NOLOCK) WHERE em.kind = 'card'{mem}) AS cards,
-                    (SELECT COUNT(*) FROM dbo.WN_HIK_AccessGrants WITH (NOLOCK) WHERE sync_state IN ('pending', 'error', 'removing'){grDev}) AS pendingSync,
-                    (SELECT COUNT(*) FROM dbo.WN_HIK_Events WITH (NOLOCK) WHERE event_time >= @Today AND event_time < @Tomorrow{evDev}) AS todayScans,
-                    (SELECT COUNT(*) FROM dbo.WN_HIK_Events WITH (NOLOCK) WHERE event_time >= @Yesterday AND event_time < @Today{evDev}) AS yesterdayScans,
-                    (SELECT COUNT(DISTINCT employee_no) FROM dbo.WN_HIK_Events WITH (NOLOCK)
-                        WHERE event_time >= @Today AND event_time < @Tomorrow AND employee_no IS NOT NULL AND employee_no <> ''{evDev}) AS uniqueToday,
-                    (SELECT COUNT(*) FROM dbo.WN_HIK_Events e WITH (NOLOCK)
-                        LEFT JOIN dbo.WN_HIK_EventCategories ec WITH (NOLOCK) ON ec.Code = e.access_event
-                        WHERE e.event_time >= @Today AND e.event_time < @Tomorrow{evDevE}
-                          AND COALESCE(CAST(ec.Is_denied AS INT), {HikDeniedFallbackSql}) = 1) AS deniedToday;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_GetAccessStats", c);
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = LocsValue(locationIds);
             await using var r = await cmd.ExecuteReaderAsync();
             return await r.ReadAsync() ? ToDict(r) : new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         }
@@ -7474,29 +5796,8 @@ END";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetHikAccessEventsDbAsync(DateTime? from, DateTime? to, int? deviceId, string? employeeNo, string? name, int limit, IReadOnlyCollection<int>? locationIds = null)
         {
             await using var c = await Open();
-            var evDevE = DeviceLocationSql.DeviceIdIn(await DeviceLocationSql.HasColumnAsync(c), "e.device_id", locationIds);
-            var sql = $@"
-                SELECT TOP (@Limit)
-                    e.id,
-                    e.device_id,
-                    e.device_name,
-                    e.employee_no,
-                    e.name,
-                    e.card_no,
-                    e.access_event,
-                    e.event_time,
-                    COALESCE(ec.Label, e.access_event_details) AS label,
-                    COALESCE(CAST(ec.Is_denied AS INT), {HikDeniedFallbackSql}) AS is_denied
-                FROM dbo.WN_HIK_Events e WITH (NOLOCK)
-                LEFT JOIN dbo.WN_HIK_EventCategories ec WITH (NOLOCK) ON ec.Code = e.access_event
-                WHERE (@From IS NULL OR e.event_time >= @From)
-                  AND (@To IS NULL OR e.event_time < @To)
-                  AND (@DeviceId IS NULL OR e.device_id = @DeviceId){evDevE}
-                  AND ((@Emp IS NULL AND @Name IS NULL)
-                       OR (@Emp IS NOT NULL AND e.employee_no = @Emp)
-                       OR (@Emp IS NULL AND e.name = @Name))
-                ORDER BY e.event_time DESC, e.id DESC;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_Events_GetList", c);
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = LocsValue(locationIds);
             cmd.Parameters.AddWithValue("@Limit", limit);
             cmd.Parameters.Add("@From", SqlDbType.DateTime2).Value = (object?)from ?? DBNull.Value;
             cmd.Parameters.Add("@To", SqlDbType.DateTime2).Value = (object?)to ?? DBNull.Value;
@@ -7519,15 +5820,8 @@ END";
         public async Task<IEnumerable<IDictionary<string, object?>>> GetHikExpiringDbAsync(int days, IReadOnlyCollection<int>? locationIds = null)
         {
             await using var c = await Open();
-            var devLocD = DeviceLocationSql.Filter(await DeviceLocationSql.HasColumnAsync(c), "d", locationIds);
-            var sql = $@"
-                SELECT e.employee_no, e.name, e.valid_end, d.Device_Name AS device
-                FROM dbo.WN_HIK_Employees e WITH (NOLOCK)
-                JOIN dbo.WN_HIK_AccessGrants g WITH (NOLOCK) ON g.employee_id = e.id
-                JOIN dbo.WN_HIK_Devices d WITH (NOLOCK) ON d.Id = g.device_id
-                WHERE e.valid_end IS NOT NULL AND e.valid_end <= DATEADD(day, @Days, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0))){devLocD}
-                ORDER BY e.valid_end ASC;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_GetExpiring", c);
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = LocsValue(locationIds);
             cmd.Parameters.AddWithValue("@Days", days);
             await using var r = await cmd.ExecuteReaderAsync();
             return await ReadAll(r);
@@ -7540,46 +5834,8 @@ END";
         public async Task<List<List<IDictionary<string, object?>>>> GetHikAccessAnalyticsDbAsync(DateTime from, DateTime to, IReadOnlyCollection<int>? locationIds = null)
         {
             await using var c = await Open();
-            var hasLocA = await DeviceLocationSql.HasColumnAsync(c);
-            var evDevA = DeviceLocationSql.DeviceIdIn(hasLocA, "device_id", locationIds);
-            var evDevAE = DeviceLocationSql.DeviceIdIn(hasLocA, "e.device_id", locationIds);
-            var sql = $@"
-                SELECT DATEPART(hour, event_time) AS hr, COUNT(*) AS cnt
-                FROM dbo.WN_HIK_Events WITH (NOLOCK)
-                WHERE event_time >= @From AND event_time < @To{evDevA}
-                GROUP BY DATEPART(hour, event_time);
-
-                SELECT device_name AS name, COUNT(*) AS cnt
-                FROM dbo.WN_HIK_Events WITH (NOLOCK)
-                WHERE event_time >= @From AND event_time < @To{evDevA} AND device_name IS NOT NULL
-                GROUP BY device_name
-                ORDER BY cnt DESC;
-
-                SELECT TOP 10 employee_no, name, COUNT(*) AS cnt
-                FROM dbo.WN_HIK_Events WITH (NOLOCK)
-                WHERE event_time >= @From AND event_time < @To{evDevA}
-                  AND ((employee_no IS NOT NULL AND employee_no <> '') OR (name IS NOT NULL AND name <> ''))
-                GROUP BY employee_no, name
-                ORDER BY cnt DESC;
-
-                SELECT
-                    COUNT(*) AS total,
-                    COUNT(DISTINCT NULLIF(e.employee_no, '')) AS uniquePeople,
-                    SUM(CASE WHEN COALESCE(CAST(ec.Is_denied AS INT), {HikDeniedFallbackSql}) = 1 THEN 1 ELSE 0 END) AS denied,
-                    SUM(CASE WHEN e.access_event IN (38, 39) THEN 1 ELSE 0 END) AS fingerprint,
-                    SUM(CASE WHEN e.access_event IN (75, 76, 104) THEN 1 ELSE 0 END) AS face,
-                    SUM(CASE WHEN e.access_event NOT IN (38, 39, 75, 76, 104) AND NULLIF(e.card_no, '') IS NOT NULL THEN 1 ELSE 0 END) AS card,
-                    SUM(CASE WHEN NULLIF(e.card_no, '') IS NULL AND (e.access_event BETWEEN 21 AND 26 OR e.access_event = 31) THEN 1 ELSE 0 END) AS door
-                FROM dbo.WN_HIK_Events e WITH (NOLOCK)
-                LEFT JOIN dbo.WN_HIK_EventCategories ec WITH (NOLOCK) ON ec.Code = e.access_event
-                WHERE e.event_time >= @From AND e.event_time < @To{evDevAE};
-
-                SELECT CAST(event_time AS DATE) AS d, COUNT(*) AS cnt
-                FROM dbo.WN_HIK_Events WITH (NOLOCK)
-                WHERE event_time >= @From AND event_time < @To{evDevA}
-                GROUP BY CAST(event_time AS DATE)
-                ORDER BY d;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_GetAccessAnalytics", c);
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = LocsValue(locationIds);
             cmd.Parameters.Add("@From", SqlDbType.DateTime2).Value = from;
             cmd.Parameters.Add("@To", SqlDbType.DateTime2).Value = to;
             await using var r = await cmd.ExecuteReaderAsync();
@@ -7593,39 +5849,8 @@ END";
         public async Task<List<List<IDictionary<string, object?>>>> GetHikUserAnalyticsDbAsync(string? employeeNo, string? name, DateTime from, DateTime to, IReadOnlyCollection<int>? locationIds = null)
         {
             await using var c = await Open();
-            var evDevU = DeviceLocationSql.DeviceIdIn(await DeviceLocationSql.HasColumnAsync(c), "device_id", locationIds);
-            const string who = "((@Emp IS NOT NULL AND employee_no = @Emp) OR (@Emp IS NULL AND name = @Name))";
-            var sql = $@"
-                SELECT
-                    COALESCE(u.employee_no, emp.employee_no) AS employee_no,
-                    COALESCE(u.name, emp.name) AS name,
-                    emp.card_no, emp.status, emp.valid_end, u.room
-                FROM (SELECT 1 AS x) one
-                OUTER APPLY (SELECT TOP 1 employee_no, name, room FROM dbo.WN_HIK_Users WITH (NOLOCK) WHERE {who}) u
-                OUTER APPLY (SELECT TOP 1 employee_no, name, card_no, status, valid_end
-                             FROM dbo.WN_HIK_Employees WITH (NOLOCK) WHERE {who}
-                             ORDER BY valid_end DESC) emp;
-
-                SELECT device_name AS name, COUNT(*) AS cnt
-                FROM dbo.WN_HIK_Events WITH (NOLOCK)
-                WHERE {who}{evDevU} AND event_time >= @From AND event_time < @To AND device_name IS NOT NULL
-                GROUP BY device_name
-                ORDER BY cnt DESC;
-
-                SELECT DATEPART(hour, event_time) AS hr, COUNT(*) AS cnt
-                FROM dbo.WN_HIK_Events WITH (NOLOCK)
-                WHERE {who}{evDevU} AND event_time >= @From AND event_time < @To
-                GROUP BY DATEPART(hour, event_time);
-
-                SELECT COUNT(*) AS total, MIN(event_time) AS firstScan, MAX(event_time) AS lastScan,
-                       MAX(NULLIF(card_no, '')) AS cardNo
-                FROM dbo.WN_HIK_Events WITH (NOLOCK)
-                WHERE {who}{evDevU} AND event_time >= @From AND event_time < @To;
-
-                SELECT COUNT(*) AS total
-                FROM dbo.WN_HIK_Events WITH (NOLOCK)
-                WHERE {who}{evDevU};";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_GetUserAnalytics", c);
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = LocsValue(locationIds);
             cmd.Parameters.Add("@Emp", SqlDbType.NVarChar, 32).Value = string.IsNullOrWhiteSpace(employeeNo) ? DBNull.Value : employeeNo.Trim();
             cmd.Parameters.Add("@Name", SqlDbType.NVarChar, 128).Value = string.IsNullOrWhiteSpace(name) ? DBNull.Value : name.Trim();
             cmd.Parameters.Add("@From", SqlDbType.DateTime2).Value = from;
@@ -7640,16 +5865,7 @@ END";
         public async Task SaveHikUserCnicDbAsync(string employeeNo, string name, string? cnic)
         {
             await using var c = await Open();
-            const string sql = @"
-                IF OBJECT_ID('dbo.WN_HIK_Users') IS NOT NULL
-                    EXEC sp_executesql N'
-                        MERGE dbo.WN_HIK_Users WITH (HOLDLOCK) AS t
-                        USING (SELECT @Emp AS emp, @Name AS nm) s ON t.employee_no = s.emp AND t.name = s.nm
-                        WHEN MATCHED THEN UPDATE SET cnic = COALESCE(@Cnic, cnic)
-                        WHEN NOT MATCHED THEN INSERT (employee_no, name, cnic) VALUES (s.emp, s.nm, @Cnic);',
-                        N'@Emp NVARCHAR(32), @Name NVARCHAR(128), @Cnic NVARCHAR(20)',
-                        @Emp = @Emp, @Name = @Name, @Cnic = @Cnic;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_Users_SaveCnic", c);
             cmd.Parameters.AddWithValue("@Emp", employeeNo);
             cmd.Parameters.AddWithValue("@Name", name.Trim());
             cmd.Parameters.AddWithValue("@Cnic", (object?)cnic ?? DBNull.Value);
@@ -7662,17 +5878,7 @@ END";
         public async Task SaveHikFingerprintTemplateDbAsync(string employeeNo, string name, int fingerNo, string template)
         {
             await using var c = await Open();
-            const string sql = @"
-                IF OBJECT_ID('dbo.WN_HIK_FpVault') IS NOT NULL
-                    EXEC sp_executesql N'
-                        MERGE dbo.WN_HIK_FpVault WITH (HOLDLOCK) AS t
-                        USING (SELECT @Emp AS emp, @Name AS nm, @FingerNo AS fno) s
-                            ON t.employee_no = s.emp AND t.name = s.nm AND t.finger_no = s.fno
-                        WHEN MATCHED THEN UPDATE SET template = @Template, updated_at = SYSDATETIME()
-                        WHEN NOT MATCHED THEN INSERT (employee_no, name, finger_no, template) VALUES (s.emp, s.nm, s.fno, @Template);',
-                        N'@Emp NVARCHAR(32), @Name NVARCHAR(128), @FingerNo INT, @Template NVARCHAR(MAX)',
-                        @Emp = @Emp, @Name = @Name, @FingerNo = @FingerNo, @Template = @Template;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_HIK_FpVault_Save", c);
             cmd.Parameters.AddWithValue("@Emp", employeeNo);
             cmd.Parameters.AddWithValue("@Name", name.Trim());
             cmd.Parameters.AddWithValue("@FingerNo", fingerNo);
@@ -7685,12 +5891,7 @@ END";
         public async Task<IEnumerable<(DateTime SampledAt, int Wifi, int Wired, int Guest, int Online, int Offline, string? SitesJson)>> GetUnifiHistoryDbAsync(int days)
         {
             await using var c = await Open();
-            const string sql = @"
-                SELECT SampledAt, Wifi, Wired, Guest, Online, Offline, SitesJson
-                FROM dbo.WN_UNIFI_History WITH (NOLOCK)
-                WHERE SampledAt >= DATEADD(DAY, -@Days, SYSUTCDATETIME())
-                ORDER BY SampledAt;";
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_UNIFI_History_GetSince", c);
             cmd.Parameters.AddWithValue("@Days", days);
             var list = new List<(DateTime, int, int, int, int, int, string?)>();
             await using var r = await cmd.ExecuteReaderAsync();
@@ -7739,7 +5940,7 @@ END";
         public async Task<int> DeleteUnifiHistoryOlderThanDbAsync(int days)
         {
             await using var c = await Open();
-            await using var cmd = new SqlCommand("DELETE FROM dbo.WN_UNIFI_History WHERE SampledAt < DATEADD(DAY, -@Days, SYSUTCDATETIME());", c);
+            await using var cmd = SP("dbo.WN_UNIFI_History_DeleteOlderThan", c);   // returns the rows deleted (NOCOUNT off)
             cmd.Parameters.AddWithValue("@Days", days);
             return await cmd.ExecuteNonQueryAsync();
         }
@@ -7810,11 +6011,7 @@ END";
         public async Task UpsertUnifiSsidDeviceDbAsync(string wlanId, string mac, string? name, string? roomNo, string? updatedBy)
         {
             await using var c = await Open();
-            await using var cmd = new SqlCommand(@"
-                UPDATE dbo.WN_UNIFI_SsidDevices SET Name = @Name, RoomNo = @RoomNo, UpdatedAt = SYSUTCDATETIME(), UpdatedBy = @By
-                 WHERE WlanId = @WlanId AND Mac = @Mac;
-                IF @@ROWCOUNT = 0
-                    INSERT INTO dbo.WN_UNIFI_SsidDevices (WlanId, Mac, Name, RoomNo, UpdatedBy) VALUES (@WlanId, @Mac, @Name, @RoomNo, @By);", c);
+            await using var cmd = SP("dbo.WN_UNIFI_SsidDevices_Upsert", c);
             cmd.Parameters.Add("@WlanId", SqlDbType.NVarChar, 50).Value = wlanId;
             cmd.Parameters.Add("@Mac", SqlDbType.NVarChar, 17).Value = mac;
             cmd.Parameters.Add("@Name", SqlDbType.NVarChar, 100).Value = (object?)name ?? DBNull.Value;
@@ -7828,7 +6025,7 @@ END";
             try
             {
                 await using var c = await Open();
-                await using var cmd = new SqlCommand("SELECT SettingValue FROM dbo.WN_UNIFI_Settings WITH (NOLOCK) WHERE SettingKey = @Key;", c);
+                await using var cmd = SP("dbo.WN_UNIFI_Settings_GetValue", c);
                 cmd.Parameters.Add("@Key", SqlDbType.NVarChar, 50).Value = key;
                 return await cmd.ExecuteScalarAsync() as string;
             }
@@ -7838,10 +6035,7 @@ END";
         public async Task SetUnifiSettingDbAsync(string key, string? value, string? updatedBy)
         {
             await using var c = await Open();
-            await using var cmd = new SqlCommand(@"
-                UPDATE dbo.WN_UNIFI_Settings SET SettingValue = @Value, UpdatedAt = SYSUTCDATETIME(), UpdatedBy = @By WHERE SettingKey = @Key;
-                IF @@ROWCOUNT = 0
-                    INSERT INTO dbo.WN_UNIFI_Settings (SettingKey, SettingValue, UpdatedBy) VALUES (@Key, @Value, @By);", c);
+            await using var cmd = SP("dbo.WN_UNIFI_Settings_Set", c);
             cmd.Parameters.Add("@Key", SqlDbType.NVarChar, 50).Value = key;
             cmd.Parameters.Add("@Value", SqlDbType.NVarChar, 1000).Value = (object?)value ?? DBNull.Value;
             cmd.Parameters.Add("@By", SqlDbType.NVarChar, 200).Value = (object?)updatedBy ?? DBNull.Value;
@@ -8409,29 +6603,11 @@ END";
 
         public async Task<WorkNest.Application.DTOs.InvoiceApproval.InvoiceRevertState?> GetInvoiceRevertStateDbAsync(int invoiceId)
         {
-            // The same rules and status lookups as dbo.WN_Invoices_RevertApproval (which checks them again under a lock).
-            const string sql = @"
-                DECLARE @PaidId      INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Paid' ORDER BY Id), 2);
-                DECLARE @PartialId   INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Partial' ORDER BY Id), 3);
-                DECLARE @CancelledId INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) = 'Cancelled' ORDER BY Id), 5);
-                DECLARE @DeletedId   INT = ISNULL((SELECT TOP 1 Id FROM dbo.OrderStatus WITH (NOLOCK) WHERE LTRIM(RTRIM(Description)) IN ('Delete', 'Deleted') ORDER BY Id), 40);
-                SELECT i.Id, i.InvoiceNumber, i.ApprovalStatus,
-                       CAST(CASE WHEN ISNULL(i.StatusId, 0) IN (40, @DeletedId) THEN 1 ELSE 0 END AS BIT) AS IsDeleted,
-                       CAST(CASE WHEN ISNULL(i.StatusId, 0) IN (5, @CancelledId) THEN 1 ELSE 0 END AS BIT) AS IsCancelled,
-                       CAST(CASE WHEN ISNULL(i.OneBillStatus, 0) IN (1, 2) OR i.OneBillNumber IS NOT NULL OR i.EzPayInvoiceId IS NOT NULL
-                                 THEN 1 ELSE 0 END AS BIT) AS OnOneBill,
-                       CAST(CASE WHEN ISNULL(i.PaidTotal, 0) > 0
-                                   OR ISNULL(i.StatusId, 0) IN (2, @PaidId, 3, @PartialId)
-                                   OR EXISTS (SELECT 1 FROM dbo.WN_FeeReceipts fr WITH (NOLOCK) WHERE fr.InvoiceIdGUID = i.PublicId AND ISNULL(fr.Status, 1) <> 0)
-                                   OR EXISTS (SELECT 1 FROM dbo.WN_Payments p WITH (NOLOCK) WHERE p.InvoiceId = i.Id AND p.StatusId = 2)
-                                   OR EXISTS (SELECT 1 FROM dbo.WN_OneBill_Payments op WITH (NOLOCK) WHERE op.InvoiceId = i.Id AND op.Outcome = 'Applied')
-                                 THEN 1 ELSE 0 END AS BIT) AS HasMoney
-                  FROM dbo.WN_Invoices i WITH (NOLOCK)
-                 WHERE i.Id = @InvoiceId;";
+            // The same rules and status lookups as dbo.WN_Invoices_RevertApproval (which checks them again under a lock): WN_Invoices_GetRevertState.
             try
             {
                 await using var c = await Open();
-                await using var cmd = new SqlCommand(sql, c);
+                await using var cmd = SP("dbo.WN_Invoices_GetRevertState", c);
                 cmd.Parameters.Add("@InvoiceId", SqlDbType.Int).Value = invoiceId;
                 await using var r = await cmd.ExecuteReaderAsync();
                 if (!await r.ReadAsync()) return null;
@@ -8561,43 +6737,7 @@ END";
         public async Task<(decimal TaxPercentage, bool TaxApplicable)> GetSupportTaxRateAsync(int? locationId = null, int? spaceId = null)
         {
             await using var c = await Open();
-            const string sql = @"
-DECLARE @ProvinceId INT = 4;
-IF @SpaceId IS NOT NULL
-BEGIN
-    SELECT @ProvinceId = loc.ProvinceId 
-    FROM dbo.WN_Spaces s
-    JOIN dbo.WN_Locations loc ON loc.Id = s.LocationId
-    WHERE s.Id = @SpaceId;
-END
-ELSE IF @LocationId IS NOT NULL
-BEGIN
-    SELECT @ProvinceId = loc.ProvinceId 
-    FROM dbo.WN_Locations loc
-    WHERE loc.Id = @LocationId;
-END
-
-IF @ProvinceId IS NULL SET @ProvinceId = 4;
-
-DECLARE @TaxApplicable BIT = 1;
-SELECT TOP 1 @TaxApplicable = pct.TaxApplicable
-FROM dbo.WN_ProvinceChargeTypeTax pct
-WHERE pct.ProvinceId = @ProvinceId AND pct.ChargeTypeId = 4;
-
-DECLARE @TaxPercentage DECIMAL(18,2) = 0.00;
-IF @TaxApplicable = 1
-BEGIN
-    SELECT TOP 1 @TaxPercentage = ISNULL(t.TaxPercentage, 0.00)
-    FROM dbo.WN_Tax t
-    WHERE t.ProvinceId = @ProvinceId
-      AND (t.StartDate IS NULL OR t.StartDate <= CAST(GETDATE() AS DATE))
-      AND (t.EndDate IS NULL OR t.EndDate >= CAST(GETDATE() AS DATE))
-    ORDER BY t.Id DESC;
-END
-
-SELECT ISNULL(@TaxPercentage, 0.00) AS TaxPercentage, ISNULL(@TaxApplicable, 1) AS TaxApplicable;";
-
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP("dbo.WN_Tax_GetSupportRate", c);
             cmd.Parameters.AddWithValue("@LocationId", (object?)locationId ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@SpaceId", (object?)spaceId ?? DBNull.Value);
             await using var r = await cmd.ExecuteReaderAsync();
@@ -8713,53 +6853,17 @@ SELECT ISNULL(@TaxPercentage, 0.00) AS TaxPercentage, ISNULL(@TaxApplicable, 1) 
 
         // --- Location scope of access cards / attendants / agreements (SEC_LOC_01) ---
 
-        /// <summary>Adds one int parameter per location and returns "@SecLoc0,@SecLoc1,..." ("NULL" = matches nothing).</summary>
-        private static string SecLocInList(SqlCommand cmd, IReadOnlyCollection<int> locationIds)
-        {
-            var names = new List<string>();
-            foreach (var id in locationIds.Where(i => i > 0).Distinct())
-            {
-                var name = "@SecLoc" + names.Count;
-                cmd.Parameters.Add(name, SqlDbType.Int).Value = id;
-                names.Add(name);
-            }
-            return names.Count == 0 ? "NULL" : string.Join(",", names);
-        }
-
         public async Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetAccessCardsInLocationsAsync(int page, int limit, string? search,
             int? bookingId, int? customerId, int? spaceId, int? status, IReadOnlyCollection<int> locationIds)
         {
             page = page < 1 ? 1 : page;
             limit = limit < 1 ? 20 : limit;
             await using var c = await Open();
-            await using var cmd = new SqlCommand { Connection = c };
-            var inList = SecLocInList(cmd, locationIds);
             // Same columns / filters as dbo.WN_AccessCards_GetList, plus the card's location (own, else its space's,
             // else its booking's space's: same rule as RecordScope AccessCard).
-            cmd.CommandText = $@"
-                SELECT ac.Id, ac.IdGUID, ac.LocationId, l.Name AS LocationName, ac.CustomerId,
-                    COALESCE(NULLIF(RTRIM(LTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), ''), u.Name, 'Customer') AS CustomerName,
-                    cu.Email AS CustomerEmail,
-                    ac.BookingId, ac.SpaceId, s.Name AS SpaceName, s.Code AS SpaceCode, ac.CardNumber, ac.StartDate, ac.EndDate, ac.Status,
-                    CASE WHEN ac.Status = 1 THEN 'Active' WHEN ac.Status = 2 THEN 'Restricted' WHEN ac.Status = 3 THEN 'Inactive' ELSE 'Unknown' END AS StatusLabel,
-                    ac.CreatedOn, ac.UpdatedOn, COUNT(*) OVER() AS TotalCount
-                FROM dbo.WN_AccessCards ac WITH (NOLOCK)
-                LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ac.LocationId
-                LEFT JOIN dbo.WN_Customers cu WITH (NOLOCK) ON cu.Id = ac.CustomerId
-                LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = cu.UserId
-                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = ac.SpaceId
-                LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = ac.BookingId
-                LEFT JOIN dbo.WN_Spaces sb WITH (NOLOCK) ON sb.Id = b.SpaceId
-                WHERE COALESCE(ac.LocationId, s.LocationId, sb.LocationId) IN ({inList})
-                  AND (@BookingId IS NULL OR ac.BookingId = @BookingId)
-                  AND (@CustomerId IS NULL OR ac.CustomerId = @CustomerId)
-                  AND (@SpaceId IS NULL OR ac.SpaceId = @SpaceId)
-                  AND (@Status IS NULL OR ac.Status = @Status)
-                  AND (@Search IS NULL OR @Search = ''
-                       OR ac.CardNumber LIKE '%' + @Search + '%' OR cu.FirstName LIKE '%' + @Search + '%'
-                       OR cu.LastName LIKE '%' + @Search + '%' OR cu.Email LIKE '%' + @Search + '%' OR s.Name LIKE '%' + @Search + '%')
-                ORDER BY ac.Id DESC
-                OFFSET (@Page - 1) * @Limit ROWS FETCH NEXT @Limit ROWS ONLY;";
+            await using var cmd = SP("dbo.WN_AccessCards_GetListInLocations", c);
+            // Positive, distinct ids; none = "" = no rows, as the former IN (NULL) list.
+            cmd.Parameters.Add("@LocationIds", SqlDbType.VarChar, -1).Value = string.Join(",", locationIds.Where(i => i > 0).Distinct());
             cmd.Parameters.Add("@Page", SqlDbType.Int).Value = page;
             cmd.Parameters.Add("@Limit", SqlDbType.Int).Value = limit;
             cmd.Parameters.Add("@Search", SqlDbType.NVarChar, 255).Value = (object?)search ?? DBNull.Value;
@@ -8773,75 +6877,41 @@ SELECT ISNULL(@TaxPercentage, 0.00) AS TaxPercentage, ISNULL(@TaxApplicable, 1) 
             return (rows, total);
         }
 
-        private async Task<bool> SecLocExistsAsync(string sql, Action<SqlParameterCollection> addParams)
+        /// <summary>Runs a yes/no check procedure (SQLMOVE_02): true when it returns 1.</summary>
+        private async Task<bool> SecLocExistsAsync(string procedure, Action<SqlParameterCollection> addParams)
         {
             await using var c = await Open();
-            await using var cmd = new SqlCommand(sql, c);
+            await using var cmd = SP(procedure, c);
             addParams(cmd.Parameters);
             var v = await cmd.ExecuteScalarAsync();
             return v is not null && v is not DBNull && Convert.ToInt32(v) == 1;
         }
 
-        public Task<bool> IsCustomerOfBookingAsync(int bookingId, int customerId) => SecLocExistsAsync(@"
-            SELECT CASE WHEN EXISTS (
-                SELECT 1 FROM dbo.WN_Bookings b WITH (NOLOCK)
-                  JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = @CustomerId
-                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId
-                 WHERE b.Id = @BookingId
-                   AND (c.Code = b.CustomerCode OR (c.UserId IS NOT NULL AND c.UserId = b.UserId) OR (u.Email IS NOT NULL AND c.Email = u.Email))
-            ) THEN 1 ELSE 0 END;", p =>
+        public Task<bool> IsCustomerOfBookingAsync(int bookingId, int customerId) => SecLocExistsAsync("dbo.WN_Bookings_IsOfCustomer", p =>
             {
                 p.Add("@BookingId", SqlDbType.Int).Value = bookingId;
                 p.Add("@CustomerId", SqlDbType.Int).Value = customerId;
             });
 
-        public Task<bool> IsSpaceOfBookingAsync(int bookingId, int spaceId) => SecLocExistsAsync(@"
-            SELECT CASE WHEN EXISTS (
-                SELECT 1 FROM dbo.WN_Bookings b WITH (NOLOCK)
-                 WHERE b.Id = @BookingId
-                   AND (b.SpaceId = @SpaceId OR EXISTS (
-                        SELECT 1 FROM dbo.WN_BookingDetails d WITH (NOLOCK)
-                          JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Code = d.SpaceCode
-                         WHERE d.BookingGuid = b.IdGUID AND s.Id = @SpaceId))
-            ) THEN 1 ELSE 0 END;", p =>
+        public Task<bool> IsSpaceOfBookingAsync(int bookingId, int spaceId) => SecLocExistsAsync("dbo.WN_Bookings_IsOfSpace", p =>
             {
                 p.Add("@BookingId", SqlDbType.Int).Value = bookingId;
                 p.Add("@SpaceId", SqlDbType.Int).Value = spaceId;
             });
 
-        public Task<bool> IsCustomerOfBookingDetailAsync(int bookingDetailId, int customerId) => SecLocExistsAsync(@"
-            SELECT CASE WHEN EXISTS (
-                SELECT 1 FROM dbo.WN_BookingDetails d WITH (NOLOCK)
-                  JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = @CustomerId
-                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid
-                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId
-                 WHERE d.Id = @BookingDetailId
-                   AND (c.Code = d.CustomerCode OR c.Code = b.CustomerCode
-                        OR (c.UserId IS NOT NULL AND c.UserId = b.UserId) OR (u.Email IS NOT NULL AND c.Email = u.Email))
-            ) THEN 1 ELSE 0 END;", p =>
+        public Task<bool> IsCustomerOfBookingDetailAsync(int bookingDetailId, int customerId) => SecLocExistsAsync("dbo.WN_BookingDetails_IsOfCustomer", p =>
             {
                 p.Add("@BookingDetailId", SqlDbType.Int).Value = bookingDetailId;
                 p.Add("@CustomerId", SqlDbType.Int).Value = customerId;
             });
 
-        public Task<bool> IsActiveCustomerAttendantAsync(int customerId, int personId) => SecLocExistsAsync(@"
-            SELECT CASE WHEN EXISTS (
-                SELECT 1 FROM dbo.WN_CustomerAttendants ca WITH (NOLOCK)
-                 WHERE ca.CustomerId = @CustomerId AND ca.PersonId = @PersonId AND ca.IsActive = 1
-            ) THEN 1 ELSE 0 END;", p =>
+        public Task<bool> IsActiveCustomerAttendantAsync(int customerId, int personId) => SecLocExistsAsync("dbo.WN_CustomerAttendants_IsActive", p =>
             {
                 p.Add("@CustomerId", SqlDbType.Int).Value = customerId;
                 p.Add("@PersonId", SqlDbType.Int).Value = personId;
             });
 
-        public Task<bool> HasBookingAttendantAsync(int bookingDetailId, int customerId, int? personId, bool activeOnly) => SecLocExistsAsync(@"
-            SELECT CASE WHEN EXISTS (
-                SELECT 1 FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)
-                 WHERE ba.BookingDetailId = @BookingDetailId AND ba.CustomerId = @CustomerId
-                   AND (@PersonId IS NULL OR ba.PersonId = @PersonId)
-                   AND (@ActiveOnly = 0 OR ba.AssignedTo IS NULL
-                        OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))
-            ) THEN 1 ELSE 0 END;", p =>
+        public Task<bool> HasBookingAttendantAsync(int bookingDetailId, int customerId, int? personId, bool activeOnly) => SecLocExistsAsync("dbo.WN_BookingAttendants_Exists", p =>
             {
                 p.Add("@BookingDetailId", SqlDbType.Int).Value = bookingDetailId;
                 p.Add("@CustomerId", SqlDbType.Int).Value = customerId;
@@ -8852,16 +6922,8 @@ SELECT ISNULL(@TaxPercentage, 0.00) AS TaxPercentage, ISNULL(@TaxApplicable, 1) 
         public async Task<(bool Exists, List<int> BookingLocationIds, List<int> CustomerIds)> GetPersonScopeAsync(int personId)
         {
             await using var c = await Open();
-            const string sql = @"
-                SELECT COUNT(1) FROM dbo.WN_Persons p WITH (NOLOCK) WHERE p.PersonId = @PersonId;
-                SELECT DISTINCT s.LocationId
-                  FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)
-                  JOIN dbo.WN_BookingDetails d WITH (NOLOCK) ON d.Id = ba.BookingDetailId
-                  JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid
-                  JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                 WHERE ba.PersonId = @PersonId AND s.LocationId IS NOT NULL;
-                SELECT DISTINCT ca.CustomerId FROM dbo.WN_CustomerAttendants ca WITH (NOLOCK) WHERE ca.PersonId = @PersonId;";
-            await using var cmd = new SqlCommand(sql, c);
+            // Result sets: 1 = does the person exist (count); 2 = locations of their bookings; 3 = their customers.
+            await using var cmd = SP("dbo.WN_Persons_GetScope", c);
             cmd.Parameters.Add("@PersonId", SqlDbType.Int).Value = personId;
             await using var r = await cmd.ExecuteReaderAsync();
             var exists = await r.ReadAsync() && r.GetInt32(0) > 0;
@@ -8877,13 +6939,9 @@ SELECT ISNULL(@TaxPercentage, 0.00) AS TaxPercentage, ISNULL(@TaxApplicable, 1) 
         public async Task<HashSet<int>> GetBookingDetailIdsInLocationsAsync(IReadOnlyCollection<int> locationIds)
         {
             await using var c = await Open();
-            await using var cmd = new SqlCommand { Connection = c };
-            var inList = SecLocInList(cmd, locationIds);
-            cmd.CommandText = $@"
-                SELECT d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK)
-                  JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid
-                  JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                 WHERE s.LocationId IN ({inList});";
+            await using var cmd = SP("dbo.WN_BookingDetails_GetIdsInLocations", c);
+            // Positive, distinct ids; none = "" = no rows, as the former IN (NULL) list.
+            cmd.Parameters.Add("@LocationIds", SqlDbType.VarChar, -1).Value = string.Join(",", locationIds.Where(i => i > 0).Distinct());
             var ids = new HashSet<int>();
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync()) ids.Add(r.GetInt32(0));

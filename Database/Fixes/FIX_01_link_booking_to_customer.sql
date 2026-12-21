@@ -22,7 +22,7 @@ SET XACT_ABORT ON;
 DECLARE @BookingId    INT          = 86;
 DECLARE @CustomerCode NVARCHAR(50) = N'WN00082';
 DECLARE @FromPartyId  INT          = 32;     -- the party with no code the monthly invoices went to
-DECLARE @Apply        BIT          = 0;      -- 0 = dry run (rolls back), 1 = save
+DECLARE @Apply        BIT          = 1;      -- 0 = dry run (rolls back), 1 = save
 
 -- ---- checks ----------------------------------------------------------------------------------------------------------
 IF NOT EXISTS (SELECT 1 FROM dbo.WN_Bookings WHERE Id = @BookingId)

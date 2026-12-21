@@ -24,9 +24,8 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var c = new SqlConnection(_connectionString);
             await c.OpenAsync(ct);
-            await using var cmd = new SqlCommand(
-                "SELECT SettingKey, SettingValue, Description, UpdatedOn FROM dbo.WN_BillingSettings WITH (NOLOCK) ORDER BY SettingKey;", c)
-                { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = new SqlCommand("dbo.WN_BillingSettings_GetAll", c)
+                { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
             await using var r = await cmd.ExecuteReaderAsync(ct);
             var list = new List<BillingSetting>();
             while (await r.ReadAsync(ct))
@@ -39,23 +38,9 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var c = new SqlConnection(_connectionString);
             await c.OpenAsync(ct);
-            await using var cmd = new SqlCommand(@"SET XACT_ABORT ON;
-                BEGIN TRAN;
-                DECLARE @old TABLE (SettingKey NVARCHAR(100), SettingValue NVARCHAR(MAX), Description NVARCHAR(MAX), UpdatedOn DATETIME2);
-                UPDATE dbo.WN_BillingSettings SET SettingValue = @Value, UpdatedOn = SYSDATETIME()
-                    OUTPUT deleted.SettingKey, deleted.SettingValue, deleted.Description, deleted.UpdatedOn INTO @old
-                    WHERE SettingKey = @Key;
-                IF EXISTS (SELECT 1 FROM @old)
-                    INSERT INTO dbo.WN_AuditLog (EntityName, RecordId, Operation, OldValues, NewValues, ErrorMessage, ErrorSeverity, StackTrace,
-                                                 ChangedByUserId, ChangedByUserEmail, ChangedAt, SourceApp)
-                    SELECT N'WN_BillingSettings', @Key, 'U',
-                           (SELECT o.SettingKey, o.SettingValue FOR JSON PATH, WITHOUT_ARRAY_WRAPPER),
-                           (SELECT @Key AS SettingKey, @Value AS SettingValue FOR JSON PATH, WITHOUT_ARRAY_WRAPPER),
-                           NULL, NULL, NULL, ISNULL(@UserId, -1), @UserEmail, SYSUTCDATETIME(), N'WorkNest.API'
-                    FROM @old o;
-                COMMIT;
-                SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM @old) THEN 1 ELSE 0 END AS INT), (SELECT TOP 1 SettingValue FROM @old);", c)
-                { CommandTimeout = CommandTimeoutSeconds };
+            // The new value and its audit row in one transaction; returns (found, the old value).
+            await using var cmd = new SqlCommand("dbo.WN_BillingSettings_Set", c)
+                { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
             cmd.Parameters.Add("@Key", SqlDbType.NVarChar, 100).Value = key;
             cmd.Parameters.Add("@Value", SqlDbType.NVarChar, -1).Value = value;
             cmd.Parameters.Add("@UserId", SqlDbType.Int).Value = (object?)userId ?? DBNull.Value;

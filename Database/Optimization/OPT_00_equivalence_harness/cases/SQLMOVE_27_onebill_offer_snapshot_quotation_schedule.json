@@ -1,0 +1,325 @@
+// SQLMOVE_27 (Database/Optimization/SQLMOVE_27_onebill_offer_snapshot_quotation_schedule.sql): InvoiceContentRepository.cs, OfferSnapshotStore.cs and
+// RentScheduleRepository.cs, in their installed form (rule 8 lifted). old = built from the C# strings (one per table where the C# named the table);
+// new = the procedure. Seeds (rolled back) make offer snapshots, which SAC400 does not have.
+{
+  "cases": [
+    {
+      "name": "InvoiceContentRepository.GetOneBillSwitchAsync: WN_Locations_GetOneBillSwitch",
+      "old": {
+        "sql": "SELECT CASE WHEN NULLIF(LTRIM(RTRIM(OneBillBillerCode)), '') IS NOT NULL AND NULLIF(LTRIM(RTRIM(OneBillPrefix)), '') IS NOT NULL THEN 1 ELSE 0 END AS HasSetup, CAST(OneBillEnabled AS INT) AS Enabled, OneBillChangedBy AS ChangedBy, OneBillChangedAt AS ChangedAt FROM dbo.WN_Locations WHERE Id = @id;"
+      },
+      "new": {
+        "proc": "dbo.WN_Locations_GetOneBillSwitch"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Locations SET OneBillBillerCode = N'B1', OneBillPrefix = N' ', OneBillChangedBy = N'harness', OneBillChangedAt = '2026-12-21T10:00:00' WHERE Id = 4; UPDATE dbo.WN_Locations SET OneBillBillerCode = N'B2', OneBillPrefix = N'P2' WHERE Id = 2;",
+      "paramSql": "SELECT x.id FROM (VALUES (1), (2), (4), (3), (-1)) x(id)"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "name": "InvoiceContentRepository.SetOneBillEnabledAsync (count read): WN_Locations_SetOneBillEnabled",
+      "old": {
+        "sql": "UPDATE dbo.WN_Locations SET OneBillEnabled = @e, OneBillChangedBy = @by, OneBillChangedAt = DATEADD(HOUR, 5, SYSUTCDATETIME()) WHERE Id = @id;"
+      },
+      "new": {
+        "proc": "dbo.WN_Locations_SetOneBillEnabled"
+      },
+      "params": {
+        "id": "Int",
+        "e": "Bit",
+        "by": "NVarChar(4000)"
+      },
+      "ignoreColumns": [
+        "OneBillChangedAt"
+      ],
+      "snapshot": "SELECT Id, OneBillEnabled, OneBillChangedBy, CASE WHEN OneBillChangedAt IS NULL THEN 0 ELSE 1 END AS Stamped FROM dbo.WN_Locations ORDER BY Id; SELECT Operation, RecordId FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Locations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 1 AS id, CAST(1 AS BIT) AS e, CAST(N'harness' AS NVARCHAR(4000)) AS [by] UNION ALL SELECT 2, 0, NULL UNION ALL SELECT -1, 1, N'x'"
+    },
+    {
+      "name": "InvoiceContentRepository.GetInvoiceRefAsync: WN_Invoices_GetContentRef",
+      "old": {
+        "sql": "\n                SELECT i.Id, i.LocationId, i.InvoiceContentVersionId, ISNULL((SELECT s.ActivatedFromInvoiceId FROM dbo.WN_InvoiceContentSettings s WHERE s.Id = 1), 0) AS ActivatedFromInvoiceId\n                  FROM dbo.WN_Invoices i WHERE i.Id = @id;"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_GetContentRef"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Id AS id FROM dbo.WN_Invoices ORDER BY Id DESC) x UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "InvoiceContentRepository.StampInvoiceAsync: WN_Invoices_StampContentVersion",
+      "old": {
+        "sql": "\n                UPDATE dbo.WN_Invoices SET InvoiceContentVersionId = @v WHERE Id = @id AND InvoiceContentVersionId IS NULL;\n                SELECT InvoiceContentVersionId FROM dbo.WN_Invoices WHERE Id = @id;"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_StampContentVersion"
+      },
+      "params": {
+        "id": "Int",
+        "v": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Invoices SET InvoiceContentVersionId = NULL WHERE Id = (SELECT MAX(Id) FROM dbo.WN_Invoices); UPDATE dbo.WN_Invoices SET InvoiceContentVersionId = (SELECT MIN(Id) FROM dbo.WN_InvoiceContentVersions) WHERE Id = (SELECT MAX(Id) - 1 FROM dbo.WN_Invoices);",
+      "snapshot": "SELECT Id, InvoiceContentVersionId FROM dbo.WN_Invoices WHERE Id IN (SELECT TOP 3 Id FROM dbo.WN_Invoices ORDER BY Id DESC) ORDER BY Id",
+      "paramSql": "SELECT * FROM (SELECT TOP 3 Id AS id, (SELECT MAX(Id) FROM dbo.WN_InvoiceContentVersions) AS v FROM dbo.WN_Invoices ORDER BY Id DESC) x UNION ALL SELECT -1, 1"
+    },
+    {
+      "name": "OfferSnapshotStore.ReadAsync (quotations): WN_Quotations_GetOfferSnapshots",
+      "ordered": false,
+      "old": {
+        "sql": "SELECT Id, OfferId, OfferName, OfferDiscountType, OfferDiscountValue, OfferApplyTo, OfferApplyToDeposit, OfferDiscountAmount, ManualDiscountAmount, FinalMonthlyRent, FinalSecurityDeposit FROM dbo.WN_Quotations WITH (NOLOCK) WHERE OfferId IS NOT NULL AND Id IN ({Ids})"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_GetOfferSnapshots"
+      },
+      "params": {
+        "Ids": "VarChar(MAX)"
+      },
+      "seed": "UPDATE dbo.WN_Quotations SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 10, OfferApplyTo = 'Rent', OfferApplyToDeposit = 1,\n    OfferDiscountAmount = 1234.5, ManualDiscountAmount = 100, FinalMonthlyRent = 50000, FinalSecurityDeposit = 75000 WHERE Id IN (291, 290);\n  UPDATE dbo.WN_Bookings SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Amount', OfferDiscountValue = 500, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 500, ManualDiscountAmount = NULL, FinalMonthlyRent = 45000, FinalSecurityDeposit = NULL WHERE Id IN (595, 845);\n  UPDATE dbo.WN_Invoices SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 5, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 250.25, FinalMonthlyRent = 4750 WHERE Id IN (SELECT TOP 2 Id FROM dbo.WN_Invoices ORDER BY Id DESC);",
+      "paramSql": "SELECT CAST('291,290,280,279' AS VARCHAR(MAX)) AS Ids UNION ALL SELECT '291' UNION ALL SELECT '1'"
+    },
+    {
+      "name": "OfferSnapshotStore.ReadAsync (bookings): WN_Bookings_GetOfferSnapshots",
+      "ordered": false,
+      "old": {
+        "sql": "SELECT Id, OfferId, OfferName, OfferDiscountType, OfferDiscountValue, OfferApplyTo, OfferApplyToDeposit, OfferDiscountAmount, ManualDiscountAmount, FinalMonthlyRent, FinalSecurityDeposit FROM dbo.WN_Bookings WITH (NOLOCK) WHERE OfferId IS NOT NULL AND Id IN ({Ids})"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_GetOfferSnapshots"
+      },
+      "params": {
+        "Ids": "VarChar(MAX)"
+      },
+      "seed": "UPDATE dbo.WN_Quotations SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 10, OfferApplyTo = 'Rent', OfferApplyToDeposit = 1,\n    OfferDiscountAmount = 1234.5, ManualDiscountAmount = 100, FinalMonthlyRent = 50000, FinalSecurityDeposit = 75000 WHERE Id IN (291, 290);\n  UPDATE dbo.WN_Bookings SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Amount', OfferDiscountValue = 500, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 500, ManualDiscountAmount = NULL, FinalMonthlyRent = 45000, FinalSecurityDeposit = NULL WHERE Id IN (595, 845);\n  UPDATE dbo.WN_Invoices SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 5, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 250.25, FinalMonthlyRent = 4750 WHERE Id IN (SELECT TOP 2 Id FROM dbo.WN_Invoices ORDER BY Id DESC);",
+      "paramSql": "SELECT CAST('595,845,592,561' AS VARCHAR(MAX)) AS Ids UNION ALL SELECT '595' UNION ALL SELECT '1'"
+    },
+    {
+      "name": "OfferSnapshotStore.ReadAsync (invoices): WN_Invoices_GetOfferSnapshots",
+      "ordered": false,
+      "old": {
+        "sql": "SELECT Id, OfferId, OfferName, OfferDiscountType, OfferDiscountValue, OfferApplyTo, OfferApplyToDeposit, OfferDiscountAmount, ManualDiscountAmount, FinalMonthlyRent, FinalSecurityDeposit FROM dbo.WN_Invoices WITH (NOLOCK) WHERE OfferId IS NOT NULL AND Id IN ({Ids})"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_GetOfferSnapshots"
+      },
+      "params": {
+        "Ids": "VarChar(MAX)"
+      },
+      "seed": "UPDATE dbo.WN_Quotations SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 10, OfferApplyTo = 'Rent', OfferApplyToDeposit = 1,\n    OfferDiscountAmount = 1234.5, ManualDiscountAmount = 100, FinalMonthlyRent = 50000, FinalSecurityDeposit = 75000 WHERE Id IN (291, 290);\n  UPDATE dbo.WN_Bookings SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Amount', OfferDiscountValue = 500, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 500, ManualDiscountAmount = NULL, FinalMonthlyRent = 45000, FinalSecurityDeposit = NULL WHERE Id IN (595, 845);\n  UPDATE dbo.WN_Invoices SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 5, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 250.25, FinalMonthlyRent = 4750 WHERE Id IN (SELECT TOP 2 Id FROM dbo.WN_Invoices ORDER BY Id DESC);",
+      "paramSql": "SELECT CAST(STUFF((SELECT ',' + CAST(Id AS VARCHAR(10)) FROM (SELECT TOP 4 Id FROM dbo.WN_Invoices ORDER BY Id DESC) t FOR XML PATH('')), 1, 1, '') AS VARCHAR(MAX)) AS Ids UNION ALL SELECT '1'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "OfferSnapshotStore.WriteAsync (quotations): WN_Quotations_SetOfferSnapshot",
+      "old": {
+        "sql": "UPDATE dbo.WN_Quotations SET OfferId = @OfferId, OfferName = @OfferName, OfferDiscountType = @OfferDiscountType,\n                    OfferDiscountValue = @OfferDiscountValue, OfferApplyTo = @OfferApplyTo, OfferApplyToDeposit = @OfferApplyToDeposit,\n                    OfferDiscountAmount = @OfferDiscountAmount, ManualDiscountAmount = @ManualDiscountAmount,\n                    FinalMonthlyRent = @FinalMonthlyRent, FinalSecurityDeposit = @FinalSecurityDeposit WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_SetOfferSnapshot"
+      },
+      "params": {
+        "OfferId": "Int",
+        "OfferName": "NVarChar(100)",
+        "OfferDiscountType": "VarChar(10)",
+        "OfferDiscountValue": "Decimal(18,2)",
+        "OfferApplyTo": "VarChar(20)",
+        "OfferApplyToDeposit": "Bit",
+        "OfferDiscountAmount": "Decimal(18,2)",
+        "ManualDiscountAmount": "Decimal(18,2)",
+        "FinalMonthlyRent": "Decimal(18,2)",
+        "FinalSecurityDeposit": "Decimal(18,2)",
+        "Id": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Quotations SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 10, OfferApplyTo = 'Rent', OfferApplyToDeposit = 1,\n    OfferDiscountAmount = 1234.5, ManualDiscountAmount = 100, FinalMonthlyRent = 50000, FinalSecurityDeposit = 75000 WHERE Id IN (291, 290);\n  UPDATE dbo.WN_Bookings SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Amount', OfferDiscountValue = 500, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 500, ManualDiscountAmount = NULL, FinalMonthlyRent = 45000, FinalSecurityDeposit = NULL WHERE Id IN (595, 845);\n  UPDATE dbo.WN_Invoices SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 5, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 250.25, FinalMonthlyRent = 4750 WHERE Id IN (SELECT TOP 2 Id FROM dbo.WN_Invoices ORDER BY Id DESC);",
+      "snapshot": "SELECT Id, OfferId, OfferName, OfferDiscountType, OfferDiscountValue, OfferApplyTo, OfferApplyToDeposit, OfferDiscountAmount, ManualDiscountAmount, FinalMonthlyRent, FinalSecurityDeposit FROM dbo.WN_Quotations WHERE Id IN (291, 290, 280, 279) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 1 AS OfferId, CAST(N'Write 1' AS NVARCHAR(100)) AS OfferName, CAST('Amount' AS VARCHAR(10)) AS OfferDiscountType, CAST(1.25 AS DECIMAL(18,2)) AS OfferDiscountValue,\n  CAST('Rent' AS VARCHAR(20)) AS OfferApplyTo, CAST(1 AS BIT) AS OfferApplyToDeposit, CAST(1.5 AS DECIMAL(18,2)) AS OfferDiscountAmount, CAST(NULL AS DECIMAL(18,2)) AS ManualDiscountAmount,\n  CAST(1000 AS DECIMAL(18,2)) AS FinalMonthlyRent, CAST(100 AS DECIMAL(18,2)) AS FinalSecurityDeposit, 291 AS Id UNION ALL SELECT 1 AS OfferId, CAST(N'Write 2' AS NVARCHAR(100)) AS OfferName, CAST('Amount' AS VARCHAR(10)) AS OfferDiscountType, CAST(2.25 AS DECIMAL(18,2)) AS OfferDiscountValue,\n  CAST('Rent' AS VARCHAR(20)) AS OfferApplyTo, CAST(1 AS BIT) AS OfferApplyToDeposit, CAST(2.5 AS DECIMAL(18,2)) AS OfferDiscountAmount, CAST(NULL AS DECIMAL(18,2)) AS ManualDiscountAmount,\n  CAST(2000 AS DECIMAL(18,2)) AS FinalMonthlyRent, CAST(200 AS DECIMAL(18,2)) AS FinalSecurityDeposit, 280 AS Id UNION ALL SELECT 1 AS OfferId, CAST(N'Write 3' AS NVARCHAR(100)) AS OfferName, CAST('Amount' AS VARCHAR(10)) AS OfferDiscountType, CAST(3.25 AS DECIMAL(18,2)) AS OfferDiscountValue,\n  CAST('Rent' AS VARCHAR(20)) AS OfferApplyTo, CAST(1 AS BIT) AS OfferApplyToDeposit, CAST(3.5 AS DECIMAL(18,2)) AS OfferDiscountAmount, CAST(NULL AS DECIMAL(18,2)) AS ManualDiscountAmount,\n  CAST(3000 AS DECIMAL(18,2)) AS FinalMonthlyRent, CAST(300 AS DECIMAL(18,2)) AS FinalSecurityDeposit, -1 AS Id"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "OfferSnapshotStore.WriteAsync (bookings): WN_Bookings_SetOfferSnapshot",
+      "old": {
+        "sql": "UPDATE dbo.WN_Bookings SET OfferId = @OfferId, OfferName = @OfferName, OfferDiscountType = @OfferDiscountType,\n                    OfferDiscountValue = @OfferDiscountValue, OfferApplyTo = @OfferApplyTo, OfferApplyToDeposit = @OfferApplyToDeposit,\n                    OfferDiscountAmount = @OfferDiscountAmount, ManualDiscountAmount = @ManualDiscountAmount,\n                    FinalMonthlyRent = @FinalMonthlyRent, FinalSecurityDeposit = @FinalSecurityDeposit WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_SetOfferSnapshot"
+      },
+      "params": {
+        "OfferId": "Int",
+        "OfferName": "NVarChar(100)",
+        "OfferDiscountType": "VarChar(10)",
+        "OfferDiscountValue": "Decimal(18,2)",
+        "OfferApplyTo": "VarChar(20)",
+        "OfferApplyToDeposit": "Bit",
+        "OfferDiscountAmount": "Decimal(18,2)",
+        "ManualDiscountAmount": "Decimal(18,2)",
+        "FinalMonthlyRent": "Decimal(18,2)",
+        "FinalSecurityDeposit": "Decimal(18,2)",
+        "Id": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Quotations SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 10, OfferApplyTo = 'Rent', OfferApplyToDeposit = 1,\n    OfferDiscountAmount = 1234.5, ManualDiscountAmount = 100, FinalMonthlyRent = 50000, FinalSecurityDeposit = 75000 WHERE Id IN (291, 290);\n  UPDATE dbo.WN_Bookings SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Amount', OfferDiscountValue = 500, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 500, ManualDiscountAmount = NULL, FinalMonthlyRent = 45000, FinalSecurityDeposit = NULL WHERE Id IN (595, 845);\n  UPDATE dbo.WN_Invoices SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 5, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 250.25, FinalMonthlyRent = 4750 WHERE Id IN (SELECT TOP 2 Id FROM dbo.WN_Invoices ORDER BY Id DESC);",
+      "snapshot": "SELECT Id, OfferId, OfferName, OfferDiscountType, OfferDiscountValue, OfferApplyTo, OfferApplyToDeposit, OfferDiscountAmount, ManualDiscountAmount, FinalMonthlyRent, FinalSecurityDeposit FROM dbo.WN_Bookings WHERE Id IN (595, 845, 592, 561) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 1 AS OfferId, CAST(N'Write 1' AS NVARCHAR(100)) AS OfferName, CAST('Amount' AS VARCHAR(10)) AS OfferDiscountType, CAST(1.25 AS DECIMAL(18,2)) AS OfferDiscountValue,\n  CAST('Rent' AS VARCHAR(20)) AS OfferApplyTo, CAST(1 AS BIT) AS OfferApplyToDeposit, CAST(1.5 AS DECIMAL(18,2)) AS OfferDiscountAmount, CAST(NULL AS DECIMAL(18,2)) AS ManualDiscountAmount,\n  CAST(1000 AS DECIMAL(18,2)) AS FinalMonthlyRent, CAST(100 AS DECIMAL(18,2)) AS FinalSecurityDeposit, 595 AS Id UNION ALL SELECT 1 AS OfferId, CAST(N'Write 2' AS NVARCHAR(100)) AS OfferName, CAST('Amount' AS VARCHAR(10)) AS OfferDiscountType, CAST(2.25 AS DECIMAL(18,2)) AS OfferDiscountValue,\n  CAST('Rent' AS VARCHAR(20)) AS OfferApplyTo, CAST(1 AS BIT) AS OfferApplyToDeposit, CAST(2.5 AS DECIMAL(18,2)) AS OfferDiscountAmount, CAST(NULL AS DECIMAL(18,2)) AS ManualDiscountAmount,\n  CAST(2000 AS DECIMAL(18,2)) AS FinalMonthlyRent, CAST(200 AS DECIMAL(18,2)) AS FinalSecurityDeposit, 592 AS Id UNION ALL SELECT 1 AS OfferId, CAST(N'Write 3' AS NVARCHAR(100)) AS OfferName, CAST('Amount' AS VARCHAR(10)) AS OfferDiscountType, CAST(3.25 AS DECIMAL(18,2)) AS OfferDiscountValue,\n  CAST('Rent' AS VARCHAR(20)) AS OfferApplyTo, CAST(1 AS BIT) AS OfferApplyToDeposit, CAST(3.5 AS DECIMAL(18,2)) AS OfferDiscountAmount, CAST(NULL AS DECIMAL(18,2)) AS ManualDiscountAmount,\n  CAST(3000 AS DECIMAL(18,2)) AS FinalMonthlyRent, CAST(300 AS DECIMAL(18,2)) AS FinalSecurityDeposit, -1 AS Id"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "OfferSnapshotStore.WriteAsync (invoices): WN_Invoices_SetOfferSnapshot",
+      "old": {
+        "sql": "UPDATE dbo.WN_Invoices SET OfferId = @OfferId, OfferName = @OfferName, OfferDiscountType = @OfferDiscountType,\n                    OfferDiscountValue = @OfferDiscountValue, OfferApplyTo = @OfferApplyTo, OfferApplyToDeposit = @OfferApplyToDeposit,\n                    OfferDiscountAmount = @OfferDiscountAmount, ManualDiscountAmount = @ManualDiscountAmount,\n                    FinalMonthlyRent = @FinalMonthlyRent, FinalSecurityDeposit = @FinalSecurityDeposit WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_SetOfferSnapshot"
+      },
+      "params": {
+        "OfferId": "Int",
+        "OfferName": "NVarChar(100)",
+        "OfferDiscountType": "VarChar(10)",
+        "OfferDiscountValue": "Decimal(18,2)",
+        "OfferApplyTo": "VarChar(20)",
+        "OfferApplyToDeposit": "Bit",
+        "OfferDiscountAmount": "Decimal(18,2)",
+        "ManualDiscountAmount": "Decimal(18,2)",
+        "FinalMonthlyRent": "Decimal(18,2)",
+        "FinalSecurityDeposit": "Decimal(18,2)",
+        "Id": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Quotations SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 10, OfferApplyTo = 'Rent', OfferApplyToDeposit = 1,\n    OfferDiscountAmount = 1234.5, ManualDiscountAmount = 100, FinalMonthlyRent = 50000, FinalSecurityDeposit = 75000 WHERE Id IN (291, 290);\n  UPDATE dbo.WN_Bookings SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Amount', OfferDiscountValue = 500, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 500, ManualDiscountAmount = NULL, FinalMonthlyRent = 45000, FinalSecurityDeposit = NULL WHERE Id IN (595, 845);\n  UPDATE dbo.WN_Invoices SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 5, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 250.25, FinalMonthlyRent = 4750 WHERE Id IN (SELECT TOP 2 Id FROM dbo.WN_Invoices ORDER BY Id DESC);",
+      "snapshot": "SELECT Id, OfferId, OfferName, OfferDiscountType, OfferDiscountValue, OfferApplyTo, OfferApplyToDeposit, OfferDiscountAmount, ManualDiscountAmount, FinalMonthlyRent, FinalSecurityDeposit FROM dbo.WN_Invoices WHERE Id IN (SELECT TOP 3 Id FROM dbo.WN_Invoices ORDER BY Id DESC) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Invoices' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 1 AS OfferId, CAST(N'Write 1' AS NVARCHAR(100)) AS OfferName, CAST('Amount' AS VARCHAR(10)) AS OfferDiscountType, CAST(1.25 AS DECIMAL(18,2)) AS OfferDiscountValue,\n  CAST('Rent' AS VARCHAR(20)) AS OfferApplyTo, CAST(1 AS BIT) AS OfferApplyToDeposit, CAST(1.5 AS DECIMAL(18,2)) AS OfferDiscountAmount, CAST(NULL AS DECIMAL(18,2)) AS ManualDiscountAmount,\n  CAST(1000 AS DECIMAL(18,2)) AS FinalMonthlyRent, CAST(100 AS DECIMAL(18,2)) AS FinalSecurityDeposit, (SELECT MAX(Id) FROM dbo.WN_Invoices) AS Id UNION ALL SELECT 1 AS OfferId, CAST(N'Write 2' AS NVARCHAR(100)) AS OfferName, CAST('Amount' AS VARCHAR(10)) AS OfferDiscountType, CAST(2.25 AS DECIMAL(18,2)) AS OfferDiscountValue,\n  CAST('Rent' AS VARCHAR(20)) AS OfferApplyTo, CAST(1 AS BIT) AS OfferApplyToDeposit, CAST(2.5 AS DECIMAL(18,2)) AS OfferDiscountAmount, CAST(NULL AS DECIMAL(18,2)) AS ManualDiscountAmount,\n  CAST(2000 AS DECIMAL(18,2)) AS FinalMonthlyRent, CAST(200 AS DECIMAL(18,2)) AS FinalSecurityDeposit, (SELECT MAX(Id) - 2 FROM dbo.WN_Invoices) AS Id UNION ALL SELECT 1 AS OfferId, CAST(N'Write 3' AS NVARCHAR(100)) AS OfferName, CAST('Amount' AS VARCHAR(10)) AS OfferDiscountType, CAST(3.25 AS DECIMAL(18,2)) AS OfferDiscountValue,\n  CAST('Rent' AS VARCHAR(20)) AS OfferApplyTo, CAST(1 AS BIT) AS OfferApplyToDeposit, CAST(3.5 AS DECIMAL(18,2)) AS OfferDiscountAmount, CAST(NULL AS DECIMAL(18,2)) AS ManualDiscountAmount,\n  CAST(3000 AS DECIMAL(18,2)) AS FinalMonthlyRent, CAST(300 AS DECIMAL(18,2)) AS FinalSecurityDeposit, -1 AS Id"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "OfferSnapshotStore.CopyQuotationToBookingAsync: WN_Bookings_CopyOfferSnapshotFromQuotation",
+      "old": {
+        "sql": "UPDATE b SET b.OfferId = q.OfferId, b.OfferName = q.OfferName, b.OfferDiscountType = q.OfferDiscountType,\n                    b.OfferDiscountValue = q.OfferDiscountValue, b.OfferApplyTo = q.OfferApplyTo, b.OfferApplyToDeposit = q.OfferApplyToDeposit,\n                    b.OfferDiscountAmount = q.OfferDiscountAmount, b.ManualDiscountAmount = q.ManualDiscountAmount,\n                    b.FinalMonthlyRent = q.FinalMonthlyRent, b.FinalSecurityDeposit = q.FinalSecurityDeposit\n                    FROM dbo.WN_Bookings b JOIN dbo.WN_Quotations q ON q.Id = @QuotationId WHERE b.Id = @BookingId"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_CopyOfferSnapshotFromQuotation"
+      },
+      "params": {
+        "QuotationId": "Int",
+        "BookingId": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Quotations SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 10, OfferApplyTo = 'Rent', OfferApplyToDeposit = 1,\n    OfferDiscountAmount = 1234.5, ManualDiscountAmount = 100, FinalMonthlyRent = 50000, FinalSecurityDeposit = 75000 WHERE Id IN (291, 290);\n  UPDATE dbo.WN_Bookings SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Amount', OfferDiscountValue = 500, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 500, ManualDiscountAmount = NULL, FinalMonthlyRent = 45000, FinalSecurityDeposit = NULL WHERE Id IN (595, 845);\n  UPDATE dbo.WN_Invoices SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 5, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 250.25, FinalMonthlyRent = 4750 WHERE Id IN (SELECT TOP 2 Id FROM dbo.WN_Invoices ORDER BY Id DESC);",
+      "snapshot": "SELECT Id, OfferId, OfferName, OfferDiscountType, OfferDiscountValue, OfferApplyTo, OfferApplyToDeposit, OfferDiscountAmount, ManualDiscountAmount, FinalMonthlyRent, FinalSecurityDeposit FROM dbo.WN_Bookings WHERE Id IN (595, 845, 592, 561) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 291 AS QuotationId, 592 AS BookingId UNION ALL SELECT 280, 595 UNION ALL SELECT -1, 845 UNION ALL SELECT 290, -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "OfferSnapshotStore.CopyQuotationToQuotationAsync: WN_Quotations_CopyOfferSnapshot",
+      "old": {
+        "sql": "UPDATE n SET n.OfferId = q.OfferId, n.OfferName = q.OfferName, n.OfferDiscountType = q.OfferDiscountType,\n                    n.OfferDiscountValue = q.OfferDiscountValue, n.OfferApplyTo = q.OfferApplyTo, n.OfferApplyToDeposit = q.OfferApplyToDeposit,\n                    n.OfferDiscountAmount = q.OfferDiscountAmount, n.ManualDiscountAmount = q.ManualDiscountAmount,\n                    n.FinalMonthlyRent = q.FinalMonthlyRent, n.FinalSecurityDeposit = q.FinalSecurityDeposit\n                    FROM dbo.WN_Quotations n JOIN dbo.WN_Quotations q ON q.Id = @SourceId WHERE n.Id = @NewId"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_CopyOfferSnapshot"
+      },
+      "params": {
+        "SourceId": "Int",
+        "NewId": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Quotations SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 10, OfferApplyTo = 'Rent', OfferApplyToDeposit = 1,\n    OfferDiscountAmount = 1234.5, ManualDiscountAmount = 100, FinalMonthlyRent = 50000, FinalSecurityDeposit = 75000 WHERE Id IN (291, 290);\n  UPDATE dbo.WN_Bookings SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Amount', OfferDiscountValue = 500, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 500, ManualDiscountAmount = NULL, FinalMonthlyRent = 45000, FinalSecurityDeposit = NULL WHERE Id IN (595, 845);\n  UPDATE dbo.WN_Invoices SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 5, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 250.25, FinalMonthlyRent = 4750 WHERE Id IN (SELECT TOP 2 Id FROM dbo.WN_Invoices ORDER BY Id DESC);",
+      "snapshot": "SELECT Id, OfferId, OfferName, OfferDiscountType, OfferDiscountValue, OfferApplyTo, OfferApplyToDeposit, OfferDiscountAmount, ManualDiscountAmount, FinalMonthlyRent, FinalSecurityDeposit FROM dbo.WN_Quotations WHERE Id IN (291, 290, 280, 279) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 291 AS SourceId, 280 AS NewId UNION ALL SELECT 279, 290 UNION ALL SELECT -1, 291"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "OfferSnapshotStore.ClearAsync (bookings): WN_Bookings_ClearOfferSnapshot",
+      "old": {
+        "sql": "UPDATE dbo.WN_Bookings SET OfferId = NULL, OfferName = NULL, OfferDiscountType = NULL, OfferDiscountValue = NULL,\n                    OfferApplyTo = NULL, OfferApplyToDeposit = NULL, OfferDiscountAmount = NULL, ManualDiscountAmount = NULL,\n                    FinalMonthlyRent = NULL, FinalSecurityDeposit = NULL WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_ClearOfferSnapshot"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Quotations SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 10, OfferApplyTo = 'Rent', OfferApplyToDeposit = 1,\n    OfferDiscountAmount = 1234.5, ManualDiscountAmount = 100, FinalMonthlyRent = 50000, FinalSecurityDeposit = 75000 WHERE Id IN (291, 290);\n  UPDATE dbo.WN_Bookings SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Amount', OfferDiscountValue = 500, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 500, ManualDiscountAmount = NULL, FinalMonthlyRent = 45000, FinalSecurityDeposit = NULL WHERE Id IN (595, 845);\n  UPDATE dbo.WN_Invoices SET OfferId = 1, OfferName = N'Harness offer', OfferDiscountType = 'Percentage', OfferDiscountValue = 5, OfferApplyTo = 'Rent', OfferApplyToDeposit = 0,\n    OfferDiscountAmount = 250.25, FinalMonthlyRent = 4750 WHERE Id IN (SELECT TOP 2 Id FROM dbo.WN_Invoices ORDER BY Id DESC);",
+      "snapshot": "SELECT Id, OfferId, OfferName, OfferDiscountType, OfferDiscountValue, OfferApplyTo, OfferApplyToDeposit, OfferDiscountAmount, ManualDiscountAmount, FinalMonthlyRent, FinalSecurityDeposit FROM dbo.WN_Bookings WHERE Id IN (595, 845, 592, 561) ORDER BY Id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT 595 AS Id UNION ALL SELECT 592 UNION ALL SELECT -1"
+    },
+    {
+      "name": "RentScheduleRepository.GetQuotationRowsAsync: WN_QuotationSchedule_GetRows",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, OfferDiscount FROM dbo.WN_QuotationSchedule WITH (NOLOCK) WHERE QuotationId = @Id ORDER BY RowNo"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationSchedule_GetRows"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "seed": "UPDATE dbo.WN_QuotationSchedule SET OfferDiscount = 125.5 WHERE QuotationId = 291 AND RowNo IN (1, 2);",
+      "paramSql": "SELECT x.Id FROM (VALUES (529), (291), (290), (280), (-1)) x(Id)"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "RentScheduleRepository.ReplaceQuotationRowsAsync (one inserted row): WN_QuotationSchedule_InsertRow",
+      "old": {
+        "sql": "INSERT INTO dbo.WN_QuotationSchedule (QuotationId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, OfferDiscount)\n                    VALUES (@Q, @RowNo, @PS, @PE, @F, @MR, @SC, @RR, @DT, @DV, @DA, @RAD, @Tax, @SD, @Tot, @OD)"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationSchedule_InsertRow"
+      },
+      "params": {
+        "Q": "Int",
+        "RowNo": "Int",
+        "PS": "Date",
+        "PE": "Date",
+        "F": "Decimal(38,20)",
+        "MR": "Decimal(38,20)",
+        "SC": "Decimal(38,20)",
+        "RR": "Decimal(38,20)",
+        "DT": "NVarChar(20)",
+        "DV": "Decimal(38,20)",
+        "DA": "Decimal(38,20)",
+        "RAD": "Decimal(38,20)",
+        "Tax": "Decimal(38,20)",
+        "SD": "Decimal(38,20)",
+        "Tot": "Decimal(38,20)",
+        "OD": "Decimal(38,20)"
+      },
+      "snapshot": "SELECT QuotationId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, OfferDiscount FROM dbo.WN_QuotationSchedule WHERE QuotationId IN (280, 279) ORDER BY QuotationId, RowNo",
+      "paramSql": "SELECT 280 AS Q, 1 AS RowNo, CAST('2027-01-01' AS DATE) AS PS, CAST('2027-01-28' AS DATE) AS PE, CAST(1 AS DECIMAL(38,20)) AS F, CAST(50000.125 AS DECIMAL(38,20)) AS MR, CAST(4000 AS DECIMAL(38,20)) AS SC, CAST(46000.125 AS DECIMAL(38,20)) AS RR,\n  CAST(N'Percentage' AS NVARCHAR(20)) AS DT, CAST(7.12345 AS DECIMAL(38,20)) AS DV, CAST(3500.0055 AS DECIMAL(38,20)) AS DA, CAST(46500.1195 AS DECIMAL(38,20)) AS RAD, CAST(7440.0191 AS DECIMAL(38,20)) AS Tax, CAST(100000 AS DECIMAL(38,20)) AS SD, CAST(53940.1386 AS DECIMAL(38,20)) AS Tot, CAST(NULL AS DECIMAL(38,20)) AS OD UNION ALL SELECT 280 AS Q, 2 AS RowNo, CAST('2027-02-01' AS DATE) AS PS, CAST('2027-02-28' AS DATE) AS PE, CAST(0.48387096774193548387096774 AS DECIMAL(38,20)) AS F, CAST(50000.125 AS DECIMAL(38,20)) AS MR, CAST(4000 AS DECIMAL(38,20)) AS SC, CAST(46000.125 AS DECIMAL(38,20)) AS RR,\n  CAST(N'Percentage' AS NVARCHAR(20)) AS DT, CAST(7.12345 AS DECIMAL(38,20)) AS DV, CAST(3500.0055 AS DECIMAL(38,20)) AS DA, CAST(46500.1195 AS DECIMAL(38,20)) AS RAD, CAST(7440.0191 AS DECIMAL(38,20)) AS Tax, CAST(NULL AS DECIMAL(38,20)) AS SD, CAST(53940.1386 AS DECIMAL(38,20)) AS Tot, CAST(250.5 AS DECIMAL(38,20)) AS OD UNION ALL SELECT 279 AS Q, 1 AS RowNo, CAST('2027-01-01' AS DATE) AS PS, CAST('2027-01-28' AS DATE) AS PE, CAST(0.9666666666666666666666667 AS DECIMAL(38,20)) AS F, CAST(50000.125 AS DECIMAL(38,20)) AS MR, CAST(4000 AS DECIMAL(38,20)) AS SC, CAST(46000.125 AS DECIMAL(38,20)) AS RR,\n  CAST(N'Percentage' AS NVARCHAR(20)) AS DT, CAST(7.12345 AS DECIMAL(38,20)) AS DV, CAST(3500.0055 AS DECIMAL(38,20)) AS DA, CAST(46500.1195 AS DECIMAL(38,20)) AS RAD, CAST(7440.0191 AS DECIMAL(38,20)) AS Tax, CAST(NULL AS DECIMAL(38,20)) AS SD, CAST(53940.1386 AS DECIMAL(38,20)) AS Tot, CAST(NULL AS DECIMAL(38,20)) AS OD"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "RentScheduleRepository.CopyQuotationRowsAsync: WN_QuotationSchedule_CopyToQuotation",
+      "old": {
+        "sql": "INSERT INTO dbo.WN_QuotationSchedule (QuotationId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, OfferDiscount)\n                SELECT @New, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, OfferDiscount FROM dbo.WN_QuotationSchedule WHERE QuotationId = @Src"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationSchedule_CopyToQuotation"
+      },
+      "params": {
+        "New": "Int",
+        "Src": "Int"
+      },
+      "seed": "UPDATE dbo.WN_QuotationSchedule SET OfferDiscount = 125.5 WHERE QuotationId = 291 AND RowNo = 1;",
+      "snapshot": "SELECT QuotationId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, OfferDiscount FROM dbo.WN_QuotationSchedule WHERE QuotationId IN (280, 279, 278) ORDER BY QuotationId, RowNo",
+      "paramSql": "SELECT 280 AS New, 291 AS Src UNION ALL SELECT 279, 290 UNION ALL SELECT 278, -1"
+    }
+  ]
+}

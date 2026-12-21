@@ -62,7 +62,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             await using var c = new SqlConnection(_connectionString);
             await c.OpenAsync();
-            await using var cmd = new SqlCommand("SELECT BookingId FROM dbo.WN_NoticePeriods WITH (NOLOCK) WHERE Id = @Id", c);
+            await using var cmd = new SqlCommand("dbo.WN_NoticePeriods_GetBookingId", c) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = noticeId;
             return await cmd.ExecuteScalarAsync() is int id ? id : null;
         }

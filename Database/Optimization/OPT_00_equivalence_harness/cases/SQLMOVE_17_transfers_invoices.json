@@ -1,0 +1,382 @@
+// SQLMOVE_17 (Database/Optimization/SQLMOVE_17_transfers_invoices.sql): TransferRepository, TransferCreditStore, MultiRoomInvoiceRepository
+// and CombinedInvoiceRepository. old = the SQL the C# sends today, new = the procedure. Each side runs in its own transaction, always rolled back.
+// "seed" adds sample transfer requests, credit movements and room schedule rows (fixed ids 990001-990005), or changes the CombineInvoices
+// setting, inside each side's transaction.
+{
+  "cases": [
+    {
+      "name": "TransferRepository.GetSecurityDepositMonthsAsync: WN_Bookings_GetSecurityDepositMonths",
+      "old": {
+        "sql": "SELECT ISNULL(SecurityDepositMonths, 0) FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_GetSecurityDepositMonths"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 6 Id AS id FROM dbo.WN_Bookings ORDER BY Id DESC) x UNION ALL SELECT 194 UNION ALL SELECT 1 UNION ALL SELECT -1"
+    },
+    {
+      "name": "TransferRepository.MeetingRoomIdsAsync (IsMeetingRoomAsync, GetAvailableTargetSpacesAsync): WN_Spaces_GetMeetingRoomIds",
+      "old": {
+        "sql": "SELECT s.Id FROM dbo.WN_Spaces s WITH (NOLOCK)\n                LEFT JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n                WHERE s.Id IN ({Ids})\n                  AND (ISNULL(st.Name, '') LIKE '%Meeting%' OR ISNULL(st.Name, '') LIKE '%Conference%'\n                       OR ISNULL(s.Name, '') LIKE '%Meeting%' OR ISNULL(s.Name, '') LIKE '%Conference%')"
+      },
+      "new": {
+        "proc": "dbo.WN_Spaces_GetMeetingRoomIds"
+      },
+      "params": {
+        "Ids": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT '126,127,110,262' AS Ids UNION ALL SELECT '126' UNION ALL SELECT '110' UNION ALL SELECT '96,82,73' UNION ALL SELECT '262,-1'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "seed": "SET IDENTITY_INSERT dbo.WN_SpaceTransferRequests ON;\nINSERT INTO dbo.WN_SpaceTransferRequests (Id, BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit,\n  PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById, RequestedAt, DecidedById, DecidedAt, DecisionNote, NewBookingId) VALUES\n (990001, 584, 110, '2027-01-01', NULL, N'{\"a\":1}', 12000, 11000, 24000, 22000, 'Carry', NULL, 500, N'move up', 'Pending', 34, '2026-12-10 10:00', NULL, NULL, NULL, NULL),\n (990002, 583, 126, '2027-01-15', 2, N'{}', 15000.5, 14000, 30000, 28000, 'Refund', 'Refund', 0, NULL, 'Approved', 103, '2026-12-11 10:00', 34, '2026-12-12 09:00', N'ok', 845),\n (990003, 597, 96, '2027-02-01', NULL, N'{}', NULL, NULL, NULL, NULL, NULL, NULL, 0, N'x', 'SentBack', 34, '2026-12-09 10:00', 34, '2026-12-09 12:00', N'fix price', NULL),\n (990004, 845, 110, '2027-01-01', 4, N'{\"b\":2}', 9000, 9000, 0, 0, 'Carry', NULL, 1000, NULL, 'Pending', 103, '2026-12-13 10:00', NULL, NULL, NULL, NULL),\n (990005, 194, 127, '2027-03-01', NULL, N'{}', 1, 2, 3, 4, NULL, NULL, 0, NULL, 'Approved', 34, '2026-12-08 10:00', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_SpaceTransferRequests OFF;",
+      "ignoreColumns": [
+        ""
+      ],
+      "name": "TransferRepository.InsertTransferRequestAsync (no request waiting): WN_SpaceTransferRequests_Insert",
+      "old": {
+        "sql": "\n                IF EXISTS (SELECT 1 FROM dbo.WN_SpaceTransferRequests WITH (UPDLOCK, HOLDLOCK) WHERE BookingId = @b AND Status = 'Pending')\n                    SELECT CAST(NULL AS INT);\n                ELSE\n                BEGIN\n                    INSERT INTO dbo.WN_SpaceTransferRequests (BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice,\n                        NewDeposit, OldDeposit, PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById)\n                    VALUES (@b, @s, @d, @loc, @json, @p, @op, @nd, @od, @pm, @dm, @fee, @note, 'Pending', @by);\n                    SELECT CAST(SCOPE_IDENTITY() AS INT);\n                END"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceTransferRequests_Insert"
+      },
+      "params": {
+        "b": "Int",
+        "s": "Int",
+        "d": "DateTime",
+        "loc": "Int",
+        "json": "NVarChar(MAX)",
+        "p": "Decimal",
+        "op": "Decimal",
+        "nd": "Decimal",
+        "od": "Decimal",
+        "pm": "NVarChar(4000)",
+        "dm": "NVarChar(4000)",
+        "fee": "Decimal",
+        "note": "NVarChar(4000)",
+        "by": "Int"
+      },
+      "snapshot": "SELECT BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit, PrepaidMode, DepositDecreaseMode,\n  TransferFee, Note, Status, RequestedById, CASE WHEN RequestedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, RequestedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 'fresh' ELSE CONVERT(VARCHAR(30), RequestedAt, 121) END AS RequestedAt, DecidedById, CASE WHEN DecidedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, DecidedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 'fresh' ELSE CONVERT(VARCHAR(30), DecidedAt, 121) END AS DecidedAt, DecisionNote, NewBookingId\n  FROM dbo.WN_SpaceTransferRequests ORDER BY BookingId, Status, NewSpaceId",
+      "paramSql": "SELECT 597 AS b, 110 AS s, CAST('2027-02-01' AS DATETIME) AS d, CAST(NULL AS INT) AS loc, N'{\"plan\":[1,2]}' AS json,\n  CAST(12000.555 AS DECIMAL(28,6)) AS p, CAST(11000 AS DECIMAL(28,6)) AS op, CAST(24001.114 AS DECIMAL(28,6)) AS nd, CAST(22000 AS DECIMAL(28,6)) AS od,\n  N'Carry' AS pm, CAST(NULL AS NVARCHAR(4000)) AS dm, CAST(750.5 AS DECIMAL(28,6)) AS fee, N'please move' AS note, 34 AS [by] UNION ALL SELECT 583 AS b, 96 AS s, CAST('2027-02-01' AS DATETIME) AS d, 2 AS loc, N'{\"plan\":[1,2]}' AS json,\n  CAST(12000.555 AS DECIMAL(28,6)) AS p, CAST(11000 AS DECIMAL(28,6)) AS op, CAST(24001.114 AS DECIMAL(28,6)) AS nd, CAST(22000 AS DECIMAL(28,6)) AS od,\n  N'Carry' AS pm, CAST(NULL AS NVARCHAR(4000)) AS dm, CAST(750.5 AS DECIMAL(28,6)) AS fee, NULL AS note, 0 AS [by]"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "seed": "SET IDENTITY_INSERT dbo.WN_SpaceTransferRequests ON;\nINSERT INTO dbo.WN_SpaceTransferRequests (Id, BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit,\n  PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById, RequestedAt, DecidedById, DecidedAt, DecisionNote, NewBookingId) VALUES\n (990001, 584, 110, '2027-01-01', NULL, N'{\"a\":1}', 12000, 11000, 24000, 22000, 'Carry', NULL, 500, N'move up', 'Pending', 34, '2026-12-10 10:00', NULL, NULL, NULL, NULL),\n (990002, 583, 126, '2027-01-15', 2, N'{}', 15000.5, 14000, 30000, 28000, 'Refund', 'Refund', 0, NULL, 'Approved', 103, '2026-12-11 10:00', 34, '2026-12-12 09:00', N'ok', 845),\n (990003, 597, 96, '2027-02-01', NULL, N'{}', NULL, NULL, NULL, NULL, NULL, NULL, 0, N'x', 'SentBack', 34, '2026-12-09 10:00', 34, '2026-12-09 12:00', N'fix price', NULL),\n (990004, 845, 110, '2027-01-01', 4, N'{\"b\":2}', 9000, 9000, 0, 0, 'Carry', NULL, 1000, NULL, 'Pending', 103, '2026-12-13 10:00', NULL, NULL, NULL, NULL),\n (990005, 194, 127, '2027-03-01', NULL, N'{}', 1, 2, 3, 4, NULL, NULL, 0, NULL, 'Approved', 34, '2026-12-08 10:00', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_SpaceTransferRequests OFF;",
+      "name": "TransferRepository.InsertTransferRequestAsync (a request is waiting): WN_SpaceTransferRequests_Insert",
+      "old": {
+        "sql": "\n                IF EXISTS (SELECT 1 FROM dbo.WN_SpaceTransferRequests WITH (UPDLOCK, HOLDLOCK) WHERE BookingId = @b AND Status = 'Pending')\n                    SELECT CAST(NULL AS INT);\n                ELSE\n                BEGIN\n                    INSERT INTO dbo.WN_SpaceTransferRequests (BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice,\n                        NewDeposit, OldDeposit, PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById)\n                    VALUES (@b, @s, @d, @loc, @json, @p, @op, @nd, @od, @pm, @dm, @fee, @note, 'Pending', @by);\n                    SELECT CAST(SCOPE_IDENTITY() AS INT);\n                END"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceTransferRequests_Insert"
+      },
+      "params": {
+        "b": "Int",
+        "s": "Int",
+        "d": "DateTime",
+        "loc": "Int",
+        "json": "NVarChar(MAX)",
+        "p": "Decimal",
+        "op": "Decimal",
+        "nd": "Decimal",
+        "od": "Decimal",
+        "pm": "NVarChar(4000)",
+        "dm": "NVarChar(4000)",
+        "fee": "Decimal",
+        "note": "NVarChar(4000)",
+        "by": "Int"
+      },
+      "snapshot": "SELECT BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit, PrepaidMode, DepositDecreaseMode,\n  TransferFee, Note, Status, RequestedById, CASE WHEN RequestedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, RequestedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 'fresh' ELSE CONVERT(VARCHAR(30), RequestedAt, 121) END AS RequestedAt, DecidedById, CASE WHEN DecidedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, DecidedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 'fresh' ELSE CONVERT(VARCHAR(30), DecidedAt, 121) END AS DecidedAt, DecisionNote, NewBookingId\n  FROM dbo.WN_SpaceTransferRequests ORDER BY BookingId, Status, NewSpaceId",
+      "paramSql": "SELECT 584 AS b, 96 AS s, CAST('2027-02-01' AS DATETIME) AS d, CAST(NULL AS INT) AS loc, N'{\"plan\":[1,2]}' AS json,\n  CAST(12000.555 AS DECIMAL(28,6)) AS p, CAST(11000 AS DECIMAL(28,6)) AS op, CAST(24001.114 AS DECIMAL(28,6)) AS nd, CAST(22000 AS DECIMAL(28,6)) AS od,\n  N'Carry' AS pm, CAST(NULL AS NVARCHAR(4000)) AS dm, CAST(750.5 AS DECIMAL(28,6)) AS fee, N'again' AS note, 34 AS [by] UNION ALL SELECT 845 AS b, 126 AS s, CAST('2027-02-01' AS DATETIME) AS d, 4 AS loc, N'{\"plan\":[1,2]}' AS json,\n  CAST(12000.555 AS DECIMAL(28,6)) AS p, CAST(11000 AS DECIMAL(28,6)) AS op, CAST(24001.114 AS DECIMAL(28,6)) AS nd, CAST(22000 AS DECIMAL(28,6)) AS od,\n  N'Carry' AS pm, CAST(NULL AS NVARCHAR(4000)) AS dm, CAST(750.5 AS DECIMAL(28,6)) AS fee, NULL AS note, 103 AS [by]"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_SpaceTransferRequests ON;\nINSERT INTO dbo.WN_SpaceTransferRequests (Id, BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit,\n  PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById, RequestedAt, DecidedById, DecidedAt, DecisionNote, NewBookingId) VALUES\n (990001, 584, 110, '2027-01-01', NULL, N'{\"a\":1}', 12000, 11000, 24000, 22000, 'Carry', NULL, 500, N'move up', 'Pending', 34, '2026-12-10 10:00', NULL, NULL, NULL, NULL),\n (990002, 583, 126, '2027-01-15', 2, N'{}', 15000.5, 14000, 30000, 28000, 'Refund', 'Refund', 0, NULL, 'Approved', 103, '2026-12-11 10:00', 34, '2026-12-12 09:00', N'ok', 845),\n (990003, 597, 96, '2027-02-01', NULL, N'{}', NULL, NULL, NULL, NULL, NULL, NULL, 0, N'x', 'SentBack', 34, '2026-12-09 10:00', 34, '2026-12-09 12:00', N'fix price', NULL),\n (990004, 845, 110, '2027-01-01', 4, N'{\"b\":2}', 9000, 9000, 0, 0, 'Carry', NULL, 1000, NULL, 'Pending', 103, '2026-12-13 10:00', NULL, NULL, NULL, NULL),\n (990005, 194, 127, '2027-03-01', NULL, N'{}', 1, 2, 3, 4, NULL, NULL, 0, NULL, 'Approved', 34, '2026-12-08 10:00', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_SpaceTransferRequests OFF;",
+      "name": "TransferRepository.GetTransferRequestAsync: WN_SpaceTransferRequests_GetById",
+      "old": {
+        "sql": "\n            SELECT a.Id, a.BookingId, a.NewSpaceId, a.EffectiveDate, a.LocationId AS ReqLocationId, a.PlanJson, a.PerSeatPrice, a.OldPerSeatPrice,\n                   a.NewDeposit, a.OldDeposit, a.PrepaidMode, a.DepositDecreaseMode, a.TransferFee, a.Note, a.Status,\n                   a.RequestedById, ru.Name AS RequestedByName, a.RequestedAt, du.Name AS DecidedByName, a.DecidedAt, a.DecisionNote, a.NewBookingId,\n                   os.Name AS OldSpaceName, os.LocationId AS SpaceLocationId, ns.Name AS NewSpaceName, l.Name AS LocationName, cust.CustomerName\n            FROM dbo.WN_SpaceTransferRequests a WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = a.BookingId\n            LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = a.NewSpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ISNULL(a.LocationId, os.LocationId)\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = a.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = a.DecidedById\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust WHERE a.Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceTransferRequests_GetById"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT 990001 AS id UNION ALL SELECT 990002 UNION ALL SELECT 990003 UNION ALL SELECT 990004 UNION ALL SELECT 990005 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_SpaceTransferRequests ON;\nINSERT INTO dbo.WN_SpaceTransferRequests (Id, BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit,\n  PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById, RequestedAt, DecidedById, DecidedAt, DecisionNote, NewBookingId) VALUES\n (990001, 584, 110, '2027-01-01', NULL, N'{\"a\":1}', 12000, 11000, 24000, 22000, 'Carry', NULL, 500, N'move up', 'Pending', 34, '2026-12-10 10:00', NULL, NULL, NULL, NULL),\n (990002, 583, 126, '2027-01-15', 2, N'{}', 15000.5, 14000, 30000, 28000, 'Refund', 'Refund', 0, NULL, 'Approved', 103, '2026-12-11 10:00', 34, '2026-12-12 09:00', N'ok', 845),\n (990003, 597, 96, '2027-02-01', NULL, N'{}', NULL, NULL, NULL, NULL, NULL, NULL, 0, N'x', 'SentBack', 34, '2026-12-09 10:00', 34, '2026-12-09 12:00', N'fix price', NULL),\n (990004, 845, 110, '2027-01-01', 4, N'{\"b\":2}', 9000, 9000, 0, 0, 'Carry', NULL, 1000, NULL, 'Pending', 103, '2026-12-13 10:00', NULL, NULL, NULL, NULL),\n (990005, 194, 127, '2027-03-01', NULL, N'{}', 1, 2, 3, 4, NULL, NULL, 0, NULL, 'Approved', 34, '2026-12-08 10:00', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_SpaceTransferRequests OFF;",
+      "ordered": true,
+      "name": "TransferRepository.ListTransferRequestsAsync (every request): WN_SpaceTransferRequests_GetList",
+      "old": {
+        "sql": "\n            SELECT a.Id, a.BookingId, a.NewSpaceId, a.EffectiveDate, a.LocationId AS ReqLocationId, a.PlanJson, a.PerSeatPrice, a.OldPerSeatPrice,\n                   a.NewDeposit, a.OldDeposit, a.PrepaidMode, a.DepositDecreaseMode, a.TransferFee, a.Note, a.Status,\n                   a.RequestedById, ru.Name AS RequestedByName, a.RequestedAt, du.Name AS DecidedByName, a.DecidedAt, a.DecisionNote, a.NewBookingId,\n                   os.Name AS OldSpaceName, os.LocationId AS SpaceLocationId, ns.Name AS NewSpaceName, l.Name AS LocationName, cust.CustomerName\n            FROM dbo.WN_SpaceTransferRequests a WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = a.BookingId\n            LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = a.NewSpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ISNULL(a.LocationId, os.LocationId)\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = a.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = a.DecidedById\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust ORDER BY CASE WHEN a.Status = 'Pending' THEN 0 ELSE 1 END, a.RequestedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceTransferRequests_GetList"
+      },
+      "params": {
+        "PendingOnly": "Bit",
+        "RequestedById": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(0 AS BIT) AS PendingOnly, CAST(NULL AS INT) AS RequestedById, CAST(NULL AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_SpaceTransferRequests ON;\nINSERT INTO dbo.WN_SpaceTransferRequests (Id, BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit,\n  PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById, RequestedAt, DecidedById, DecidedAt, DecisionNote, NewBookingId) VALUES\n (990001, 584, 110, '2027-01-01', NULL, N'{\"a\":1}', 12000, 11000, 24000, 22000, 'Carry', NULL, 500, N'move up', 'Pending', 34, '2026-12-10 10:00', NULL, NULL, NULL, NULL),\n (990002, 583, 126, '2027-01-15', 2, N'{}', 15000.5, 14000, 30000, 28000, 'Refund', 'Refund', 0, NULL, 'Approved', 103, '2026-12-11 10:00', 34, '2026-12-12 09:00', N'ok', 845),\n (990003, 597, 96, '2027-02-01', NULL, N'{}', NULL, NULL, NULL, NULL, NULL, NULL, 0, N'x', 'SentBack', 34, '2026-12-09 10:00', 34, '2026-12-09 12:00', N'fix price', NULL),\n (990004, 845, 110, '2027-01-01', 4, N'{\"b\":2}', 9000, 9000, 0, 0, 'Carry', NULL, 1000, NULL, 'Pending', 103, '2026-12-13 10:00', NULL, NULL, NULL, NULL),\n (990005, 194, 127, '2027-03-01', NULL, N'{}', 1, 2, 3, 4, NULL, NULL, 0, NULL, 'Approved', 34, '2026-12-08 10:00', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_SpaceTransferRequests OFF;",
+      "ordered": true,
+      "name": "TransferRepository.ListTransferRequestsAsync (pending only): WN_SpaceTransferRequests_GetList",
+      "old": {
+        "sql": "\n            SELECT a.Id, a.BookingId, a.NewSpaceId, a.EffectiveDate, a.LocationId AS ReqLocationId, a.PlanJson, a.PerSeatPrice, a.OldPerSeatPrice,\n                   a.NewDeposit, a.OldDeposit, a.PrepaidMode, a.DepositDecreaseMode, a.TransferFee, a.Note, a.Status,\n                   a.RequestedById, ru.Name AS RequestedByName, a.RequestedAt, du.Name AS DecidedByName, a.DecidedAt, a.DecisionNote, a.NewBookingId,\n                   os.Name AS OldSpaceName, os.LocationId AS SpaceLocationId, ns.Name AS NewSpaceName, l.Name AS LocationName, cust.CustomerName\n            FROM dbo.WN_SpaceTransferRequests a WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = a.BookingId\n            LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = a.NewSpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ISNULL(a.LocationId, os.LocationId)\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = a.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = a.DecidedById\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust WHERE a.Status = 'Pending' ORDER BY CASE WHEN a.Status = 'Pending' THEN 0 ELSE 1 END, a.RequestedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceTransferRequests_GetList"
+      },
+      "params": {
+        "PendingOnly": "Bit",
+        "RequestedById": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(1 AS BIT) AS PendingOnly, CAST(NULL AS INT) AS RequestedById, CAST(NULL AS VARCHAR(MAX)) AS Locs"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_SpaceTransferRequests ON;\nINSERT INTO dbo.WN_SpaceTransferRequests (Id, BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit,\n  PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById, RequestedAt, DecidedById, DecidedAt, DecisionNote, NewBookingId) VALUES\n (990001, 584, 110, '2027-01-01', NULL, N'{\"a\":1}', 12000, 11000, 24000, 22000, 'Carry', NULL, 500, N'move up', 'Pending', 34, '2026-12-10 10:00', NULL, NULL, NULL, NULL),\n (990002, 583, 126, '2027-01-15', 2, N'{}', 15000.5, 14000, 30000, 28000, 'Refund', 'Refund', 0, NULL, 'Approved', 103, '2026-12-11 10:00', 34, '2026-12-12 09:00', N'ok', 845),\n (990003, 597, 96, '2027-02-01', NULL, N'{}', NULL, NULL, NULL, NULL, NULL, NULL, 0, N'x', 'SentBack', 34, '2026-12-09 10:00', 34, '2026-12-09 12:00', N'fix price', NULL),\n (990004, 845, 110, '2027-01-01', 4, N'{\"b\":2}', 9000, 9000, 0, 0, 'Carry', NULL, 1000, NULL, 'Pending', 103, '2026-12-13 10:00', NULL, NULL, NULL, NULL),\n (990005, 194, 127, '2027-03-01', NULL, N'{}', 1, 2, 3, 4, NULL, NULL, 0, NULL, 'Approved', 34, '2026-12-08 10:00', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_SpaceTransferRequests OFF;",
+      "ordered": true,
+      "name": "TransferRepository.ListTransferRequestsAsync (one requester): WN_SpaceTransferRequests_GetList",
+      "old": {
+        "sql": "\n            SELECT a.Id, a.BookingId, a.NewSpaceId, a.EffectiveDate, a.LocationId AS ReqLocationId, a.PlanJson, a.PerSeatPrice, a.OldPerSeatPrice,\n                   a.NewDeposit, a.OldDeposit, a.PrepaidMode, a.DepositDecreaseMode, a.TransferFee, a.Note, a.Status,\n                   a.RequestedById, ru.Name AS RequestedByName, a.RequestedAt, du.Name AS DecidedByName, a.DecidedAt, a.DecisionNote, a.NewBookingId,\n                   os.Name AS OldSpaceName, os.LocationId AS SpaceLocationId, ns.Name AS NewSpaceName, l.Name AS LocationName, cust.CustomerName\n            FROM dbo.WN_SpaceTransferRequests a WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = a.BookingId\n            LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = a.NewSpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ISNULL(a.LocationId, os.LocationId)\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = a.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = a.DecidedById\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust WHERE a.RequestedById = @RequestedById ORDER BY CASE WHEN a.Status = 'Pending' THEN 0 ELSE 1 END, a.RequestedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceTransferRequests_GetList"
+      },
+      "params": {
+        "PendingOnly": "Bit",
+        "RequestedById": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(0 AS BIT) AS PendingOnly, 34 AS RequestedById, CAST(NULL AS VARCHAR(MAX)) AS Locs UNION ALL SELECT 0, 103, NULL UNION ALL SELECT 0, -1, NULL"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_SpaceTransferRequests ON;\nINSERT INTO dbo.WN_SpaceTransferRequests (Id, BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit,\n  PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById, RequestedAt, DecidedById, DecidedAt, DecisionNote, NewBookingId) VALUES\n (990001, 584, 110, '2027-01-01', NULL, N'{\"a\":1}', 12000, 11000, 24000, 22000, 'Carry', NULL, 500, N'move up', 'Pending', 34, '2026-12-10 10:00', NULL, NULL, NULL, NULL),\n (990002, 583, 126, '2027-01-15', 2, N'{}', 15000.5, 14000, 30000, 28000, 'Refund', 'Refund', 0, NULL, 'Approved', 103, '2026-12-11 10:00', 34, '2026-12-12 09:00', N'ok', 845),\n (990003, 597, 96, '2027-02-01', NULL, N'{}', NULL, NULL, NULL, NULL, NULL, NULL, 0, N'x', 'SentBack', 34, '2026-12-09 10:00', 34, '2026-12-09 12:00', N'fix price', NULL),\n (990004, 845, 110, '2027-01-01', 4, N'{\"b\":2}', 9000, 9000, 0, 0, 'Carry', NULL, 1000, NULL, 'Pending', 103, '2026-12-13 10:00', NULL, NULL, NULL, NULL),\n (990005, 194, 127, '2027-03-01', NULL, N'{}', 1, 2, 3, 4, NULL, NULL, 0, NULL, 'Approved', 34, '2026-12-08 10:00', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_SpaceTransferRequests OFF;",
+      "ordered": true,
+      "name": "TransferRepository.ListTransferRequestsAsync (locations): WN_SpaceTransferRequests_GetList",
+      "old": {
+        "sql": "\n            SELECT a.Id, a.BookingId, a.NewSpaceId, a.EffectiveDate, a.LocationId AS ReqLocationId, a.PlanJson, a.PerSeatPrice, a.OldPerSeatPrice,\n                   a.NewDeposit, a.OldDeposit, a.PrepaidMode, a.DepositDecreaseMode, a.TransferFee, a.Note, a.Status,\n                   a.RequestedById, ru.Name AS RequestedByName, a.RequestedAt, du.Name AS DecidedByName, a.DecidedAt, a.DecisionNote, a.NewBookingId,\n                   os.Name AS OldSpaceName, os.LocationId AS SpaceLocationId, ns.Name AS NewSpaceName, l.Name AS LocationName, cust.CustomerName\n            FROM dbo.WN_SpaceTransferRequests a WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = a.BookingId\n            LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = a.NewSpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ISNULL(a.LocationId, os.LocationId)\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = a.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = a.DecidedById\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust WHERE ISNULL(a.LocationId, os.LocationId) IN ({Locs}) ORDER BY CASE WHEN a.Status = 'Pending' THEN 0 ELSE 1 END, a.RequestedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceTransferRequests_GetList"
+      },
+      "params": {
+        "PendingOnly": "Bit",
+        "RequestedById": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(0 AS BIT) AS PendingOnly, CAST(NULL AS INT) AS RequestedById, CAST('1' AS VARCHAR(MAX)) AS Locs UNION ALL SELECT 0, NULL, '2,4' UNION ALL SELECT 0, NULL, '1,2,4' UNION ALL SELECT 0, NULL, '3'"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_SpaceTransferRequests ON;\nINSERT INTO dbo.WN_SpaceTransferRequests (Id, BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit,\n  PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById, RequestedAt, DecidedById, DecidedAt, DecisionNote, NewBookingId) VALUES\n (990001, 584, 110, '2027-01-01', NULL, N'{\"a\":1}', 12000, 11000, 24000, 22000, 'Carry', NULL, 500, N'move up', 'Pending', 34, '2026-12-10 10:00', NULL, NULL, NULL, NULL),\n (990002, 583, 126, '2027-01-15', 2, N'{}', 15000.5, 14000, 30000, 28000, 'Refund', 'Refund', 0, NULL, 'Approved', 103, '2026-12-11 10:00', 34, '2026-12-12 09:00', N'ok', 845),\n (990003, 597, 96, '2027-02-01', NULL, N'{}', NULL, NULL, NULL, NULL, NULL, NULL, 0, N'x', 'SentBack', 34, '2026-12-09 10:00', 34, '2026-12-09 12:00', N'fix price', NULL),\n (990004, 845, 110, '2027-01-01', 4, N'{\"b\":2}', 9000, 9000, 0, 0, 'Carry', NULL, 1000, NULL, 'Pending', 103, '2026-12-13 10:00', NULL, NULL, NULL, NULL),\n (990005, 194, 127, '2027-03-01', NULL, N'{}', 1, 2, 3, 4, NULL, NULL, 0, NULL, 'Approved', 34, '2026-12-08 10:00', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_SpaceTransferRequests OFF;",
+      "ordered": true,
+      "name": "TransferRepository.ListTransferRequestsAsync (pending, requester and locations): WN_SpaceTransferRequests_GetList",
+      "old": {
+        "sql": "\n            SELECT a.Id, a.BookingId, a.NewSpaceId, a.EffectiveDate, a.LocationId AS ReqLocationId, a.PlanJson, a.PerSeatPrice, a.OldPerSeatPrice,\n                   a.NewDeposit, a.OldDeposit, a.PrepaidMode, a.DepositDecreaseMode, a.TransferFee, a.Note, a.Status,\n                   a.RequestedById, ru.Name AS RequestedByName, a.RequestedAt, du.Name AS DecidedByName, a.DecidedAt, a.DecisionNote, a.NewBookingId,\n                   os.Name AS OldSpaceName, os.LocationId AS SpaceLocationId, ns.Name AS NewSpaceName, l.Name AS LocationName, cust.CustomerName\n            FROM dbo.WN_SpaceTransferRequests a WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = a.BookingId\n            LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = a.NewSpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ISNULL(a.LocationId, os.LocationId)\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = a.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = a.DecidedById\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust WHERE a.Status = 'Pending' AND a.RequestedById = @RequestedById AND ISNULL(a.LocationId, os.LocationId) IN ({Locs}) ORDER BY CASE WHEN a.Status = 'Pending' THEN 0 ELSE 1 END, a.RequestedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceTransferRequests_GetList"
+      },
+      "params": {
+        "PendingOnly": "Bit",
+        "RequestedById": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(1 AS BIT) AS PendingOnly, 103 AS RequestedById, CAST('1,4' AS VARCHAR(MAX)) AS Locs UNION ALL SELECT 1, 34, '1' UNION ALL SELECT 1, 34, '2'"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_SpaceTransferRequests ON;\nINSERT INTO dbo.WN_SpaceTransferRequests (Id, BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit,\n  PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById, RequestedAt, DecidedById, DecidedAt, DecisionNote, NewBookingId) VALUES\n (990001, 584, 110, '2027-01-01', NULL, N'{\"a\":1}', 12000, 11000, 24000, 22000, 'Carry', NULL, 500, N'move up', 'Pending', 34, '2026-12-10 10:00', NULL, NULL, NULL, NULL),\n (990002, 583, 126, '2027-01-15', 2, N'{}', 15000.5, 14000, 30000, 28000, 'Refund', 'Refund', 0, NULL, 'Approved', 103, '2026-12-11 10:00', 34, '2026-12-12 09:00', N'ok', 845),\n (990003, 597, 96, '2027-02-01', NULL, N'{}', NULL, NULL, NULL, NULL, NULL, NULL, 0, N'x', 'SentBack', 34, '2026-12-09 10:00', 34, '2026-12-09 12:00', N'fix price', NULL),\n (990004, 845, 110, '2027-01-01', 4, N'{\"b\":2}', 9000, 9000, 0, 0, 'Carry', NULL, 1000, NULL, 'Pending', 103, '2026-12-13 10:00', NULL, NULL, NULL, NULL),\n (990005, 194, 127, '2027-03-01', NULL, N'{}', 1, 2, 3, 4, NULL, NULL, 0, NULL, 'Approved', 34, '2026-12-08 10:00', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_SpaceTransferRequests OFF;",
+      "ordered": true,
+      "name": "TransferRepository.ListTransferRequestsAsync (pending and locations): WN_SpaceTransferRequests_GetList",
+      "old": {
+        "sql": "\n            SELECT a.Id, a.BookingId, a.NewSpaceId, a.EffectiveDate, a.LocationId AS ReqLocationId, a.PlanJson, a.PerSeatPrice, a.OldPerSeatPrice,\n                   a.NewDeposit, a.OldDeposit, a.PrepaidMode, a.DepositDecreaseMode, a.TransferFee, a.Note, a.Status,\n                   a.RequestedById, ru.Name AS RequestedByName, a.RequestedAt, du.Name AS DecidedByName, a.DecidedAt, a.DecisionNote, a.NewBookingId,\n                   os.Name AS OldSpaceName, os.LocationId AS SpaceLocationId, ns.Name AS NewSpaceName, l.Name AS LocationName, cust.CustomerName\n            FROM dbo.WN_SpaceTransferRequests a WITH (NOLOCK)\n            JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = a.BookingId\n            LEFT JOIN dbo.WN_Spaces os WITH (NOLOCK) ON os.Id = b.SpaceId\n            LEFT JOIN dbo.WN_Spaces ns WITH (NOLOCK) ON ns.Id = a.NewSpaceId\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ISNULL(a.LocationId, os.LocationId)\n            LEFT JOIN dbo.WN_Users ru WITH (NOLOCK) ON ru.Id = a.RequestedById\n            LEFT JOIN dbo.WN_Users du WITH (NOLOCK) ON du.Id = a.DecidedById\n            OUTER APPLY (\n                SELECT TOP 1 ISNULL(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(ISNULL(cu.FirstName, '') + ' ' + ISNULL(cu.LastName, ''))), '')) AS CustomerName\n                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                WHERE (b.CustomerCode IS NOT NULL AND b.CustomerCode <> '' AND cu.Code = b.CustomerCode) OR cu.UserId = b.UserId\n                ORDER BY CASE WHEN b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode THEN 0 ELSE 1 END, cu.Id\n            ) cust WHERE a.Status = 'Pending' AND ISNULL(a.LocationId, os.LocationId) IN ({Locs}) ORDER BY CASE WHEN a.Status = 'Pending' THEN 0 ELSE 1 END, a.RequestedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceTransferRequests_GetList"
+      },
+      "params": {
+        "PendingOnly": "Bit",
+        "RequestedById": "Int",
+        "Locs": "VarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(1 AS BIT) AS PendingOnly, CAST(NULL AS INT) AS RequestedById, CAST('1' AS VARCHAR(MAX)) AS Locs UNION ALL SELECT 1, NULL, '4,2'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_SpaceTransferRequests ON;\nINSERT INTO dbo.WN_SpaceTransferRequests (Id, BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit,\n  PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById, RequestedAt, DecidedById, DecidedAt, DecisionNote, NewBookingId) VALUES\n (990001, 584, 110, '2027-01-01', NULL, N'{\"a\":1}', 12000, 11000, 24000, 22000, 'Carry', NULL, 500, N'move up', 'Pending', 34, '2026-12-10 10:00', NULL, NULL, NULL, NULL),\n (990002, 583, 126, '2027-01-15', 2, N'{}', 15000.5, 14000, 30000, 28000, 'Refund', 'Refund', 0, NULL, 'Approved', 103, '2026-12-11 10:00', 34, '2026-12-12 09:00', N'ok', 845),\n (990003, 597, 96, '2027-02-01', NULL, N'{}', NULL, NULL, NULL, NULL, NULL, NULL, 0, N'x', 'SentBack', 34, '2026-12-09 10:00', 34, '2026-12-09 12:00', N'fix price', NULL),\n (990004, 845, 110, '2027-01-01', 4, N'{\"b\":2}', 9000, 9000, 0, 0, 'Carry', NULL, 1000, NULL, 'Pending', 103, '2026-12-13 10:00', NULL, NULL, NULL, NULL),\n (990005, 194, 127, '2027-03-01', NULL, N'{}', 1, 2, 3, 4, NULL, NULL, 0, NULL, 'Approved', 34, '2026-12-08 10:00', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_SpaceTransferRequests OFF;",
+      "name": "TransferRepository.SendBackTransferRequestAsync: WN_SpaceTransferRequests_SendBack (row count compared)",
+      "old": {
+        "sql": "UPDATE dbo.WN_SpaceTransferRequests\n                SET Status = 'SentBack', DecidedById = @by, DecidedAt = SYSUTCDATETIME(), DecisionNote = @note\n                WHERE Id = @id AND Status = 'Pending'"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceTransferRequests_SendBack"
+      },
+      "params": {
+        "id": "Int",
+        "by": "Int",
+        "note": "NVarChar(4000)"
+      },
+      "snapshot": "SELECT BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit, PrepaidMode, DepositDecreaseMode,\n  TransferFee, Note, Status, RequestedById, CASE WHEN RequestedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, RequestedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 'fresh' ELSE CONVERT(VARCHAR(30), RequestedAt, 121) END AS RequestedAt, DecidedById, CASE WHEN DecidedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, DecidedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 'fresh' ELSE CONVERT(VARCHAR(30), DecidedAt, 121) END AS DecidedAt, DecisionNote, NewBookingId\n  FROM dbo.WN_SpaceTransferRequests ORDER BY BookingId, Status, NewSpaceId",
+      "paramSql": "SELECT 990001 AS id, 34 AS [by], N'price too low' AS note UNION ALL SELECT 990004, NULL, N'' UNION ALL SELECT 990002, 34, N'no' UNION ALL SELECT -1, 34, N'x'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "seed": "SET IDENTITY_INSERT dbo.WN_SpaceTransferRequests ON;\nINSERT INTO dbo.WN_SpaceTransferRequests (Id, BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit,\n  PrepaidMode, DepositDecreaseMode, TransferFee, Note, Status, RequestedById, RequestedAt, DecidedById, DecidedAt, DecisionNote, NewBookingId) VALUES\n (990001, 584, 110, '2027-01-01', NULL, N'{\"a\":1}', 12000, 11000, 24000, 22000, 'Carry', NULL, 500, N'move up', 'Pending', 34, '2026-12-10 10:00', NULL, NULL, NULL, NULL),\n (990002, 583, 126, '2027-01-15', 2, N'{}', 15000.5, 14000, 30000, 28000, 'Refund', 'Refund', 0, NULL, 'Approved', 103, '2026-12-11 10:00', 34, '2026-12-12 09:00', N'ok', 845),\n (990003, 597, 96, '2027-02-01', NULL, N'{}', NULL, NULL, NULL, NULL, NULL, NULL, 0, N'x', 'SentBack', 34, '2026-12-09 10:00', 34, '2026-12-09 12:00', N'fix price', NULL),\n (990004, 845, 110, '2027-01-01', 4, N'{\"b\":2}', 9000, 9000, 0, 0, 'Carry', NULL, 1000, NULL, 'Pending', 103, '2026-12-13 10:00', NULL, NULL, NULL, NULL),\n (990005, 194, 127, '2027-03-01', NULL, N'{}', 1, 2, 3, 4, NULL, NULL, 0, NULL, 'Approved', 34, '2026-12-08 10:00', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_SpaceTransferRequests OFF;",
+      "name": "TransferRepository.FinalizeApprovalAsync: WN_SpaceTransferRequests_FinalizeApproval",
+      "old": {
+        "sql": "UPDATE dbo.WN_SpaceTransferRequests\n                SET PlanJson = @json, PerSeatPrice = @p, NewDeposit = @nd, PrepaidMode = @pm, DepositDecreaseMode = @dm,\n                    DecidedById = ISNULL(DecidedById, @by), DecidedAt = ISNULL(DecidedAt, SYSUTCDATETIME()), DecisionNote = ISNULL(@note, DecisionNote)\n                WHERE Id = @id AND Status = 'Approved'"
+      },
+      "new": {
+        "proc": "dbo.WN_SpaceTransferRequests_FinalizeApproval"
+      },
+      "params": {
+        "id": "Int",
+        "json": "NVarChar(MAX)",
+        "p": "Decimal",
+        "nd": "Decimal",
+        "pm": "NVarChar(4000)",
+        "dm": "NVarChar(4000)",
+        "by": "Int",
+        "note": "NVarChar(4000)"
+      },
+      "snapshot": "SELECT BookingId, NewSpaceId, EffectiveDate, LocationId, PlanJson, PerSeatPrice, OldPerSeatPrice, NewDeposit, OldDeposit, PrepaidMode, DepositDecreaseMode,\n  TransferFee, Note, Status, RequestedById, CASE WHEN RequestedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, RequestedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 'fresh' ELSE CONVERT(VARCHAR(30), RequestedAt, 121) END AS RequestedAt, DecidedById, CASE WHEN DecidedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, DecidedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 'fresh' ELSE CONVERT(VARCHAR(30), DecidedAt, 121) END AS DecidedAt, DecisionNote, NewBookingId\n  FROM dbo.WN_SpaceTransferRequests ORDER BY BookingId, Status, NewSpaceId",
+      "paramSql": "SELECT 990002 AS id, N'{\"final\":1}' AS json, CAST(15500.125 AS DECIMAL(28,6)) AS p, CAST(31000 AS DECIMAL(28,6)) AS nd, N'Refund' AS pm, N'Keep' AS dm, 82 AS [by], CAST(NULL AS NVARCHAR(4000)) AS note\n     UNION ALL SELECT 990005, N'{}', 2, 6, N'Carry', NULL, 82, N'approved by CEO' UNION ALL SELECT 990001, N'{}', 1, 1, NULL, NULL, 82, N'pending stays' UNION ALL SELECT -1, N'{}', 1, 1, NULL, NULL, NULL, NULL"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "seed": "SET IDENTITY_INSERT dbo.WN_TransferCreditMovements ON;\nINSERT INTO dbo.WN_TransferCreditMovements (Id, BookingId, InvoiceId, Amount, Reason, CreatedAt) VALUES\n (990001, 584, NULL, -1000, N'reserve', '2026-12-10 10:00'), (990002, 845, 1534, -250.5, N'used', '2026-12-11 10:00');\nSET IDENTITY_INSERT dbo.WN_TransferCreditMovements OFF;",
+      "name": "TransferCreditStore.LinkMovementAsync: WN_TransferCreditMovements_SetInvoice",
+      "old": {
+        "sql": "UPDATE dbo.WN_TransferCreditMovements SET InvoiceId = @i WHERE Id = @m"
+      },
+      "new": {
+        "proc": "dbo.WN_TransferCreditMovements_SetInvoice"
+      },
+      "params": {
+        "i": "Int",
+        "m": "Int"
+      },
+      "snapshot": "SELECT Id, BookingId, InvoiceId, Amount, Reason, CreatedAt FROM dbo.WN_TransferCreditMovements ORDER BY Id",
+      "paramSql": "SELECT 1497 AS i, 990001 AS m UNION ALL SELECT 1533, 990002 UNION ALL SELECT 1, -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990005, 584, 676, 2, '2026-11-01', '2026-11-30', 1, 20000, 2000, 18000, N'Amount', 0, 0, NULL, 18000, 2880, NULL, 20880, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "ordered": true,
+      "name": "MultiRoomInvoiceRepository.GetRoomRowsAsync: WN_BookingRoomSchedule_GetByBooking",
+      "old": {
+        "sql": "SELECT s.BookingDetailId, s.RowNo, s.PeriodStart, s.PeriodEnd, s.MonthFraction, s.MonthlyRent, s.ServiceCharge, s.RoomRent, s.DiscountType,\n                       s.DiscountValue, s.DiscountAmount, s.OfferDiscount, s.RentAfterDiscount, s.Tax, s.SecurityDeposit, s.Total, i.Id AS LiveInvoiceId, i.InvoiceNumber\n                FROM dbo.WN_BookingRoomSchedule s WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = s.InvoiceId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)\n                WHERE s.BookingId = @b ORDER BY s.BookingDetailId, s.RowNo"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomSchedule_GetByBooking"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT 584 AS b UNION ALL SELECT 583 UNION ALL SELECT 845 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990005, 584, 676, 2, '2026-11-01', '2026-11-30', 1, 20000, 2000, 18000, N'Amount', 0, 0, NULL, 18000, 2880, NULL, 20880, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "MultiRoomInvoiceRepository.MarkRoomRowsInvoicedAsync: WN_BookingRoomSchedule_MarkRowsInvoiced",
+      "old": {
+        "sql": "UPDATE s SET InvoiceId = @InvoiceId\n                FROM dbo.WN_BookingRoomSchedule s\n                WHERE s.BookingId = @BookingId AND s.RowNo IN ({RowNos})\n                  AND (s.InvoiceId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = s.InvoiceId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)));"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomSchedule_MarkRowsInvoiced"
+      },
+      "params": {
+        "BookingId": "Int",
+        "InvoiceId": "Int",
+        "RowNos": "VarChar(MAX)"
+      },
+      "snapshot": "SELECT Id, BookingId, BookingDetailId, RowNo, InvoiceId FROM dbo.WN_BookingRoomSchedule ORDER BY Id",
+      "paramSql": "SELECT 584 AS BookingId, 1497 AS InvoiceId, CAST('1,2,3' AS VARCHAR(MAX)) AS RowNos UNION ALL SELECT 583, 1533, '1' UNION ALL SELECT 584, 1533, '9' UNION ALL SELECT 845, 1533, '1,2'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "seed": "SET IDENTITY_INSERT dbo.WN_BookingRoomSchedule ON;\nINSERT INTO dbo.WN_BookingRoomSchedule (Id, BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, OfferDiscount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId) VALUES\n (990001, 584, 677, 1, '2026-11-01', '2026-11-30', 1, 50000, 5000, 45000, N'Amount', 0, 0, NULL, 45000, 7200, 100000, 57200, 1534),\n (990002, 584, 677, 2, '2026-12-01', '2026-12-31', 1, 50000, 5000, 45000, N'Percentage', 10, 4500, 500, 40000, 6400, NULL, 51400, 595),\n (990003, 584, 677, 3, '2027-01-01', '2027-01-15', 0.483871, 50000, 5000, 45000, N'Amount', 1000, 1000, NULL, 20774.20, 3323.87, NULL, 24098.07, NULL),\n (990005, 584, 676, 2, '2026-11-01', '2026-11-30', 1, 20000, 2000, 18000, N'Amount', 0, 0, NULL, 18000, 2880, NULL, 20880, NULL),\n (990004, 583, 676, 1, '2026-12-01', '2026-12-31', 1, 30000, 3000, 27000, N'Amount', 0, 0, NULL, 27000, 4320, NULL, 31320, NULL);\nSET IDENTITY_INSERT dbo.WN_BookingRoomSchedule OFF;",
+      "name": "MultiRoomInvoiceRepository.MarkRoomRowsInvoicedAsync (one row, live invoice kept): WN_BookingRoomSchedule_MarkRowsInvoiced",
+      "old": {
+        "sql": "UPDATE s SET InvoiceId = @InvoiceId\n                FROM dbo.WN_BookingRoomSchedule s\n                WHERE s.BookingId = @BookingId AND s.RowNo IN ({RowNos})\n                  AND (s.InvoiceId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = s.InvoiceId AND ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)));"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomSchedule_MarkRowsInvoiced"
+      },
+      "params": {
+        "BookingId": "Int",
+        "InvoiceId": "Int",
+        "RowNos": "VarChar(MAX)"
+      },
+      "snapshot": "SELECT Id, BookingId, BookingDetailId, RowNo, InvoiceId FROM dbo.WN_BookingRoomSchedule ORDER BY Id",
+      "paramSql": "SELECT 584 AS BookingId, 1497 AS InvoiceId, CAST('1' AS VARCHAR(MAX)) AS RowNos UNION ALL SELECT 584, 1533, '2'"
+    },
+    {
+      "name": "CombinedInvoiceRepository.IsSwitchOnAsync (as on SAC400): WN_BillingSettings_IsCombineInvoicesOn",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WITH (NOLOCK)\n                WHERE SettingKey = N'CombineInvoices' AND LOWER(LTRIM(RTRIM(SettingValue))) IN (N'true', N'1')) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_BillingSettings_IsCombineInvoicesOn"
+      }
+    },
+    {
+      "seed": "UPDATE dbo.WN_BillingSettings SET SettingValue = N' TRUE ' WHERE SettingKey = N'CombineInvoices';",
+      "name": "CombinedInvoiceRepository.IsSwitchOnAsync (' TRUE '): WN_BillingSettings_IsCombineInvoicesOn",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WITH (NOLOCK)\n                WHERE SettingKey = N'CombineInvoices' AND LOWER(LTRIM(RTRIM(SettingValue))) IN (N'true', N'1')) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_BillingSettings_IsCombineInvoicesOn"
+      }
+    },
+    {
+      "seed": "UPDATE dbo.WN_BillingSettings SET SettingValue = N'1' WHERE SettingKey = N'CombineInvoices';",
+      "name": "CombinedInvoiceRepository.IsSwitchOnAsync ('1'): WN_BillingSettings_IsCombineInvoicesOn",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WITH (NOLOCK)\n                WHERE SettingKey = N'CombineInvoices' AND LOWER(LTRIM(RTRIM(SettingValue))) IN (N'true', N'1')) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_BillingSettings_IsCombineInvoicesOn"
+      }
+    },
+    {
+      "seed": "UPDATE dbo.WN_BillingSettings SET SettingValue = N'yes' WHERE SettingKey = N'CombineInvoices';",
+      "name": "CombinedInvoiceRepository.IsSwitchOnAsync ('yes'): WN_BillingSettings_IsCombineInvoicesOn",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WITH (NOLOCK)\n                WHERE SettingKey = N'CombineInvoices' AND LOWER(LTRIM(RTRIM(SettingValue))) IN (N'true', N'1')) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_BillingSettings_IsCombineInvoicesOn"
+      }
+    },
+    {
+      "seed": "DELETE FROM dbo.WN_BillingSettings WHERE SettingKey = N'CombineInvoices';",
+      "name": "CombinedInvoiceRepository.IsSwitchOnAsync (setting missing): WN_BillingSettings_IsCombineInvoicesOn",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WITH (NOLOCK)\n                WHERE SettingKey = N'CombineInvoices' AND LOWER(LTRIM(RTRIM(SettingValue))) IN (N'true', N'1')) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_BillingSettings_IsCombineInvoicesOn"
+      }
+    }
+  ]
+}

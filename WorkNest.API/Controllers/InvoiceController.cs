@@ -1413,7 +1413,7 @@ namespace WorkNest.API.Controllers
                         else
                         {
                             string? number = null;
-                            using (var numCmd = new SqlCommand("SELECT InvoiceNumber FROM dbo.WN_Invoices WHERE Id = @id", conn))
+                            using (var numCmd = new SqlCommand("dbo.WN_Invoices_GetNumber", conn) { CommandType = CommandType.StoredProcedure })
                             {
                                 numCmd.Parameters.AddWithValue("@id", id);
                                 number = (await numCmd.ExecuteScalarAsync()) as string;
@@ -1684,8 +1684,7 @@ namespace WorkNest.API.Controllers
                 // when it did delete: the invoice is then StatusId 40 / Rejected, which is a successful delete.
                 if (rowsAffected == 0)
                 {
-                    using var check = new SqlCommand(
-                        "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Invoices WITH (NOLOCK) WHERE Id = @Id AND StatusId = 40 AND ApprovalStatus = 'Rejected') THEN 1 ELSE 0 END", conn);
+                    using var check = new SqlCommand("dbo.WN_Invoices_IsRejected", conn) { CommandType = CommandType.StoredProcedure };
                     check.Parameters.AddWithValue("@Id", id);
                     if (Convert.ToInt32(await check.ExecuteScalarAsync()) == 1) rowsAffected = 1;
                 }
@@ -2115,19 +2114,8 @@ namespace WorkNest.API.Controllers
                     string? pendingOneTimeDiscountReason = null;
                     try
                     {
-                        const string otdPreviewCheckSql = @"
-                            SELECT TOP 1 AppliesTo, TargetInvoiceId, TargetMonth, DiscountType, DiscountValue, Reason
-                            FROM dbo.WN_OneTimeDiscounts WITH (NOLOCK)
-                            WHERE BookingId = @BookingId
-                              AND Status = 'Pending'
-                              AND (
-                                  (AppliesTo = 'Invoice' AND (TargetInvoiceId IS NULL OR TargetInvoiceId = 1))
-                                  OR
-                                  (AppliesTo = 'Month' AND TargetMonth <= @PeriodEnd AND EOMONTH(TargetMonth) >= @PeriodStart)
-                              )
-                            ORDER BY CASE WHEN AppliesTo = 'Invoice' THEN 0 ELSE 1 END, Id ASC;";
-
-                        using var otdChkCmd = new SqlCommand(otdPreviewCheckSql, conn);
+                        // The booking's waiting one-time discount for this period (first-invoice ones first).
+                        using var otdChkCmd = new SqlCommand("dbo.WN_OneTimeDiscounts_GetPendingForPeriod", conn) { CommandType = CommandType.StoredProcedure };
                         otdChkCmd.Parameters.AddWithValue("@BookingId", bookingId);
                         otdChkCmd.Parameters.AddWithValue("@PeriodStart", periodStart.Date);
                         otdChkCmd.Parameters.AddWithValue("@PeriodEnd", periodEnd.Date);
@@ -2849,8 +2837,7 @@ namespace WorkNest.API.Controllers
             }
             if (!string.IsNullOrWhiteSpace(email)) return null;
             string? code = null;
-            using (var cc = new SqlCommand(@"SELECT TOP 1 COALESCE(NULLIF(b.CustomerCode, ''), NULLIF(i.CustomerCode, ''))
-                FROM dbo.WN_Invoices i WITH (NOLOCK) LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId WHERE i.Id = @id", conn))
+            using (var cc = new SqlCommand("dbo.WN_Invoices_GetCustomerCode", conn) { CommandType = CommandType.StoredProcedure })
             {
                 cc.Parameters.AddWithValue("@id", invoiceId);
                 try { code = await cc.ExecuteScalarAsync() as string; } catch (SqlException) { code = null; }

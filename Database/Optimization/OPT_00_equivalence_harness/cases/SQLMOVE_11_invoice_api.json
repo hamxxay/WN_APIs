@@ -1,0 +1,163 @@
+// SQLMOVE_11 (Database/Optimization/SQLMOVE_11_invoice_api.sql): the statements of the API project (InvoiceController,
+// RentScheduleInvoicing, CombinedInvoicing). old = the SQL the C# sends today, new = the procedure. Each side runs in its own
+// transaction, always rolled back. Audit-trigger rows of WN_Invoices are part of the snapshot. Values are never printed.
+{
+  "cases": [
+    {
+      "name": "InvoiceController.SendInvoiceEmail (pending approval message): WN_Invoices_GetNumber",
+      "old": {
+        "sql": "SELECT InvoiceNumber FROM dbo.WN_Invoices WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_GetNumber"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Id AS id FROM dbo.WN_Invoices ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Id FROM dbo.WN_Invoices WHERE InvoiceTypeId = 6 ORDER BY Id DESC) b UNION ALL SELECT -1"
+    },
+    {
+      "name": "InvoiceController.DeleteUnapprovedInvoice (rejected check): WN_Invoices_IsRejected",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Invoices WITH (NOLOCK) WHERE Id = @Id AND StatusId = 40 AND ApprovalStatus = 'Rejected') THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_IsRejected"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 3 Id FROM dbo.WN_Invoices WHERE StatusId = 40 ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Id FROM dbo.WN_Invoices WHERE StatusId <> 40 ORDER BY Id DESC) b UNION ALL SELECT -1"
+    },
+    {
+      "name": "InvoiceController.SendInitialInvoiceCoreAsync (preview discount): WN_OneTimeDiscounts_GetPendingForPeriod",
+      "old": {
+        "sql": "\n                            SELECT TOP 1 AppliesTo, TargetInvoiceId, TargetMonth, DiscountType, DiscountValue, Reason\n                            FROM dbo.WN_OneTimeDiscounts WITH (NOLOCK)\n                            WHERE BookingId = @BookingId\n                              AND Status = 'Pending'\n                              AND (\n                                  (AppliesTo = 'Invoice' AND (TargetInvoiceId IS NULL OR TargetInvoiceId = 1))\n                                  OR\n                                  (AppliesTo = 'Month' AND TargetMonth <= @PeriodEnd AND EOMONTH(TargetMonth) >= @PeriodStart)\n                              )\n                            ORDER BY CASE WHEN AppliesTo = 'Invoice' THEN 0 ELSE 1 END, Id ASC;"
+      },
+      "new": {
+        "proc": "dbo.WN_OneTimeDiscounts_GetPendingForPeriod"
+      },
+      "params": {
+        "BookingId": "Int",
+        "PeriodStart": "DateTime",
+        "PeriodEnd": "DateTime"
+      },
+      "ordered": true,
+      "paramSql": "SELECT * FROM (SELECT TOP 6 BookingId, CAST(DATEADD(DAY, 1 - DAY(ISNULL(TargetMonth, '2026-12-01')), ISNULL(TargetMonth, '2026-12-01')) AS DATETIME) AS PeriodStart, CAST(EOMONTH(ISNULL(TargetMonth, '2026-12-01')) AS DATETIME) AS PeriodEnd FROM dbo.WN_OneTimeDiscounts ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 BookingId, CAST('2020-01-01' AS DATETIME) AS PeriodStart, CAST('2020-01-31' AS DATETIME) AS PeriodEnd FROM dbo.WN_OneTimeDiscounts ORDER BY Id) b UNION ALL SELECT -1, CAST('2026-12-01' AS DATETIME), CAST('2026-12-31' AS DATETIME)"
+    },
+    {
+      "name": "InvoiceController.FindMissingCustomerEmailAsync (customer code): WN_Invoices_GetCustomerCode",
+      "old": {
+        "sql": "SELECT TOP 1 COALESCE(NULLIF(b.CustomerCode, ''), NULLIF(i.CustomerCode, ''))\n                FROM dbo.WN_Invoices i WITH (NOLOCK) LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId WHERE i.Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_GetCustomerCode"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Id AS id FROM dbo.WN_Invoices ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Id FROM dbo.WN_Invoices WHERE BookingId IS NULL ORDER BY Id DESC) b UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "RentScheduleInvoicing / CombinedInvoicing (approval queue): WN_Invoices_SetPendingApproval",
+      "old": {
+        "sql": "UPDATE dbo.WN_Invoices SET ApprovalStatus = 'PendingApproval' WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_SetPendingApproval"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "snapshot": "SELECT Id, ApprovalStatus FROM dbo.WN_Invoices WHERE Id = @id; SELECT Operation, RecordId, JSON_VALUE(OldValues, '$.ApprovalStatus') AS OldStatus, JSON_VALUE(NewValues, '$.ApprovalStatus') AS NewStatus FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Invoices' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 3 Id AS id FROM dbo.WN_Invoices WHERE ISNULL(ApprovalStatus, N'') <> N'PendingApproval' ORDER BY Id DESC) a UNION ALL SELECT -1"
+    },
+    {
+      "name": "RentScheduleInvoicing / CombinedInvoicing.InvoiceNumberExistsAsync: WN_Invoices_NumberExists",
+      "old": {
+        "sql": "SELECT COUNT(1) FROM dbo.WN_Invoices WITH (NOLOCK) WHERE InvoiceNumber = @n"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_NumberExists"
+      },
+      "params": {
+        "n": "NVarChar(4000)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 InvoiceNumber AS n FROM dbo.WN_Invoices WHERE InvoiceNumber IS NOT NULL ORDER BY Id DESC) a UNION ALL SELECT N'NO-SUCH-INVOICE'"
+    },
+    {
+      "name": "CombinedInvoicing.BillAsync (discounts applied to the invoice): WN_OneTimeDiscounts_CountAppliedToInvoice",
+      "old": {
+        "sql": "IF OBJECT_ID(N'dbo.WN_OneTimeDiscounts', N'U') IS NULL SELECT 0;\n                        ELSE SELECT COUNT(*) FROM dbo.WN_OneTimeDiscounts WHERE AppliedInvoiceId = @id;"
+      },
+      "new": {
+        "proc": "dbo.WN_OneTimeDiscounts_CountAppliedToInvoice"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 AppliedInvoiceId AS id FROM dbo.WN_OneTimeDiscounts WHERE AppliedInvoiceId IS NOT NULL ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 3 Id FROM dbo.WN_Invoices ORDER BY Id DESC) b UNION ALL SELECT -1"
+    },
+    {
+      "name": "CombinedInvoicing.BillAsync (the header): WN_Invoices_GetTotalTypeWht",
+      "old": {
+        "sql": "SELECT GrandTotal, InvoiceTypeId, WHTRate FROM dbo.WN_Invoices WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_GetTotalTypeWht"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Id AS id FROM dbo.WN_Invoices ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Id FROM dbo.WN_Invoices WHERE InvoiceTypeId = 6 ORDER BY Id DESC) b UNION ALL SELECT -1"
+    },
+    {
+      "name": "CombinedInvoicing.CheckHeaderAsync: WN_Invoices_GetHeaderTotals",
+      "old": {
+        "sql": "SELECT ISNULL(GrandTotal, 0), ISNULL(RoomRentExclTax, 0), ISNULL(ServiceCharges, 0), ISNULL(TaxOnServiceCharges, 0),\n                ISNULL(SecurityDepositAmount, 0) FROM dbo.WN_Invoices WHERE Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_GetHeaderTotals"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Id AS id FROM dbo.WN_Invoices ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Id FROM dbo.WN_Invoices WHERE InvoiceTypeId = 6 ORDER BY Id DESC) b UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "CombinedInvoicing.InsertShareAsync: WN_InvoiceBookings_Insert (new share / with and without accounts / unknown invoice = the same error)",
+      "old": {
+        "sql": "INSERT INTO dbo.WN_InvoiceBookings\n                    (InvoiceId, BookingId, SortOrder, PeriodStart, PeriodEnd, Rent, Discount, OfferDiscount, ServiceCharge, RoomRentExclTax, Tax,\n                     TransferCredit, Total, RentAccountId, ServicesIncomeId, SalesTaxId)\n                VALUES (@InvoiceId, @BookingId, @SortOrder, @PeriodStart, @PeriodEnd, @Rent, @Discount, @OfferDiscount, @ServiceCharge, @RoomRentExclTax, @Tax,\n                     @TransferCredit, @Total, @RentAccountId, @ServicesIncomeId, @SalesTaxId);"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceBookings_Insert"
+      },
+      "params": {
+        "InvoiceId": "Int",
+        "BookingId": "Int",
+        "SortOrder": "Int",
+        "PeriodStart": "Date",
+        "PeriodEnd": "Date",
+        "Rent": "Decimal(18,2)",
+        "Discount": "Decimal(18,2)",
+        "OfferDiscount": "Decimal(18,2)",
+        "ServiceCharge": "Decimal(18,2)",
+        "RoomRentExclTax": "Decimal(18,2)",
+        "Tax": "Decimal(18,2)",
+        "TransferCredit": "Decimal(18,2)",
+        "Total": "Decimal(18,2)",
+        "RentAccountId": "Int",
+        "ServicesIncomeId": "Int",
+        "SalesTaxId": "Int"
+      },
+      "snapshot": "SELECT InvoiceId, BookingId, SortOrder, PeriodStart, PeriodEnd, Rent, Discount, OfferDiscount, ServiceCharge, RoomRentExclTax, Tax, TransferCredit, Total, RentAccountId, ServicesIncomeId, SalesTaxId, CASE WHEN CreatedOn IS NULL THEN 0 ELSE 1 END AS HasCreatedOn FROM dbo.WN_InvoiceBookings WHERE InvoiceId = @InvoiceId ORDER BY Id",
+      "paramSql": "SELECT * FROM (SELECT TOP 2 i.Id AS InvoiceId, b.Id AS BookingId, CAST(2 AS INT) AS SortOrder, CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-31' AS DATE) AS PeriodEnd, CAST(50000 AS DECIMAL(18,2)) AS Rent, CAST(2500.5 AS DECIMAL(18,2)) AS Discount, CAST(0 AS DECIMAL(18,2)) AS OfferDiscount, CAST(4000 AS DECIMAL(18,2)) AS ServiceCharge, CAST(47499.5 AS DECIMAL(18,2)) AS RoomRentExclTax, CAST(640 AS DECIMAL(18,2)) AS Tax, CAST(0 AS DECIMAL(18,2)) AS TransferCredit, CAST(52139.5 AS DECIMAL(18,2)) AS Total, ib.RentAccountId, ib.ServicesIncomeId, ib.SalesTaxId FROM dbo.WN_InvoiceBookings ib JOIN dbo.WN_Invoices i ON i.Id = ib.InvoiceId CROSS APPLY (SELECT TOP 1 Id FROM dbo.WN_Bookings x WHERE NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings y WHERE y.InvoiceId = i.Id AND y.BookingId = x.Id) ORDER BY x.Id DESC) b ORDER BY ib.Id) a\n     UNION ALL SELECT * FROM (SELECT TOP 1 i.Id AS InvoiceId, i.BookingId, CAST(1 AS INT) AS SortOrder, CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-31' AS DATE) AS PeriodEnd, CAST(50000 AS DECIMAL(18,2)) AS Rent, CAST(2500.5 AS DECIMAL(18,2)) AS Discount, CAST(0 AS DECIMAL(18,2)) AS OfferDiscount, CAST(4000 AS DECIMAL(18,2)) AS ServiceCharge, CAST(47499.5 AS DECIMAL(18,2)) AS RoomRentExclTax, CAST(640 AS DECIMAL(18,2)) AS Tax, CAST(0 AS DECIMAL(18,2)) AS TransferCredit, CAST(52139.5 AS DECIMAL(18,2)) AS Total, CAST(NULL AS INT) AS RentAccountId, CAST(NULL AS INT) AS ServicesIncomeId, CAST(NULL AS INT) AS SalesTaxId FROM dbo.WN_Invoices i WHERE i.BookingId IS NOT NULL AND NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceBookings y WHERE y.InvoiceId = i.Id) ORDER BY i.Id DESC) b\n     UNION ALL SELECT * FROM (SELECT TOP 1 ib.InvoiceId, ib.BookingId, ib.SortOrder, CAST('2026-12-01' AS DATE) AS PeriodStart, CAST('2026-12-31' AS DATE) AS PeriodEnd, CAST(50000 AS DECIMAL(18,2)) AS Rent, CAST(2500.5 AS DECIMAL(18,2)) AS Discount, CAST(0 AS DECIMAL(18,2)) AS OfferDiscount, CAST(4000 AS DECIMAL(18,2)) AS ServiceCharge, CAST(47499.5 AS DECIMAL(18,2)) AS RoomRentExclTax, CAST(640 AS DECIMAL(18,2)) AS Tax, CAST(0 AS DECIMAL(18,2)) AS TransferCredit, CAST(52139.5 AS DECIMAL(18,2)) AS Total, ib.RentAccountId, ib.ServicesIncomeId, ib.SalesTaxId FROM dbo.WN_InvoiceBookings ib ORDER BY ib.Id DESC) c\n     UNION ALL SELECT -1, -1, 1, CAST('2026-12-01' AS DATE), CAST('2026-12-31' AS DATE), CAST(50000 AS DECIMAL(18,2)), CAST(2500.5 AS DECIMAL(18,2)), CAST(0 AS DECIMAL(18,2)), CAST(4000 AS DECIMAL(18,2)), CAST(47499.5 AS DECIMAL(18,2)), CAST(640 AS DECIMAL(18,2)), CAST(0 AS DECIMAL(18,2)), CAST(52139.5 AS DECIMAL(18,2)), NULL, NULL, NULL"
+    }
+  ]
+}

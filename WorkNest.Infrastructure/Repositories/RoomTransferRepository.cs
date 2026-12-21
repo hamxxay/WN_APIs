@@ -16,7 +16,6 @@ namespace WorkNest.Infrastructure.Repositories
     public class RoomTransferRepository : IRoomTransferRepository
     {
         private const int CommandTimeoutSeconds = 60;
-        private const string LiveInvoice = "ISNULL({0}.StatusId, 0) NOT IN (5, 40, 86)";
         private readonly string _connectionString;
 
         public RoomTransferRepository(IConfiguration configuration)
@@ -155,22 +154,11 @@ namespace WorkNest.Infrastructure.Repositories
             return await r.NextResultAsync() ? await ReadRoomsAsync(r) : new List<BookingRoomOption>();
         }
 
-        public static readonly string RoomRowsSql = $@"SELECT rs.RowNo, rs.PeriodStart, rs.PeriodEnd, rs.MonthFraction, rs.MonthlyRent, rs.ServiceCharge, rs.RoomRent,
-                   rs.DiscountType, rs.DiscountValue, rs.DiscountAmount, rs.OfferDiscount, rs.RentAfterDiscount, rs.Tax, rs.SecurityDeposit, rs.Total,
-                   COALESCE(ri.Id, ci.Id) AS LiveInvoiceId, COALESCE(ri.InvoiceNumber, ci.InvoiceNumber) AS InvoiceNumber,
-                   CAST(CASE WHEN ISNULL(cs.TransferSettled, 0) = 1 THEN 1 ELSE 0 END AS BIT) AS MonthSettled
-            FROM dbo.WN_BookingRoomSchedule rs WITH (NOLOCK)
-            LEFT JOIN dbo.WN_Invoices ri WITH (NOLOCK) ON ri.Id = rs.InvoiceId AND {string.Format(LiveInvoice, "ri")}
-            LEFT JOIN dbo.WN_BookingSchedule cs WITH (NOLOCK) ON cs.BookingId = rs.BookingId AND cs.RowNo = rs.RowNo
-            LEFT JOIN dbo.WN_Invoices ci WITH (NOLOCK) ON ci.Id = cs.InvoiceId AND {string.Format(LiveInvoice, "ci")}
-            WHERE rs.BookingDetailId = @d
-            ORDER BY rs.RowNo";
-
         public async Task<IReadOnlyList<BookingScheduleRow>> GetRoomScheduleRowsAsync(int bookingDetailId)
         {
             var list = new List<BookingScheduleRow>();
             await using var c = await OpenAsync();
-            await using var cmd = new SqlCommand(RoomRowsSql, c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = new SqlCommand("dbo.WN_BookingRoomSchedule_GetTransferRows", c) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
             cmd.Parameters.Add("@d", SqlDbType.Int).Value = bookingDetailId;
             await using var r = await cmd.ExecuteReaderAsync();
             while (await r.ReadAsync())

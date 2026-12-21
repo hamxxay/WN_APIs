@@ -1,0 +1,226 @@
+// SQLMOVE_29 (Database/Optimization/SQLMOVE_29_remaining_statements.sql): the last statements, in their installed form (rule 8 lifted).
+// old = built from the C# strings; new = the procedure. Seeds (rolled back) add one-time discounts, notices, a day pass and room rent rows, which SAC400 does not have.
+{
+  "cases": [
+    {
+      "name": "CombinedInvoicing.DatabaseProblemAsync (one-time discounts waiting): WN_CombinedInvoice_CountPendingOneTimeDiscounts",
+      "seed": "INSERT INTO dbo.WN_OneTimeDiscounts (BookingId, AppliesTo, DiscountType, DiscountValue, Reason, CreatedBy, Status, TargetMonth)\n  VALUES (592, 'Invoice', 'Fixed', 100, N'x', 1, 'Pending', NULL), (592, 'Month', 'Percentage', 5, N'x', 1, 'Pending', '2027-01-01'),\n         (598, 'Month', 'Fixed', 50, N'x', 1, 'Pending', '2027-02-01'), (598, 'Invoice', 'Fixed', 10, N'x', 1, 'Cancelled', NULL);",
+      "old": {
+        "sql": "\n                IF OBJECT_ID(N'dbo.WN_OneTimeDiscounts', N'U') IS NULL SELECT 0;\n                ELSE IF OBJECT_ID(N'dbo.WN_CombinedInvoice_ClaimOneTimeDiscount', N'P') IS NULL\n                    SELECT CASE WHEN EXISTS (\n                        SELECT 1 FROM dbo.WN_OneTimeDiscounts WITH (NOLOCK)\n                         WHERE BookingId = @b AND Status = 'Pending'\n                           AND (AppliesTo = 'Invoice' OR (AppliesTo = 'Month' AND TargetMonth <= @e AND EOMONTH(TargetMonth) >= @s))) THEN -1 ELSE 0 END;\n                ELSE SELECT COUNT(*) FROM dbo.WN_CombinedInvoice_PendingOneTimeDiscounts(@b, @s, @e);"
+      },
+      "new": {
+        "proc": "dbo.WN_CombinedInvoice_CountPendingOneTimeDiscounts"
+      },
+      "params": {
+        "b": "Int",
+        "s": "Date",
+        "e": "Date"
+      },
+      "paramSql": "SELECT x.b, CAST(x.s AS DATE) AS s, CAST(x.e AS DATE) AS e FROM (VALUES (592, '2027-01-01', '2027-01-31'), (592, '2027-03-01', '2027-03-31'),\n      (598, '2027-02-01', '2027-02-28'), (598, '2027-01-01', '2027-01-31'), (596, '2027-01-01', '2027-01-31'), (-1, '2027-01-01', '2027-01-31')) x(b, s, e)"
+    },
+    {
+      "name": "CombinedInvoicing.ResolveHeadsAsync: WN_Invoice_GetResolvedAccounts",
+      "old": {
+        "sql": "SELECT AccountReceivableId, RentAccountId, ServicesIncomeId, SalesTaxId, SecurityReceivedId\n                FROM dbo.WN_Invoice_ResolveAccounts(@b, @d)"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoice_GetResolvedAccounts"
+      },
+      "params": {
+        "b": "Int",
+        "d": "Date"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 b.Id AS b, CAST('2026-12-21' AS DATE) AS d FROM dbo.WN_Bookings b ORDER BY b.Id DESC) t UNION ALL SELECT -1, '2026-12-21'"
+    },
+    {
+      "name": "OnlinePaymentAlertService.LoadAsync: WN_Invoices_GetPaymentAlertInfo",
+      "old": {
+        "sql": "\n                SELECT TOP 1 i.InvoiceNumber,\n                       ISNULL(i.CurrencyCode, 'PKR') AS CurrencyCode,\n                       ISNULL(i.GrandTotal, 0) - ISNULL(i.WHTAmount, 0) - ISNULL(i.PaidTotal, 0) AS Outstanding,\n                       l.Name AS LocationName,\n                       COALESCE(NULLIF(s.Name, ''), s.Code) AS SpaceName,\n                       COALESCE(cust.Name, NULLIF(u.Name, ''), NULLIF(u.Email, '')) AS CustomerName\n                  FROM dbo.WN_Invoices i WITH (NOLOCK)\n                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId\n                  LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n                  LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = COALESCE(i.LocationId, s.LocationId)\n                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = ISNULL(b.UserId, i.UserId)\n                 OUTER APPLY (SELECT TOP 1 COALESCE(NULLIF(cu.Company, ''), NULLIF(LTRIM(RTRIM(CONCAT(cu.FirstName, ' ', cu.LastName))), ''), cu.Email) AS Name\n                                FROM dbo.WN_Customers cu WITH (NOLOCK)\n                               WHERE (b.CustomerCode IS NOT NULL AND cu.Code = b.CustomerCode)\n                                  OR (ISNULL(b.UserId, i.UserId) IS NOT NULL AND cu.UserId = ISNULL(b.UserId, i.UserId))\n                                  OR (u.Email IS NOT NULL AND cu.Email = u.Email)) cust\n                 WHERE i.Id = @Id;"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_GetPaymentAlertInfo"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 30 i.Id FROM dbo.WN_Invoices i ORDER BY CASE WHEN i.PaidTotal > 0 THEN 0 ELSE 1 END, i.Id DESC) t UNION ALL SELECT -1"
+    },
+    {
+      "name": "RecurringBillingRun (issued notice): WN_NoticePeriods_GetIssuedExitDate",
+      "old": {
+        "sql": "SELECT TOP 1 ExitDate FROM dbo.WN_NoticePeriods WITH (NOLOCK) WHERE BookingId = @BookingId AND Status = 'Issued' ORDER BY Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_NoticePeriods_GetIssuedExitDate"
+      },
+      "params": {
+        "BookingId": "Int"
+      },
+      "seed": "INSERT INTO dbo.WN_NoticePeriods (BookingId, CustomerId, UserId, Source, Status, ExitDate)\n      VALUES (592, 1, 1, N'Staff', 'Issued', '2027-03-31'), (592, 1, 1, N'Staff', 'Issued', '2027-04-30'), (598, 1, 1, N'Staff', 'Draft', '2027-01-31');",
+      "paramSql": "SELECT x.BookingId FROM (VALUES (592), (598), (845), (-1)) x(BookingId)"
+    },
+    {
+      "name": "AttendantAddedInfoRepository (staff, audit log): WN_AuditLog_GetBookingAttendantInserts",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT a.ChangedAt, a.NewValues, a.ChangedByUserEmail\n                           FROM dbo.WN_AuditLog a WITH (NOLOCK)\n                          WHERE a.EntityName = N'WN_BookingAttendants' AND a.Operation = 'I'\n                            AND ISJSON(a.NewValues) = 1\n                            AND TRY_CAST(JSON_VALUE(a.NewValues, '$.BookingDetailId') AS INT) = @D\n                          ORDER BY a.ChangedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_AuditLog_GetBookingAttendantInserts"
+      },
+      "params": {
+        "D": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT DISTINCT TOP 10 TRY_CAST(JSON_VALUE(a.NewValues, '$.BookingDetailId') AS INT) AS D FROM dbo.WN_AuditLog a\n      WHERE a.EntityName = N'WN_BookingAttendants' AND a.Operation = 'I' AND ISJSON(a.NewValues) = 1 AND TRY_CAST(JSON_VALUE(a.NewValues, '$.BookingDetailId') AS INT) IS NOT NULL) t UNION ALL SELECT -1"
+    },
+    {
+      "name": "AttendantAddedInfoRepository (customer-added): WN_BookingEmployeeRequests_GetAddedInfo",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT r.PersonId, r.AddedAt, u.Email AS AddedByEmail\n                           FROM dbo.WN_BookingEmployeeRequests r WITH (NOLOCK)\n                           LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = r.AddedByUserId\n                          WHERE r.BookingDetailId = @D AND r.Status IN (N'Pending', N'Verified')\n                          ORDER BY r.AddedAt DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingEmployeeRequests_GetAddedInfo"
+      },
+      "params": {
+        "D": "Int"
+      },
+      "paramSql": "SELECT DISTINCT r.BookingDetailId AS D FROM dbo.WN_BookingEmployeeRequests r UNION ALL SELECT -1"
+    },
+    {
+      "name": "DayPassSql.IsDayPassAsync: WN_Bookings_IsDayPass",
+      "old": {
+        "sql": "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @b AND BookingKind = N'DayPass') THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_Bookings_IsDayPass"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Bookings SET BookingKind = N'DayPass' WHERE Id = 845;",
+      "paramSql": "SELECT x.b FROM (VALUES (845), (844), (592), (-1)) x(b)"
+    },
+    {
+      "name": "DiscountCapsRepository.ReadAsync (all): WN_OfferingType_GetDiscountCaps",
+      "ordered": true,
+      "old": {
+        "sql": "\n            SELECT o.Id, o.Description, o.DiscountCap, ISNULL(o.Status, 1) AS Status, o.LocationId, l.Name AS LocationName,\n                   o.UpdatedBy AS UpdatedBy,\n                   o.UpdatedAt AS UpdatedAt\n            FROM dbo.WN_OfferingType o WITH (NOLOCK)\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = o.LocationId ORDER BY o.LocationId, o.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_OfferingType_GetDiscountCaps"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "paramSql": "SELECT CAST(NULL AS INT) AS Id"
+    },
+    {
+      "name": "DiscountCapsRepository.ReadAsync (one by id): WN_OfferingType_GetDiscountCaps",
+      "ordered": true,
+      "old": {
+        "sql": "\n            SELECT o.Id, o.Description, o.DiscountCap, ISNULL(o.Status, 1) AS Status, o.LocationId, l.Name AS LocationName,\n                   o.UpdatedBy AS UpdatedBy,\n                   o.UpdatedAt AS UpdatedAt\n            FROM dbo.WN_OfferingType o WITH (NOLOCK)\n            LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = o.LocationId WHERE o.Id = @Id ORDER BY o.LocationId, o.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_OfferingType_GetDiscountCaps"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "paramSql": "SELECT o.Id FROM dbo.WN_OfferingType o UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "DiscountCapsRepository.UpdateAsync: WN_OfferingType_SetDiscountCap",
+      "old": {
+        "sql": "UPDATE dbo.WN_OfferingType SET DiscountCap = @Cap, UpdatedBy = @By, UpdatedAt = SYSUTCDATETIME() WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_OfferingType_SetDiscountCap"
+      },
+      "params": {
+        "Cap": "Decimal(5,2)",
+        "Id": "Int",
+        "By": "NVarChar(256)"
+      },
+      "snapshot": "SELECT Id, DiscountCap, UpdatedBy, CASE WHEN UpdatedAt > DATEADD(MINUTE, -5, SYSUTCDATETIME()) THEN 1 ELSE 0 END AS JustNow FROM dbo.WN_OfferingType ORDER BY Id",
+      "paramSql": "SELECT * FROM (SELECT TOP 2 CAST(12.5 AS DECIMAL(5,2)) AS Cap, o.Id, CAST(N'harness' AS NVARCHAR(256)) AS [By] FROM dbo.WN_OfferingType o ORDER BY o.Id) t UNION ALL SELECT 7, -1, NULL"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "QuotationRoomsRepository.SaveAsync (discount mode): WN_Quotations_SetDiscountMode",
+      "old": {
+        "sql": "UPDATE dbo.WN_Quotations SET DiscountMode = @M WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_SetDiscountMode"
+      },
+      "params": {
+        "M": "NVarChar(10)",
+        "Id": "Int"
+      },
+      "snapshot": "SELECT TOP 5 Id, DiscountMode FROM dbo.WN_Quotations ORDER BY Id DESC",
+      "paramSql": "SELECT * FROM (SELECT TOP 2 CAST(N'PerRoom' AS NVARCHAR(10)) AS M, q.Id FROM dbo.WN_Quotations q ORDER BY q.Id DESC) t UNION ALL SELECT N'Whole', -1"
+    },
+    {
+      "name": "QuotationRoomsRepository.GetDiscountModeAsync (rule 2): WN_Quotations_GetDiscountMode",
+      "old": {
+        "sql": "SELECT DiscountMode FROM dbo.WN_Quotations WITH (NOLOCK) WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_GetDiscountMode"
+      },
+      "params": {
+        "Id": "Int"
+      },
+      "seed": "UPDATE dbo.WN_Quotations SET DiscountMode = N'PerRoom' WHERE Id IN (SELECT TOP 2 Id FROM dbo.WN_Quotations ORDER BY Id DESC);",
+      "paramSql": "SELECT * FROM (SELECT TOP 5 q.Id FROM dbo.WN_Quotations q ORDER BY q.Id DESC) t UNION ALL SELECT -1"
+    },
+    {
+      "name": "OneTimeDiscountRepository (contract and invoices): WN_OneTimeDiscounts_GetBookingInvoiceMeta",
+      "old": {
+        "sql": "\n                SELECT TOP 1\n                    CAST(b.StartOn AS DATE) AS StartOn,\n                    CAST(b.EndOn AS DATE)   AS EndOn,\n                    ISNULL(NULLIF(b.BillingPeriodMonths, 0), 1) AS BillingPeriodMonths,\n                    (SELECT COUNT(*) FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)\n                     WHERE i.BookingId = b.Id AND i.InvoiceTypeId <> 7 AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) NOT IN (5, 40)) AS ExistingInvCount,\n                    (SELECT MAX(CAST(ISNULL(i.BillingPeriodEnd, i.DueOn) AS DATE)) FROM dbo.WN_vw_InvoiceBookings i WITH (NOLOCK)\n                     WHERE i.BookingId = b.Id AND i.InvoiceTypeId <> 7 AND ISNULL(i.IsCustom, 0) = 0 AND ISNULL(i.StatusId, 0) NOT IN (5, 40)) AS LatestPeriodEnd\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                WHERE b.Id = @BookingId;"
+      },
+      "new": {
+        "proc": "dbo.WN_OneTimeDiscounts_GetBookingInvoiceMeta"
+      },
+      "params": {
+        "BookingId": "Int"
+      },
+      "paramSql": "SELECT DISTINCT ib.BookingId FROM dbo.WN_InvoiceBookings ib UNION SELECT * FROM (SELECT TOP 10 b.Id FROM dbo.WN_Bookings b ORDER BY b.Id DESC) t UNION SELECT -1"
+    },
+    {
+      "name": "RoomTransferRepository.GetRoomScheduleRowsAsync: WN_BookingRoomSchedule_GetTransferRows",
+      "ordered": true,
+      "seed": "INSERT INTO dbo.WN_BookingRoomSchedule (BookingId, BookingDetailId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent,\n    DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, Total, InvoiceId, OfferDiscount, SecurityDeposit)\n  SELECT 845, 944, s.RowNo, s.PeriodStart, s.PeriodEnd, 1, 1000 + s.RowNo, 100, 900, N'Percentage', 0, 0, 1000, 160, 1160,\n         CASE WHEN s.RowNo = 3 THEN (SELECT TOP 1 InvoiceId FROM dbo.WN_BookingSchedule WHERE BookingId = 598 AND InvoiceId IS NOT NULL ORDER BY RowNo) END,\n         CASE WHEN s.RowNo = 2 THEN 12.5 END, CASE WHEN s.RowNo = 1 THEN 5000 END\n    FROM dbo.WN_BookingSchedule s WHERE s.BookingId = 845 AND s.RowNo <= 6;\n  UPDATE dbo.WN_BookingSchedule SET TransferSettled = 1 WHERE BookingId = 845 AND RowNo = 2;",
+      "old": {
+        "sql": "SELECT rs.RowNo, rs.PeriodStart, rs.PeriodEnd, rs.MonthFraction, rs.MonthlyRent, rs.ServiceCharge, rs.RoomRent,\n                   rs.DiscountType, rs.DiscountValue, rs.DiscountAmount, rs.OfferDiscount, rs.RentAfterDiscount, rs.Tax, rs.SecurityDeposit, rs.Total,\n                   COALESCE(ri.Id, ci.Id) AS LiveInvoiceId, COALESCE(ri.InvoiceNumber, ci.InvoiceNumber) AS InvoiceNumber,\n                   CAST(CASE WHEN ISNULL(cs.TransferSettled, 0) = 1 THEN 1 ELSE 0 END AS BIT) AS MonthSettled\n            FROM dbo.WN_BookingRoomSchedule rs WITH (NOLOCK)\n            LEFT JOIN dbo.WN_Invoices ri WITH (NOLOCK) ON ri.Id = rs.InvoiceId AND ISNULL(ri.StatusId, 0) NOT IN (5, 40, 86)\n            LEFT JOIN dbo.WN_BookingSchedule cs WITH (NOLOCK) ON cs.BookingId = rs.BookingId AND cs.RowNo = rs.RowNo\n            LEFT JOIN dbo.WN_Invoices ci WITH (NOLOCK) ON ci.Id = cs.InvoiceId AND ISNULL(ci.StatusId, 0) NOT IN (5, 40, 86)\n            WHERE rs.BookingDetailId = @d\n            ORDER BY rs.RowNo"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingRoomSchedule_GetTransferRows"
+      },
+      "params": {
+        "d": "Int"
+      },
+      "paramSql": "SELECT x.d FROM (VALUES (944), (943), (-1)) x(d)"
+    },
+    {
+      "name": "SecurityDepositReportService.GetCustomerLookupAsync (rule 2: the fallback text = the SEC_LOC_02 procedure without locations)",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT Id, Code, FirstName, LastName, Company FROM dbo.WN_Customers WITH (NOLOCK) WHERE IsActive = 1 ORDER BY FirstName, LastName;"
+      },
+      "new": {
+        "proc": "dbo.WN_SecurityDeposit_CustomerLookupScoped"
+      },
+      "params": {
+        "LocationIds": "NVarChar(MAX)"
+      },
+      "paramSql": "SELECT CAST(NULL AS NVARCHAR(MAX)) AS LocationIds"
+    }
+  ]
+}

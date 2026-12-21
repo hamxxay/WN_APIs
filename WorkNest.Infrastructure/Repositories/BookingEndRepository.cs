@@ -25,7 +25,6 @@ namespace WorkNest.Infrastructure.Repositories
     public sealed class BookingEndRepository : IBookingEndRepository
     {
         private const int CommandTimeoutSeconds = 30;
-        private const string LiveInvoice = "ISNULL(i.StatusId, 0) NOT IN (5, 40, 86)";
         private readonly string _connectionString;
 
         public BookingEndRepository(IConfiguration configuration)
@@ -41,7 +40,7 @@ namespace WorkNest.Infrastructure.Repositories
             return c;
         }
 
-        private static SqlCommand Cmd(string sql, SqlConnection c, SqlTransaction? tx = null) => new(sql, c, tx) { CommandTimeout = CommandTimeoutSeconds };
+        private static SqlCommand Proc(string name, SqlConnection c, SqlTransaction? tx = null) => new(name, c, tx) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
         private static string? Str(object? v) => v is null or DBNull ? null : v.ToString();
         private static decimal Dec(object? v) => v is null or DBNull ? 0m : Convert.ToDecimal(v, CultureInfo.InvariantCulture);
         private static object Db(object? v) => v ?? DBNull.Value;
@@ -53,7 +52,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<BookingEndTarget?> GetTargetAsync(int bookingId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd(@"SELECT Id, BookingStatusId, BookingKind, StartOn, EndOn, CustomerCode FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @b AND IsDeleted = 0", c);
+            await using var cmd = Proc("dbo.WN_Bookings_GetEndTarget", c);
             cmd.Parameters.AddWithValue("@b", bookingId);
             await using var r = await cmd.ExecuteReaderAsync(ct);
             if (!await r.ReadAsync(ct)) return null;
@@ -67,12 +66,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<bool> CustomerHasOtherActiveBookingAsync(int bookingId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd(@"SELECT CASE WHEN EXISTS (
-                    SELECT 1 FROM dbo.WN_Bookings o WITH (NOLOCK)
-                    JOIN dbo.WN_Bookings me WITH (NOLOCK) ON me.Id = @b
-                    WHERE o.CustomerCode = me.CustomerCode AND o.Id <> me.Id AND o.IsDeleted = 0
-                      AND o.BookingStatusId IN (1, 2, 5, 33) AND ISNULL(o.BookingKind, N'') <> N'DayPass'
-                      AND (o.EndOn IS NULL OR CAST(o.EndOn AS DATE) >= @today)) THEN 1 ELSE 0 END", c);
+            await using var cmd = Proc("dbo.WN_Bookings_CustomerHasOtherActive", c);
             cmd.Parameters.AddWithValue("@b", bookingId);
             cmd.Parameters.Add("@today", SqlDbType.Date).Value = BusinessClock.Default.Today;
             return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) == 1;
@@ -83,12 +77,7 @@ namespace WorkNest.Infrastructure.Repositories
             var list = new List<BookingEndInvoice>();
             await using var c = await OpenAsync(ct);
             // Combined invoice (CMB_02): by booking through the view, so a combined invoice is listed with this booking's own months.
-            string source = await InvoiceCoverageSql.SourceAsync(c, ct);
-            await using var cmd = Cmd($@"SELECT i.Id, i.InvoiceNumber, i.BillingPeriodStart, i.BillingPeriodEnd, i.GrandTotal, i.PaidTotal, i.ApprovalStatus, i.StatusId
-                FROM {source} i WITH (NOLOCK)
-                WHERE i.BookingId = @b AND i.BillingPeriodStart IS NOT NULL AND i.BillingPeriodEnd IS NOT NULL
-                  AND ISNULL(i.InvoiceTypeId, 1) NOT IN (5, 7) AND ISNULL(i.IsCustom, 0) = 0
-                ORDER BY i.BillingPeriodStart, i.Id", c);
+            await using var cmd = Proc("dbo.WN_BookingEnds_GetInvoices", c);
             cmd.Parameters.AddWithValue("@b", bookingId);
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
@@ -100,8 +89,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<BookingEndRecord?> GetOpenEndAsync(int bookingId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd(@"SELECT TOP 1 Id, BookingId, EndDate, State, RequestedOn, RequestedByUserId FROM dbo.WN_BookingEnds WITH (NOLOCK)
-                WHERE BookingId = @b AND State = 'Scheduled' ORDER BY Id DESC", c);
+            await using var cmd = Proc("dbo.WN_BookingEnds_GetOpen", c);
             cmd.Parameters.AddWithValue("@b", bookingId);
             await using var r = await cmd.ExecuteReaderAsync(ct);
             return await r.ReadAsync(ct) ? Map(r) : null;
@@ -111,8 +99,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             var list = new List<BookingEndRecord>();
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd(@"SELECT Id, BookingId, EndDate, State, RequestedOn, RequestedByUserId FROM dbo.WN_BookingEnds WITH (NOLOCK)
-                WHERE State = 'Scheduled' AND (EndDate < @today OR (EndDate = @today AND CAST(RequestedOn AS DATE) = @today)) ORDER BY Id", c);
+            await using var cmd = Proc("dbo.WN_BookingEnds_GetDue", c);
             cmd.Parameters.Add("@today", SqlDbType.Date).Value = today.Date;
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct)) list.Add(Map(r));
@@ -163,18 +150,12 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<int> ApplyStopAsync(int bookingId, DateTime endDate, ScheduleCut cut, string snapshotJson, string reason, int? userId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            bool trf = await RentScheduleBookingRepository.HasTransferColumnsAsync(c, null, ct);
-            bool ofr = await RentScheduleRepository.HasOfferColumnAsync(c, null, ct);
             await SetAuditAsync(c, userId, null, ct);
             await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
             try
             {
                 int endId;
-                await using (var cmd = Cmd(@"DECLARE @ids TABLE (Id INT);
-                    INSERT INTO dbo.WN_BookingEnds (BookingId, EndDate, Reason, State, RequestedByUserId, RequestedOn, PreviousEndOn, ScheduleSnapshotJson)
-                    OUTPUT INSERTED.Id INTO @ids
-                    SELECT b.Id, @EndDate, @Reason, 'Scheduled', @UserId, @Now, b.EndOn, @Snapshot FROM dbo.WN_Bookings b WHERE b.Id = @b;
-                    SELECT TOP 1 Id FROM @ids;", c, tx))
+                await using (var cmd = Proc("dbo.WN_BookingEnds_Insert", c, tx))
                 {
                     cmd.Parameters.AddWithValue("@b", bookingId);
                     cmd.Parameters.Add("@EndDate", SqlDbType.Date).Value = endDate.Date;
@@ -191,8 +172,7 @@ namespace WorkNest.Infrastructure.Repositories
                 }
 
                 // EndOn moves to the end date and keeps its time of day; an open-ended booking (EndOn NULL) gets the end date itself.
-                await using (var cmd = Cmd(@"UPDATE dbo.WN_Bookings SET EndOn = COALESCE(DATEADD(DAY, DATEDIFF(DAY, CAST(EndOn AS DATE), @EndDate), EndOn), CAST(@EndDate AS DATETIME2)),
-                        UpdatedOn = SYSDATETIME(), UpdatedById = @UserId WHERE Id = @b", c, tx))
+                await using (var cmd = Proc("dbo.WN_Bookings_MoveEndOn", c, tx))
                 {
                     cmd.Parameters.AddWithValue("@b", bookingId);
                     cmd.Parameters.Add("@EndDate", SqlDbType.Date).Value = endDate.Date;
@@ -204,23 +184,19 @@ namespace WorkNest.Infrastructure.Repositories
                 {
                     string rowNos = string.Join(",", cut.DeleteRowNos.Select(n => n.ToString(CultureInfo.InvariantCulture)));   // ints only
                     // Un-invoiced rows: no invoice, or one that is cancelled / deleted (as GetRowsAsync and CutSchedule see them).
-                    await using var cmd = Cmd($@"DELETE s FROM dbo.WN_BookingSchedule s
-                        WHERE s.BookingId = @b AND s.RowNo IN ({rowNos}) {(trf ? "AND ISNULL(s.TransferSettled, 0) = 0" : "")}
-                          AND (s.InvoiceId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = s.InvoiceId AND {LiveInvoice}))", c, tx);
+                    await using var cmd = Proc("dbo.WN_BookingSchedule_DeleteUninvoicedRows", c, tx);   // returns the count; not needed here
+                    cmd.Parameters.Add("@RowNos", SqlDbType.VarChar, -1).Value = rowNos;
                     cmd.Parameters.AddWithValue("@b", bookingId);
                     await cmd.ExecuteNonQueryAsync(ct);
                 }
 
                 if (cut.CutRow is { } row)
                 {
-                    await using var cmd = Cmd($@"UPDATE dbo.WN_BookingSchedule SET PeriodEnd = @PeriodEnd, MonthFraction = @MonthFraction, MonthlyRent = @MonthlyRent,
-                            ServiceCharge = @ServiceCharge, RoomRent = @RoomRent, DiscountValue = @DiscountValue, DiscountAmount = @DiscountAmount,
-                            RentAfterDiscount = @RentAfterDiscount, Tax = @Tax, Total = @Total{(ofr ? ", OfferDiscount = @OfferDiscount" : "")}
-                        WHERE BookingId = @b AND RowNo = @RowNo {(trf ? "AND ISNULL(TransferSettled, 0) = 0" : "")}", c, tx);
+                    await using var cmd = Proc("dbo.WN_BookingSchedule_CutRow", c, tx);   // a transfer-settled row stays
                     cmd.Parameters.AddWithValue("@b", bookingId);
                     cmd.Parameters.AddWithValue("@RowNo", row.RowNo);
                     cmd.Parameters.Add("@PeriodEnd", SqlDbType.Date).Value = row.PeriodEnd.Date;
-                    AddMoney(cmd, row, ofr);
+                    AddMoney(cmd, row);
                     await cmd.ExecuteNonQueryAsync(ct);
                 }
 
@@ -230,7 +206,7 @@ namespace WorkNest.Infrastructure.Repositories
             catch { try { await tx.RollbackAsync(CancellationToken.None); } catch { } throw; }
         }
 
-        private static void AddMoney(SqlCommand cmd, BookingScheduleRow row, bool ofr)
+        private static void AddMoney(SqlCommand cmd, BookingScheduleRow row)
         {
             cmd.Parameters.Add("@MonthFraction", SqlDbType.Decimal).Value = row.MonthFraction;
             cmd.Parameters.Add("@MonthlyRent", SqlDbType.Decimal).Value = row.MonthlyRent;
@@ -241,7 +217,7 @@ namespace WorkNest.Infrastructure.Repositories
             cmd.Parameters.Add("@RentAfterDiscount", SqlDbType.Decimal).Value = row.RentAfterDiscount;
             cmd.Parameters.Add("@Tax", SqlDbType.Decimal).Value = row.Tax;
             cmd.Parameters.Add("@Total", SqlDbType.Decimal).Value = row.Total;
-            if (ofr) cmd.Parameters.Add("@OfferDiscount", SqlDbType.Decimal).Value = Db(row.OfferDiscount);
+            cmd.Parameters.Add("@OfferDiscount", SqlDbType.Decimal).Value = Db(row.OfferDiscount);
         }
 
         public async Task<string?> GetTakenSpaceAsync(int endId, CancellationToken ct = default)
@@ -253,14 +229,12 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task UndoStopAsync(int endId, int? userId, bool restoreEndOn, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            bool trf = await RentScheduleBookingRepository.HasTransferColumnsAsync(c, null, ct);
-            bool ofr = await RentScheduleRepository.HasOfferColumnAsync(c, null, ct);
             await SetAuditAsync(c, userId, null, ct);
             await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
             try
             {
                 int bookingId; DateTime endDate; DateTime? previousEndOn; string? snapshot;
-                await using (var cmd = Cmd("SELECT BookingId, EndDate, PreviousEndOn, ScheduleSnapshotJson FROM dbo.WN_BookingEnds WITH (UPDLOCK, HOLDLOCK) WHERE Id = @id AND State = 'Scheduled'", c, tx))
+                await using (var cmd = Proc("dbo.WN_BookingEnds_GetScheduledForUndo", c, tx))
                 {
                     cmd.Parameters.AddWithValue("@id", endId);
                     await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -278,8 +252,7 @@ namespace WorkNest.Infrastructure.Repositories
                 if (restoreEndOn && await SpaceHoldCheck.ForBookingEndAsync(c, tx, endId, ct) is string taken)
                     throw new BookingEndException(BookingEndService.SpaceTakenMessage(taken));
                 if (restoreEndOn)
-                    await using (var cmd = Cmd(@"UPDATE dbo.WN_Bookings SET EndOn = @e, UpdatedOn = SYSDATETIME(), UpdatedById = @u
-                            WHERE Id = @b AND EndOn IS NOT NULL AND CAST(EndOn AS DATE) = @EndDate; SELECT @@ROWCOUNT;", c, tx))
+                    await using (var cmd = Proc("dbo.WN_Bookings_RestoreEndOn", c, tx))
                     {
                         cmd.Parameters.AddWithValue("@b", bookingId);
                         cmd.Parameters.Add("@e", SqlDbType.DateTime2).Value = Db(previousEndOn);
@@ -289,40 +262,26 @@ namespace WorkNest.Infrastructure.Repositories
                     }
 
                 var rows = restored == 0 || string.IsNullOrWhiteSpace(snapshot) ? new List<BookingScheduleRow>() : JsonSerializer.Deserialize<List<BookingScheduleRow>>(snapshot!, Json) ?? new();
-                string sql = $@"
-                    UPDATE s SET PeriodStart = @PeriodStart, PeriodEnd = @PeriodEnd, MonthFraction = @MonthFraction, MonthlyRent = @MonthlyRent, ServiceCharge = @ServiceCharge,
-                           RoomRent = @RoomRent, DiscountType = @DiscountType, DiscountValue = @DiscountValue, DiscountAmount = @DiscountAmount, RentAfterDiscount = @RentAfterDiscount,
-                           Tax = @Tax, SecurityDeposit = @SecurityDeposit, Total = @Total, InvoiceId = NULL{(ofr ? ", OfferDiscount = @OfferDiscount" : "")}
-                    FROM dbo.WN_BookingSchedule s
-                    WHERE s.BookingId = @b AND s.RowNo = @RowNo {(trf ? "AND ISNULL(s.TransferSettled, 0) = 0" : "")}
-                      AND (s.InvoiceId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = s.InvoiceId AND {LiveInvoice}));
-                    IF @@ROWCOUNT = 0 AND NOT EXISTS (SELECT 1 FROM dbo.WN_BookingSchedule WHERE BookingId = @b AND RowNo = @RowNo)
-                        INSERT INTO dbo.WN_BookingSchedule (BookingId, RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue,
-                            DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total, InvoiceId{(ofr ? ", OfferDiscount" : "")}{(trf ? ", PaidRent, PaidServiceCharge, PaidTax, TransferCredit, TransferSettled" : "")})
-                        VALUES (@b, @RowNo, @PeriodStart, @PeriodEnd, @MonthFraction, @MonthlyRent, @ServiceCharge, @RoomRent, @DiscountType, @DiscountValue,
-                            @DiscountAmount, @RentAfterDiscount, @Tax, @SecurityDeposit, @Total, NULL{(ofr ? ", @OfferDiscount" : "")}{(trf ? ", @PaidRent, @PaidServiceCharge, @PaidTax, @TransferCredit, @TransferSettled" : "")});";
                 foreach (var row in rows.OrderBy(x => x.RowNo))
                 {
-                    await using var cmd = Cmd(sql, c, tx);
+                    // A snapshot row comes back over an un-invoiced row (InvoiceId cleared), or is added when missing (dbo.WN_BookingSchedule_RestoreRow).
+                    await using var cmd = Proc("dbo.WN_BookingSchedule_RestoreRow", c, tx);
                     cmd.Parameters.AddWithValue("@b", bookingId);
                     cmd.Parameters.AddWithValue("@RowNo", row.RowNo);
                     cmd.Parameters.Add("@PeriodStart", SqlDbType.Date).Value = row.PeriodStart.Date;
                     cmd.Parameters.Add("@PeriodEnd", SqlDbType.Date).Value = row.PeriodEnd.Date;
                     cmd.Parameters.Add("@DiscountType", SqlDbType.NVarChar, 40).Value = row.DiscountType ?? "Amount";
                     cmd.Parameters.Add("@SecurityDeposit", SqlDbType.Decimal).Value = Db(row.SecurityDeposit);
-                    AddMoney(cmd, row, ofr);
-                    if (trf)
-                    {
-                        cmd.Parameters.Add("@PaidRent", SqlDbType.Decimal).Value = Db(row.PaidRent);
-                        cmd.Parameters.Add("@PaidServiceCharge", SqlDbType.Decimal).Value = Db(row.PaidServiceCharge);
-                        cmd.Parameters.Add("@PaidTax", SqlDbType.Decimal).Value = Db(row.PaidTax);
-                        cmd.Parameters.Add("@TransferCredit", SqlDbType.Decimal).Value = Db(row.TransferCredit);
-                        cmd.Parameters.Add("@TransferSettled", SqlDbType.Bit).Value = row.TransferSettled ? 1 : DBNull.Value;
-                    }
+                    AddMoney(cmd, row);
+                    cmd.Parameters.Add("@PaidRent", SqlDbType.Decimal).Value = Db(row.PaidRent);
+                    cmd.Parameters.Add("@PaidServiceCharge", SqlDbType.Decimal).Value = Db(row.PaidServiceCharge);
+                    cmd.Parameters.Add("@PaidTax", SqlDbType.Decimal).Value = Db(row.PaidTax);
+                    cmd.Parameters.Add("@TransferCredit", SqlDbType.Decimal).Value = Db(row.TransferCredit);
+                    cmd.Parameters.Add("@TransferSettled", SqlDbType.Bit).Value = row.TransferSettled ? 1 : DBNull.Value;
                     await cmd.ExecuteNonQueryAsync(ct);
                 }
 
-                await using (var cmd = Cmd("UPDATE dbo.WN_BookingEnds SET State = 'Cancelled', CancelledOn = @Now, CancelledByUserId = @u WHERE Id = @id", c, tx))
+                await using (var cmd = Proc("dbo.WN_BookingEnds_Cancel", c, tx))
                 {
                     cmd.Parameters.AddWithValue("@id", endId);
                     cmd.Parameters.Add("@Now", SqlDbType.DateTime2).Value = BusinessClock.Default.Now;
@@ -339,7 +298,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task SaveInvoiceResultAsync(int endId, string invoiceResultJson, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd("UPDATE dbo.WN_BookingEnds SET InvoiceResultJson = @inv WHERE Id = @id", c);
+            await using var cmd = Proc("dbo.WN_BookingEnds_SaveInvoiceResult", c);
             cmd.Parameters.AddWithValue("@id", endId);
             cmd.Parameters.Add("@inv", SqlDbType.NVarChar, -1).Value = invoiceResultJson;
             await cmd.ExecuteNonQueryAsync(ct);
@@ -348,7 +307,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<string?> GetInvoiceResultAsync(int endId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd("SELECT InvoiceResultJson FROM dbo.WN_BookingEnds WITH (NOLOCK) WHERE Id = @id", c);
+            await using var cmd = Proc("dbo.WN_BookingEnds_GetInvoiceResult", c);
             cmd.Parameters.AddWithValue("@id", endId);
             return Str(await cmd.ExecuteScalarAsync(ct));
         }
@@ -357,12 +316,9 @@ namespace WorkNest.Infrastructure.Repositories
         {
             if (rowNos.Count == 0) return 0;
             await using var c = await OpenAsync(ct);
-            bool trf = await RentScheduleBookingRepository.HasTransferColumnsAsync(c, null, ct);
             string ids = string.Join(",", rowNos.Select(n => n.ToString(CultureInfo.InvariantCulture)));   // ints only
-            await using var cmd = Cmd($@"DELETE s FROM dbo.WN_BookingSchedule s
-                WHERE s.BookingId = @b AND s.RowNo IN ({ids}) {(trf ? "AND ISNULL(s.TransferSettled, 0) = 0" : "")}
-                  AND (s.InvoiceId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.Id = s.InvoiceId AND {LiveInvoice}));
-                SELECT @@ROWCOUNT;", c);
+            await using var cmd = Proc("dbo.WN_BookingSchedule_DeleteUninvoicedRows", c);   // un-invoiced, not transfer-settled rows; returns the count
+            cmd.Parameters.Add("@RowNos", SqlDbType.VarChar, -1).Value = ids;
             cmd.Parameters.AddWithValue("@b", bookingId);
             return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
         }
@@ -374,10 +330,9 @@ namespace WorkNest.Infrastructure.Repositories
             if (ids.Count == 0) return result;
             string list = string.Join(",", ids.Select(n => n.ToString(CultureInfo.InvariantCulture)));   // ints only
             await using var c = await OpenAsync(ct);
-            // Before BE_01 the table does not exist: no row, no error (deferred name resolution: the SELECT is resolved only when it runs).
-            await using var cmd = Cmd($@"IF OBJECT_ID(N'dbo.WN_BookingEnds', N'U') IS NOT NULL
-                    SELECT BookingId, MAX(EndDate) AS EndDate FROM dbo.WN_BookingEnds WITH (NOLOCK)
-                    WHERE State = 'Scheduled' AND BookingId IN ({list}) GROUP BY BookingId;", c);
+            // Before BE_01 the table does not exist: no row, no error (the procedure checks for it).
+            await using var cmd = Proc("dbo.WN_BookingEnds_GetScheduledEndDates", c);
+            cmd.Parameters.Add("@Ids", SqlDbType.VarChar, -1).Value = list;
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
                 result[Convert.ToInt32(r["BookingId"])] = ((DateTime)r["EndDate"]).Date;
@@ -391,7 +346,8 @@ namespace WorkNest.Infrastructure.Repositories
             if (ids.Count == 0) return result;
             string list = string.Join(",", ids.Select(n => n.ToString(CultureInfo.InvariantCulture)));   // ints only
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd($"SELECT Id, BookingKind FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id IN ({list})", c);
+            await using var cmd = Proc("dbo.WN_Bookings_GetKinds", c);
+            cmd.Parameters.Add("@Ids", SqlDbType.VarChar, -1).Value = list;
             await using var r = await cmd.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct)) result[Convert.ToInt32(r["Id"])] = Str(r["BookingKind"]);
             return result;
@@ -402,8 +358,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task<bool> SupersedeAsync(int endId, string resultJson, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = Cmd(@"UPDATE dbo.WN_BookingEnds SET State = 'Cancelled', CancelledOn = @Now, DoorResultJson = @json
-                WHERE Id = @id AND State = 'Scheduled'; SELECT @@ROWCOUNT;", c);
+            await using var cmd = Proc("dbo.WN_BookingEnds_Supersede", c);
             cmd.Parameters.AddWithValue("@id", endId);
             cmd.Parameters.Add("@Now", SqlDbType.DateTime2).Value = BusinessClock.Default.Now;
             cmd.Parameters.Add("@json", SqlDbType.NVarChar, -1).Value = resultJson;
@@ -413,7 +368,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task MarkDoneAsync(int endId, string? invoiceResultJson, string doorResultJson, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using (var who = Cmd("SELECT RequestedByUserId FROM dbo.WN_BookingEnds WITH (NOLOCK) WHERE Id = @id", c))
+            await using (var who = Proc("dbo.WN_BookingEnds_GetRequestedBy", c))
             {
                 who.Parameters.AddWithValue("@id", endId);
                 var u = await who.ExecuteScalarAsync(ct);
@@ -423,12 +378,8 @@ namespace WorkNest.Infrastructure.Repositories
             try
             {
                 int bookingId; int? userId;
-                await using (var cmd = Cmd(@"UPDATE dbo.WN_BookingEnds SET State = 'Done', DoneOn = @Now, InvoiceResultJson = COALESCE(@inv, InvoiceResultJson), DoorResultJson = @door
-                        OUTPUT INSERTED.BookingId, INSERTED.RequestedByUserId INTO @t
-                        WHERE Id = @id AND State = 'Scheduled'", c, tx))
+                await using (var cmd = Proc("dbo.WN_BookingEnds_MarkDone", c, tx))
                 {
-                    // OUTPUT ... INTO needs a table variable: declared in front of the statement.
-                    cmd.CommandText = "DECLARE @t TABLE (BookingId INT, UserId INT); " + cmd.CommandText + "; SELECT TOP 1 BookingId, UserId FROM @t;";
                     cmd.Parameters.AddWithValue("@id", endId);
                     cmd.Parameters.Add("@Now", SqlDbType.DateTime2).Value = BusinessClock.Default.Now;
                     cmd.Parameters.Add("@inv", SqlDbType.NVarChar, -1).Value = Db(invoiceResultJson);
@@ -440,8 +391,7 @@ namespace WorkNest.Infrastructure.Repositories
                 }
                 // Only an active booking becomes Ended (as WN_Bookings_UpdateStatus, plus the guard): a transfer or cancellation made
                 // meanwhile keeps its status.
-                await using (var cmd = Cmd(@"UPDATE dbo.WN_Bookings SET BookingStatusId = 88, UpdatedOn = SYSDATETIME(), UpdatedById = @u
-                        WHERE Id = @b AND IsDeleted = 0 AND BookingStatusId IN (1, 2, 5, 33)", c, tx))
+                await using (var cmd = Proc("dbo.WN_Bookings_SetEndedIfActive", c, tx))
                 {
                     cmd.Parameters.AddWithValue("@b", bookingId);
                     cmd.Parameters.AddWithValue("@u", Db(userId));

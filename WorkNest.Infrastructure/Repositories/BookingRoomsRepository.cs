@@ -9,7 +9,7 @@ using WorkNest.Application.Services.BookingSchedules;
 namespace WorkNest.Infrastructure.Repositories
 {
     /// <summary>
-    /// Rooms of a multi-room booking (scripts MRQ_03 to MRQ_14), plain SQL. <see cref="IsSetUpAsync"/> asks the catalog once (a yes is kept,
+    /// Rooms of a multi-room booking (scripts MRQ_03 to MRQ_14), through procedures (SQLMOVE_25). <see cref="IsSetUpAsync"/> asks the catalog once (a yes is kept,
     /// a no is re-checked every minute). Until it is true every read answers "single room" without touching the new columns.
     /// </summary>
     public sealed class BookingRoomsRepository : IBookingRoomsRepository
@@ -18,8 +18,6 @@ namespace WorkNest.Infrastructure.Repositories
         private static readonly TimeSpan RecheckEvery = TimeSpan.FromMinutes(1);
         private static volatile bool _setUp;
         private static long _lastCheckTicks;
-        private static volatile bool _roomCols;
-        private static long _lastRoomColsTicks;
 
         private readonly string _connectionString;
 
@@ -35,6 +33,8 @@ namespace WorkNest.Infrastructure.Repositories
             await c.OpenAsync(ct);
             return c;
         }
+
+        private static SqlCommand Proc(string name, SqlConnection c, SqlTransaction? tx = null) => new(name, c, tx) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
 
         public async Task<bool> IsSetUpAsync(CancellationToken ct = default)
         {
@@ -64,7 +64,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             if (!await IsSetUpAsync(ct)) return false;
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand("SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @Id AND DiscountMode IS NOT NULL) THEN 1 ELSE 0 END", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_Bookings_IsMultiRoom", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = bookingId;
             return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) == 1;
         }
@@ -73,8 +73,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             if (!await IsSetUpAsync(ct)) return false;
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand(@"SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BookingDetails d WITH (NOLOCK)
-                    JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid WHERE d.Id = @Id AND b.DiscountMode IS NOT NULL) THEN 1 ELSE 0 END", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_BookingDetails_IsMultiRoom", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = bookingDetailId;
             return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) == 1;
         }
@@ -90,9 +89,9 @@ namespace WorkNest.Infrastructure.Repositories
             var result = new Dictionary<int, BookingRoomsInfo>();
             if (bookingIds == null || bookingIds.Count == 0 || !await IsSetUpAsync(ct)) return result;
             await using var c = await OpenAsync(ct);
-            // Ids are ints, so the IN list is built inline (no injection surface).
-            string ids = string.Join(",", bookingIds.Distinct());
-            await using var cmd = new SqlCommand(RoomsOfBookingsSql(ids), c) { CommandTimeout = CommandTimeoutSeconds };
+            // Ids are ints: a comma list (dbo.WN_Bookings_GetRooms). A room's name and code fall back to the detail row's own.
+            await using var cmd = Proc("dbo.WN_Bookings_GetRooms", c);
+            cmd.Parameters.Add("@Ids", SqlDbType.VarChar, -1).Value = string.Join(",", bookingIds.Distinct());
             await using var r = await cmd.ExecuteReaderAsync(ct);
             var rooms = new Dictionary<int, List<BookingRoomDto>>();
             while (await r.ReadAsync(ct))
@@ -116,23 +115,11 @@ namespace WorkNest.Infrastructure.Repositories
             return result;
         }
 
-        /// <summary>The rooms of the given bookings (ids: a comma list of ints). A room's name and code fall back to the detail row's own.</summary>
-        public static string RoomsOfBookingsSql(string ids) => $@"SELECT b.Id, b.DiscountMode, b.DiscountPercent, d.Id, d.SpaceId, COALESCE(s.Name, d.SpaceName), COALESCE(s.Code, d.SpaceCode), d.Seats, d.MonthlyRent,
-                    d.DiscountType, d.DiscountValue, d.RoomStatus, d.RoomEndDate
-                FROM dbo.WN_Bookings b WITH (NOLOCK)
-                JOIN dbo.WN_BookingDetails d WITH (NOLOCK) ON d.BookingGuid = b.IdGUID
-                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = d.SpaceId
-                WHERE b.Id IN ({ids}) AND b.DiscountMode IS NOT NULL AND d.SpaceId IS NOT NULL AND ISNULL(d.IsDeleted, 0) = 0
-                ORDER BY b.Id, d.Id";
-
         public async Task<bool> IsHeldAsExtraRoomAsync(int spaceId, DateTime from, DateTime to, int? exceptBookingId, CancellationToken ct = default)
         {
             if (!await IsSetUpAsync(ct)) return false;
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand(@"SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Bookings b WITH (NOLOCK)
-                    JOIN dbo.WN_BookingRooms(NULL) br ON br.BookingId = b.Id
-                    WHERE br.SpaceId = @s AND br.SpaceId <> b.SpaceId AND b.IsDeleted = 0 AND b.BookingStatusId IN (1, 2, 5, 33)
-                      AND @from < br.EndDate AND @to > br.StartDate AND (@except IS NULL OR b.Id <> @except)) THEN 1 ELSE 0 END", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_BookingRooms_IsHeldAsExtraRoom", c);
             cmd.Parameters.Add("@s", SqlDbType.Int).Value = spaceId;
             cmd.Parameters.Add("@from", SqlDbType.DateTime2).Value = from;
             cmd.Parameters.Add("@to", SqlDbType.DateTime2).Value = to;
@@ -142,24 +129,10 @@ namespace WorkNest.Infrastructure.Repositories
 
         // ---- statics for DbRepository (open connection) ------------------------------------------------------------------------
 
-        /// <summary>True when WN_BookingDetails.SpaceId exists (MRQ_03). A yes is kept, a no is re-checked every minute.</summary>
-        public static async Task<bool> HasRoomColumnsAsync(SqlConnection c, CancellationToken ct = default)
-        {
-            if (_roomCols) return true;
-            long last = Interlocked.Read(ref _lastRoomColsTicks);
-            if (last != 0 && DateTime.UtcNow.Ticks - last < RecheckEvery.Ticks) return false;
-            await using var cmd = new SqlCommand("SELECT CASE WHEN COL_LENGTH(N'dbo.WN_BookingDetails', N'SpaceId') IS NOT NULL THEN 1 ELSE 0 END", c) { CommandTimeout = CommandTimeoutSeconds };
-            bool ok = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) == 1;
-            if (ok) _roomCols = true; else Interlocked.Exchange(ref _lastRoomColsTicks, DateTime.UtcNow.Ticks);
-            return ok;
-        }
-
-        /// <summary>True when the quotation has a DiscountMode. The column is checked in its own query first: a batch naming a missing column fails to compile.</summary>
+        /// <summary>True when the quotation has a DiscountMode (dbo.WN_Quotations_GetDiscountMode).</summary>
         public static async Task<bool> IsMultiRoomQuotationAsync(SqlConnection c, int quotationId, CancellationToken ct = default)
         {
-            await using (var has = new SqlCommand("SELECT CASE WHEN COL_LENGTH(N'dbo.WN_Quotations', N'DiscountMode') IS NOT NULL THEN 1 ELSE 0 END", c) { CommandTimeout = CommandTimeoutSeconds })
-                if (Convert.ToInt32(await has.ExecuteScalarAsync(ct)) != 1) return false;
-            await using var cmd = new SqlCommand("SELECT DiscountMode FROM dbo.WN_Quotations WITH (NOLOCK) WHERE Id = @Id", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_Quotations_GetDiscountMode", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             var v = await cmd.ExecuteScalarAsync(ct);
             return v != null && v is not DBNull;
@@ -172,9 +145,8 @@ namespace WorkNest.Infrastructure.Repositories
         /// </summary>
         public static async Task RemoveOfferFromRoomRowsAsync(SqlConnection c, int bookingId, decimal fullDeposit, CancellationToken ct = default)
         {
-            if (!await RentScheduleRepository.HasOfferColumnAsync(c, null, ct)) return;
             var rows = new List<(int DetailId, int RowNo, decimal Rent, string Type, decimal Value, decimal Tax, decimal Deposit)>();
-            await using (var cmd = new SqlCommand("SELECT BookingDetailId, RowNo, MonthlyRent, DiscountType, DiscountValue, Tax, ISNULL(SecurityDeposit, 0) FROM dbo.WN_BookingRoomSchedule WHERE BookingId = @b ORDER BY BookingDetailId, RowNo", c) { CommandTimeout = CommandTimeoutSeconds })
+            await using (var cmd = Proc("dbo.WN_BookingRoomSchedule_GetRowsForOfferRemoval", c))
             {
                 cmd.Parameters.AddWithValue("@b", bookingId);
                 await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -204,8 +176,7 @@ namespace WorkNest.Infrastructure.Repositories
                     decimal manual = type == BookingScheduleMath.Percentage ? BookingScheduleMath.Round2(x.Rent * Math.Min(v, 100m) / 100m) : BookingScheduleMath.Round2(Math.Min(v, x.Rent));
                     decimal after = BookingScheduleMath.Round2(x.Rent - manual);
                     decimal dep = deposits[i];
-                    await using var upd = new SqlCommand(@"UPDATE dbo.WN_BookingRoomSchedule SET DiscountAmount = @DA, RentAfterDiscount = @RAD, OfferDiscount = NULL,
-                            SecurityDeposit = @SD, Total = @Tot WHERE BookingDetailId = @d AND RowNo = @n", c) { CommandTimeout = CommandTimeoutSeconds };
+                    await using var upd = Proc("dbo.WN_BookingRoomSchedule_RemoveOffer", c);
                     upd.Parameters.AddWithValue("@d", x.DetailId);
                     upd.Parameters.AddWithValue("@n", x.RowNo);
                     upd.Parameters.Add("@DA", SqlDbType.Decimal).Value = manual;

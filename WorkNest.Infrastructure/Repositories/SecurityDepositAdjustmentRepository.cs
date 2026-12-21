@@ -69,11 +69,8 @@ namespace WorkNest.Infrastructure.Repositories
                 if (auditUserId.HasValue)
                 {
                     // The audit triggers read these (as DbRepository.Open() sets them).
-                    await using var ctx = new SqlCommand(
-                        "EXEC sp_set_session_context N'AppUserId', @U; EXEC sp_set_session_context N'SourceApp', N'WebAPI'; " +
-                        "DECLARE @E NVARCHAR(256) = (SELECT Email FROM dbo.WN_Users WITH (NOLOCK) WHERE Id = @U); " +
-                        "IF @E IS NOT NULL EXEC sp_set_session_context N'AppUserEmail', @E;", conn);
-                    ctx.Parameters.Add("@U", SqlDbType.Int).Value = auditUserId.Value;
+                    await using var ctx = new SqlCommand("dbo.WN_SessionContext_SetForUser", conn) { CommandType = CommandType.StoredProcedure };
+                    ctx.Parameters.Add("@UserId", SqlDbType.Int).Value = auditUserId.Value;
                     await ctx.ExecuteNonQueryAsync();
                 }
 

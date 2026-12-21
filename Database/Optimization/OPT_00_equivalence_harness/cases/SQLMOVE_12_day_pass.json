@@ -1,0 +1,814 @@
+// SQLMOVE_12 (Database/Optimization/SQLMOVE_12_day_pass.sql): DayPassRepository. old = the SQL the C# sends today, new = the
+// procedure. Each side runs in its own transaction, always rolled back. SAC400 has no day passes, so "seed" inserts five sample
+// passes and their history (fixed ids 990001-990005, on real bookings, invoices and receipts) inside each side's transaction.
+// ListAsync: the C# runs the page and the totals as two commands with the same parameters; old runs both, new is one procedure.
+// Values are never printed.
+{
+  "cases": [
+    {
+      "name": "DayPassRepository.GetSpaceInfoAsync: WN_DayPass_GetSpaceInfo",
+      "old": {
+        "sql": "\n                SELECT s.Id, s.Name, ISNULL(NULLIF(s.Capacity, 0), 1) AS Capacity, s.IsActive, s.LocationId, l.Name AS LocationName, sc.Code AS Category,\n                       ISNULL(tax.TaxPercentage, 0) AS TaxPercent\n                FROM dbo.WN_Spaces s WITH (NOLOCK)\n                JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n                JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n                JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId\n                OUTER APPLY (SELECT TOP 1 t.TaxPercentage FROM dbo.WN_Tax t WITH (NOLOCK)\n                              WHERE t.ProvinceId = l.ProvinceId AND t.StartDate <= @today AND (t.EndDate IS NULL OR t.EndDate > @today)\n                              ORDER BY t.StartDate DESC) tax\n                WHERE s.Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPass_GetSpaceInfo"
+      },
+      "params": {
+        "id": "Int",
+        "today": "Date"
+      },
+      "paramSql": "SELECT x.s AS id, d.today FROM (SELECT * FROM (SELECT TOP 5 Id AS s FROM dbo.WN_Spaces ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 3 Id FROM dbo.WN_Spaces ORDER BY Id) b UNION ALL SELECT -1) x CROSS JOIN (SELECT CAST('2026-12-21' AS DATE) AS today UNION ALL SELECT CAST('2019-01-01' AS DATE)) d"
+    },
+    {
+      "name": "DayPassRepository.ReadCustomerAsync: WN_DayPass_GetCustomer",
+      "old": {
+        "sql": "SELECT TOP 1 c.Id, c.Code, LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))) AS FullName, c.Company, c.Email, c.PhoneNumber, c.CnicOrPassport\n                FROM dbo.WN_Customers c WITH (NOLOCK) WHERE c.Code = @c AND c.IsActive = 1"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPass_GetCustomer"
+      },
+      "params": {
+        "c": "NVarChar(4000)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Code AS c FROM dbo.WN_Customers WHERE IsActive = 1 AND Code IS NOT NULL ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Code FROM dbo.WN_Customers WHERE IsActive = 0 AND Code IS NOT NULL ORDER BY Id DESC) b UNION ALL SELECT N'WN00103' UNION ALL SELECT N' wn00003' UNION ALL SELECT N'NOPE'"
+    },
+    {
+      "name": "DayPassRepository.FindConflictAsync: WN_DayPass_FindCustomerConflict",
+      "old": {
+        "sql": "\n                SELECT TOP 1 c.Code, CASE WHEN LOWER(LTRIM(RTRIM(c.Email))) = LOWER(@e) THEN 1 ELSE 2 END AS Why\n                FROM dbo.WN_Customers c WITH (NOLOCK)\n                WHERE LOWER(LTRIM(RTRIM(c.Email))) = LOWER(@e)\n                   OR (@n <> '' AND REPLACE(REPLACE(ISNULL(c.CnicOrPassport, ''), '-', ''), ' ', '') = @n)\n                ORDER BY 2"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPass_FindCustomerConflict"
+      },
+      "params": {
+        "e": "NVarChar(4000)",
+        "n": "NVarChar(4000)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 3 UPPER(LTRIM(RTRIM(Email))) AS e, N'' AS n FROM dbo.WN_Customers WHERE Email <> '' ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 3 N'nobody@example.invalid' AS e, REPLACE(REPLACE(CnicOrPassport, '-', ''), ' ', '') AS n FROM dbo.WN_Customers WHERE ISNULL(CnicOrPassport, '') <> '' ORDER BY Id DESC) b UNION ALL SELECT * FROM (SELECT TOP 2 LTRIM(RTRIM(Email)) AS e, REPLACE(REPLACE(CnicOrPassport, '-', ''), ' ', '') AS n FROM dbo.WN_Customers WHERE ISNULL(CnicOrPassport, '') <> '' AND Email <> '' ORDER BY Id) c UNION ALL SELECT N'nobody@example.invalid', N'' UNION ALL SELECT N'nobody@example.invalid', N'0000000000000'"
+    },
+    {
+      "name": "DayPassRepository.IsBankAccountForLocationAsync: WN_DayPass_IsBankAccountForLocation",
+      "old": {
+        "sql": "\n                SELECT CASE WHEN EXISTS (\n                    SELECT 1 FROM dbo.AccountsCOA a WITH (NOLOCK)\n                    JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = @loc\n                    WHERE a.Id = @a\n                      AND (a.CompanyId = l.CompanyId OR a.IsForAllCompanies = 1 OR a.CompanyId IS NULL)\n                      AND ISNULL(a.ActiveStatus, 1) = 1 AND a.Description NOT LIKE '%DONATION%'\n                      AND (a.AccountNature IN ('Bank Account', 'Bank Credit Card Account') OR a.Description LIKE '%Bank%' OR a.AccountsCategoryId = 21)\n                      AND ISNULL(a.AccountNature, '') NOT IN ('Cash in Hand', 'Petty Cash')\n                      AND a.Description NOT IN ('CASH IN HAND', 'CASH')\n                ) THEN 1 ELSE 0 END"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPass_IsBankAccountForLocation"
+      },
+      "params": {
+        "a": "Int",
+        "loc": "Int"
+      },
+      "maxSets": 30,
+      "paramSql": "SELECT x.a, l.loc FROM (SELECT * FROM (SELECT TOP 4 Id AS a FROM dbo.AccountsCOA WHERE AccountNature IN ('Bank Account', 'Bank Credit Card Account') OR Description LIKE '%Bank%' ORDER BY Id) p UNION ALL SELECT * FROM (SELECT TOP 2 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Cash in Hand' ORDER BY Id) q UNION ALL SELECT -1) x CROSS JOIN (SELECT * FROM (SELECT TOP 3 Id AS loc FROM dbo.WN_Locations ORDER BY Id) z UNION ALL SELECT -1) l"
+    },
+    {
+      "name": "DayPassRepository.ResolveActorAsync: WN_Users_ResolveActorByEmail",
+      "old": {
+        "sql": "SELECT TOP 1 Id, ISNULL(NULLIF(Name, ''), Email) AS Name FROM dbo.WN_Users WITH (NOLOCK) WHERE LOWER(LTRIM(RTRIM(Email))) = LOWER(@e) ORDER BY IsActive DESC, Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Users_ResolveActorByEmail"
+      },
+      "params": {
+        "e": "NVarChar(4000)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 LTRIM(RTRIM(Email)) AS e FROM dbo.WN_Users WHERE Email IS NOT NULL ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 UPPER(LTRIM(RTRIM(Email))) AS e FROM dbo.WN_Users WHERE Email IS NOT NULL ORDER BY Id) b UNION ALL SELECT N'not-a-user@example.invalid'"
+    },
+    {
+      "name": "DayPassRepository.CreateAsync (one sale per space): WN_DayPass_LockSpace",
+      "old": {
+        "sql": "DECLARE @rc INT; EXEC @rc = sys.sp_getapplock @Resource = @res, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 15000; SELECT @rc;"
+      },
+      "new": {
+        "sql": "EXEC dbo.WN_DayPass_LockSpace @SpaceId = @SpaceId;"
+      },
+      "params": {
+        "res": "NVarChar(4000)",
+        "SpaceId": "Int"
+      },
+      "paramSql": "SELECT TOP 5 N'WN_DayPass_Space_' + CAST(Id AS NVARCHAR(12)) AS res, Id AS SpaceId FROM dbo.WN_Spaces ORDER BY Id DESC"
+    },
+    {
+      "name": "DayPassRepository.CreateAsync (range lock): WN_DayPass_LockBookingRange",
+      "old": {
+        "sql": "SELECT COUNT(*) FROM dbo.WN_Bookings WITH (UPDLOCK, HOLDLOCK) WHERE SpaceId = @s AND IsDeleted = 0 AND BookingStatusId IN (1, 2, 5, 33) AND @bs < EndOn AND @be > StartOn"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPass_LockBookingRange"
+      },
+      "params": {
+        "s": "Int",
+        "bs": "DateTime2",
+        "be": "DateTime2"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 5 SpaceId AS s, CAST(StartOn AS DATETIME2) AS bs, CAST(DATEADD(DAY, 1, StartOn) AS DATETIME2) AS be FROM dbo.WN_Bookings WHERE IsDeleted = 0 AND BookingStatusId IN (1, 2, 5, 33) AND StartOn IS NOT NULL ORDER BY Id DESC) a UNION ALL SELECT 73, CAST('2026-12-22 08:00' AS DATETIME2), CAST('2026-12-23 00:00' AS DATETIME2) UNION ALL SELECT -1, CAST('2026-12-22' AS DATETIME2), CAST('2026-12-23' AS DATETIME2)"
+    },
+    {
+      "name": "DayPassRepository.CreateAsync (chosen customer): WN_DayPass_GetCustomerForCreate",
+      "old": {
+        "sql": "SELECT TOP 1 c.Id, c.Code, LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))) AS FullName, c.Email, c.PhoneNumber, c.Company\n                        FROM dbo.WN_Customers c WHERE c.Code = @c AND c.IsActive = 1"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPass_GetCustomerForCreate"
+      },
+      "params": {
+        "c": "NVarChar(4000)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Code AS c FROM dbo.WN_Customers WHERE IsActive = 1 AND Code IS NOT NULL ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Code FROM dbo.WN_Customers WHERE IsActive = 0 AND Code IS NOT NULL ORDER BY Id DESC) b UNION ALL SELECT N'WN00103' UNION ALL SELECT N' wn00003' UNION ALL SELECT N'NOPE'"
+    },
+    {
+      "name": "DayPassRepository.CreateAsync (walk-in code): WN_Customers_GetCodeById",
+      "old": {
+        "sql": "SELECT Code FROM dbo.WN_Customers WHERE Id = @i"
+      },
+      "new": {
+        "proc": "dbo.WN_Customers_GetCodeById"
+      },
+      "params": {
+        "i": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 5 Id AS i FROM dbo.WN_Customers ORDER BY Id DESC) a UNION ALL SELECT -1"
+    },
+    {
+      "name": "DayPassRepository.CreateAsync (detail names): WN_Spaces_GetNameCodeCategoryLabel",
+      "old": {
+        "sql": "SELECT s.Name, s.Code, sc.Label FROM dbo.WN_Spaces s JOIN dbo.WN_SpaceTypes st ON st.Id = s.SpaceTypeId JOIN dbo.WN_SpaceCategories sc ON sc.Id = st.CategoryId WHERE s.Id = @s"
+      },
+      "new": {
+        "proc": "dbo.WN_Spaces_GetNameCodeCategoryLabel"
+      },
+      "params": {
+        "s": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 5 Id AS s FROM dbo.WN_Spaces ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Id FROM dbo.WN_Spaces ORDER BY Id) b UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DayPassRepository.CreateAsync (the pass row): WN_DayPasses_Insert",
+      "old": {
+        "sql": "\n                    INSERT INTO dbo.WN_DayPasses (BookingId, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n                        SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, Note, Status, CreatedById, CreatedAt)\n                    VALUES (@b, @date, @w, @sa, @ea, @loc, @s, @cc, @u, @whole, @seats, @pm, @unit, @sub, @at, @tp, @tax, @tot, @am, @pay, @acc, @ref, @note, 'Active', @by,\n                        CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0)));\n                    SELECT CAST(SCOPE_IDENTITY() AS INT);"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_Insert"
+      },
+      "params": {
+        "b": "Int",
+        "date": "Date",
+        "w": "NVarChar(4000)",
+        "sa": "DateTime2",
+        "ea": "DateTime2",
+        "loc": "Int",
+        "s": "Int",
+        "cc": "NVarChar(4000)",
+        "u": "Int",
+        "whole": "Bit",
+        "seats": "Int",
+        "pm": "NVarChar(4000)",
+        "unit": "Decimal",
+        "sub": "Decimal",
+        "at": "Bit",
+        "tp": "Decimal",
+        "tax": "Decimal",
+        "tot": "Decimal",
+        "am": "NVarChar(4000)",
+        "pay": "NVarChar(4000)",
+        "acc": "Int",
+        "ref": "NVarChar(4000)",
+        "note": "NVarChar(4000)",
+        "by": "Int"
+      },
+      "ignoreColumns": [
+        ""
+      ],
+      "snapshot": "SELECT BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice, SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, Note, Status, CreatedById, CASE WHEN DATEDIFF(SECOND, CreatedAt, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0))) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedNow, CASE WHEN Id = IDENT_CURRENT('dbo.WN_DayPasses') THEN 1 ELSE 0 END AS IsNewest FROM dbo.WN_DayPasses WHERE BookingId = @b",
+      "paramSql": "SELECT 845 AS b, CAST('2026-12-22' AS DATE) AS date, N'full' AS w, CAST('2026-12-22 08:00' AS DATETIME2) AS sa, CAST('2026-12-23 00:00' AS DATETIME2) AS ea, 1 AS loc, 73 AS s, N'WN00103' AS cc, 106 AS u, CAST(1 AS BIT) AS whole, 2 AS seats, N'total' AS pm, CAST(5000 AS DECIMAL(28,6)) AS unit, CAST(5000 AS DECIMAL(28,6)) AS sub, CAST(1 AS BIT) AS at, CAST(16 AS DECIMAL(28,6)) AS tp, CAST(800 AS DECIMAL(28,6)) AS tax, CAST(5800 AS DECIMAL(28,6)) AS tot, N'reception' AS am, N'cash' AS pay, NULL AS acc, NULL AS ref, NULL AS note, 1 AS [by] UNION ALL SELECT 584 AS b, CAST('2026-12-22' AS DATE) AS date, N'morning' AS w, CAST('2026-12-22 08:00' AS DATETIME2) AS sa, CAST('2026-12-23 00:00' AS DATETIME2) AS ea, 1 AS loc, 73 AS s, N'WN00103' AS cc, 106 AS u, CAST(1 AS BIT) AS whole, 2 AS seats, N'perSeat' AS pm, CAST(1500.555 AS DECIMAL(28,6)) AS unit, CAST(3001.115 AS DECIMAL(28,6)) AS sub, CAST(1 AS BIT) AS at, CAST(16.12345 AS DECIMAL(28,6)) AS tp, CAST(480.185 AS DECIMAL(28,6)) AS tax, CAST(3481.295 AS DECIMAL(28,6)) AS tot, N'cnic' AS am, N'bank' AS pay, (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id) AS acc, N'BANK-REF-7' AS ref, N'a note' AS note, 1 AS [by] UNION ALL SELECT 568 AS b, CAST('2026-12-22' AS DATE) AS date, N'weekly' AS w, CAST('2026-12-22 08:00' AS DATETIME2) AS sa, CAST('2026-12-23 00:00' AS DATETIME2) AS ea, 1 AS loc, 73 AS s, N'WN00103' AS cc, 106 AS u, CAST(1 AS BIT) AS whole, 2 AS seats, N'total' AS pm, CAST(1 AS DECIMAL(28,6)) AS unit, CAST(1 AS DECIMAL(28,6)) AS sub, CAST(1 AS BIT) AS at, CAST(0 AS DECIMAL(28,6)) AS tp, CAST(0 AS DECIMAL(28,6)) AS tax, CAST(1 AS DECIMAL(28,6)) AS tot, N'reception' AS am, N'cash' AS pay, NULL AS acc, NULL AS ref, NULL AS note, 1 AS [by] UNION ALL SELECT 583 AS b, CAST('2026-12-22' AS DATE) AS date, N'evening' AS w, CAST('2026-12-22 08:00' AS DATETIME2) AS sa, CAST('2026-12-23 00:00' AS DATETIME2) AS ea, 1 AS loc, 73 AS s, N'WN00103' AS cc, 106 AS u, CAST(1 AS BIT) AS whole, 2 AS seats, N'total' AS pm, CAST(1 AS DECIMAL(28,6)) AS unit, CAST(1 AS DECIMAL(28,6)) AS sub, CAST(1 AS BIT) AS at, CAST(0 AS DECIMAL(28,6)) AS tp, CAST(0 AS DECIMAL(28,6)) AS tax, CAST(1 AS DECIMAL(28,6)) AS tot, N'reception' AS am, N'cash' AS pay, NULL AS acc, REPLICATE(N'x', 250) AS ref, NULL AS note, 1 AS [by]"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.CreateAsync (pass number): WN_DayPasses_SetPassNumber",
+      "old": {
+        "sql": "UPDATE dbo.WN_DayPasses SET PassNumber = @n WHERE Id = @i"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_SetPassNumber"
+      },
+      "params": {
+        "n": "NVarChar(4000)",
+        "i": "Int"
+      },
+      "snapshot": "SELECT Id, PassNumber FROM dbo.WN_DayPasses WHERE Id >= 990001 ORDER BY Id",
+      "paramSql": "SELECT N'DP-00123' AS n, 990005 AS i UNION ALL SELECT N'DP-99', 990001 UNION ALL SELECT N'DP-1', -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DayPassRepository.CreateAsync (approve the invoice): WN_Invoices_ApproveWithLocation",
+      "old": {
+        "sql": "UPDATE dbo.WN_Invoices SET ApprovalStatus = N'Approved', ApprovedAt = SYSUTCDATETIME(), ApprovedBy = @u, LocationId = @loc WHERE Id = @i"
+      },
+      "new": {
+        "proc": "dbo.WN_Invoices_ApproveWithLocation"
+      },
+      "params": {
+        "u": "Int",
+        "loc": "Int",
+        "i": "Int"
+      },
+      "snapshot": "SELECT Id, ApprovalStatus, ApprovedBy, LocationId, CASE WHEN DATEDIFF(SECOND, ApprovedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS ApprovedNow FROM dbo.WN_Invoices WHERE Id = @i; SELECT Operation, RecordId, JSON_VALUE(OldValues, '$.ApprovalStatus') AS OldStatus, JSON_VALUE(NewValues, '$.ApprovalStatus') AS NewStatus, JSON_VALUE(NewValues, '$.LocationId') AS NewLoc FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Invoices' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 3 1 AS u, 2 AS loc, Id AS i FROM dbo.WN_Invoices WHERE ISNULL(ApprovalStatus, '') <> 'Approved' ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 1 3 AS u, 1 AS loc, Id AS i FROM dbo.WN_Invoices WHERE ApprovalStatus = 'Approved' ORDER BY Id DESC) b UNION ALL SELECT 1, 1, -1"
+    },
+    {
+      "name": "DayPassRepository.CreateAsync (the receipt written): WN_FeeReceipts_GetLatestActiveIdByInvoice",
+      "old": {
+        "sql": "SELECT TOP 1 Id FROM dbo.WN_FeeReceipts WHERE InvoiceIdGUID = @g AND ISNULL(Status, 1) = 1 ORDER BY Id DESC"
+      },
+      "new": {
+        "proc": "dbo.WN_FeeReceipts_GetLatestActiveIdByInvoice"
+      },
+      "params": {
+        "g": "UniqueIdentifier"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 InvoiceIdGUID AS g FROM dbo.WN_FeeReceipts WHERE InvoiceIdGUID IS NOT NULL GROUP BY InvoiceIdGUID ORDER BY COUNT(*) DESC, MAX(Id) DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 InvoiceIdGUID FROM dbo.WN_FeeReceipts WHERE ISNULL(Status, 1) <> 1 AND InvoiceIdGUID IS NOT NULL ORDER BY Id DESC) b UNION ALL SELECT * FROM (SELECT TOP 1 PublicId FROM dbo.WN_Invoices i WHERE NOT EXISTS (SELECT 1 FROM dbo.WN_FeeReceipts f WHERE f.InvoiceIdGUID = i.PublicId) ORDER BY Id DESC) c"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.CreateAsync (invoice and receipt on the pass): WN_DayPasses_SetInvoiceReceipt",
+      "old": {
+        "sql": "UPDATE dbo.WN_DayPasses SET InvoiceId = @i, ReceiptId = @r WHERE Id = @p"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_SetInvoiceReceipt"
+      },
+      "params": {
+        "i": "Int",
+        "r": "Int",
+        "p": "Int"
+      },
+      "snapshot": "SELECT Id, InvoiceId, ReceiptId FROM dbo.WN_DayPasses WHERE Id >= 990001 ORDER BY Id",
+      "paramSql": "SELECT 1548 AS i, 136 AS r, 990001 AS p UNION ALL SELECT 590, 97, 990004 UNION ALL SELECT 1, 1, -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.HistoryAsync: WN_DayPassHistory_Insert",
+      "old": {
+        "sql": "INSERT INTO dbo.WN_DayPassHistory (DayPassId, At, ByUserId, ByName, Action, Note)\n                VALUES (@p, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0)), @u,\n                COALESCE(@n, (SELECT TOP 1 ISNULL(NULLIF(Name, ''), Email) FROM dbo.WN_Users WHERE Id = @u)), @a, @note)"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPassHistory_Insert"
+      },
+      "params": {
+        "p": "Int",
+        "u": "Int",
+        "n": "NVarChar(4000)",
+        "a": "NVarChar(4000)",
+        "note": "NVarChar(4000)"
+      },
+      "snapshot": "SELECT DayPassId, ByUserId, ByName, Action, Note, CASE WHEN DATEDIFF(SECOND, At, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0))) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS AtNow FROM dbo.WN_DayPassHistory WHERE DayPassId >= 990001 ORDER BY Id",
+      "paramSql": "SELECT 990001 AS p, 1 AS u, CAST(NULL AS NVARCHAR(4000)) AS n, N'Created' AS a, N'Desk 4, 2026-12-01, Full day' AS note UNION ALL SELECT 990002, 3, N'Front desk', N'Cancelled', N'reason' UNION ALL SELECT 990003, NULL, N'System', N'AccessRemoved', NULL UNION ALL SELECT 990004, NULL, NULL, N'AccessGiven', NULL UNION ALL SELECT 990005, 999999999, NULL, N'Note', N'' UNION ALL SELECT 990001, 1, NULL, REPLICATE(N'A', 40), NULL UNION ALL SELECT -1, 1, NULL, N'Created', NULL"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.GetAsync (the pass): WN_DayPasses_GetById",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE dp.Id = @id"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetById"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT 990001 AS id UNION ALL SELECT 990002 UNION ALL SELECT 990003 UNION ALL SELECT 990004 UNION ALL SELECT 990005 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.GetAsync (history): WN_DayPassHistory_GetByPass",
+      "old": {
+        "sql": "SELECT At, ISNULL(ByName, N'System') AS ByName, Action, Note FROM dbo.WN_DayPassHistory WITH (NOLOCK) WHERE DayPassId = @id ORDER BY At, Id"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPassHistory_GetByPass"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT 990001 AS id UNION ALL SELECT 990002 UNION ALL SELECT 990003 UNION ALL SELECT 990004 UNION ALL SELECT 990005 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (no filter): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1;"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 50 AS take"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (dates): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 AND dp.PassDate >= @from AND dp.PassDate <= @to ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1 AND dp.PassDate >= @from AND dp.PassDate <= @to;"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 50 AS take, CAST('2026-12-01' AS DATE) AS [from], CAST('2026-12-20' AS DATE) AS [to]"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (from only): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 AND dp.PassDate >= @from ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1 AND dp.PassDate >= @from;"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 50 AS take, CAST('2026-12-20' AS DATE) AS [from]"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (location): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 AND dp.LocationId = @loc ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1 AND dp.LocationId = @loc;"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 50 AS take, 2 AS loc"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (allowed locations 1): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 AND dp.LocationId IN ({Locs}) ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1 AND dp.LocationId IN ({Locs});"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 50 AS take, '1' AS Locs"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (allowed locations 1,2): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 AND dp.LocationId IN ({Locs}) ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1 AND dp.LocationId IN ({Locs});"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 50 AS take, '1,2' AS Locs"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (allowed locations none): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 AND dp.LocationId IN ({Locs}) ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1 AND dp.LocationId IN ({Locs});"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 50 AS take, '-1' AS Locs"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (status active): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 AND dp.Status <> 'Cancelled' AND dp.EndsAt > @now ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1 AND dp.Status <> 'Cancelled' AND dp.EndsAt > @now;"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 50 AS take, 'active' AS Status"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (status used): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 AND dp.Status <> 'Cancelled' AND dp.EndsAt <= @now ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1 AND dp.Status <> 'Cancelled' AND dp.EndsAt <= @now;"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 50 AS take, 'used' AS Status"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (status cancelled): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 AND dp.Status = 'Cancelled' ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1 AND dp.Status = 'Cancelled';"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 50 AS take, 'cancelled' AS Status"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (search pass number): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 AND (dp.PassNumber LIKE @q OR dp.CustomerCode LIKE @q OR s.Name LIKE @q OR c.FirstName LIKE @q OR c.LastName LIKE @q OR c.Company LIKE @q OR c.Email LIKE @q OR c.PhoneNumber LIKE @q OR i.InvoiceNumber LIKE @q OR fr.Code LIKE @q) ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1 AND (dp.PassNumber LIKE @q OR dp.CustomerCode LIKE @q OR s.Name LIKE @q OR c.FirstName LIKE @q OR c.LastName LIKE @q OR c.Company LIKE @q OR c.Email LIKE @q OR c.PhoneNumber LIKE @q OR i.InvoiceNumber LIKE @q OR fr.Code LIKE @q);"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 50 AS take, N'%DP-99000%' AS q"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (search customer code): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 AND (dp.PassNumber LIKE @q OR dp.CustomerCode LIKE @q OR s.Name LIKE @q OR c.FirstName LIKE @q OR c.LastName LIKE @q OR c.Company LIKE @q OR c.Email LIKE @q OR c.PhoneNumber LIKE @q OR i.InvoiceNumber LIKE @q OR fr.Code LIKE @q) ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1 AND (dp.PassNumber LIKE @q OR dp.CustomerCode LIKE @q OR s.Name LIKE @q OR c.FirstName LIKE @q OR c.LastName LIKE @q OR c.Company LIKE @q OR c.Email LIKE @q OR c.PhoneNumber LIKE @q OR i.InvoiceNumber LIKE @q OR fr.Code LIKE @q);"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 50 AS take, N'%WN00003%' AS q"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (search no match): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 AND (dp.PassNumber LIKE @q OR dp.CustomerCode LIKE @q OR s.Name LIKE @q OR c.FirstName LIKE @q OR c.LastName LIKE @q OR c.Company LIKE @q OR c.Email LIKE @q OR c.PhoneNumber LIKE @q OR i.InvoiceNumber LIKE @q OR fr.Code LIKE @q) ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1 AND (dp.PassNumber LIKE @q OR dp.CustomerCode LIKE @q OR s.Name LIKE @q OR c.FirstName LIKE @q OR c.LastName LIKE @q OR c.Company LIKE @q OR c.Email LIKE @q OR c.PhoneNumber LIKE @q OR i.InvoiceNumber LIKE @q OR fr.Code LIKE @q);"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 50 AS take, N'%zz-no-match-zz%' AS q"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (page 2): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1;"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 2 AS skip, 2 AS take"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.ListAsync (everything at once): WN_DayPasses_GetList",
+      "old": {
+        "sql": "\n            SELECT dp.Id, dp.BookingId, dp.PassNumber, dp.Status, dp.PassDate, dp.Window, dp.StartsAt, dp.EndsAt, dp.LocationId, l.Name AS LocationName,\n                   dp.SpaceId, s.Name AS SpaceName, sc.Code AS CategoryCode, dp.WholeSpace, dp.Seats, dp.CustomerCode,\n                   ISNULL(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company) AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone,\n                   dp.PriceMode, dp.UnitPrice, dp.SubTotal, dp.TaxPercent, dp.Tax, dp.Total, dp.PaymentMethod, ac.Description AS BankAccountName, dp.PaymentReference,\n                   dp.InvoiceId, i.InvoiceNumber, dp.ReceiptId, fr.Code AS ReceiptNumber, dp.AccessMode,\n                   cu.Name AS CreatedByName, dp.CreatedAt, xu.Name AS CancelledByName, dp.CancelledAt, dp.CancelReason\n            FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n            JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n            JOIN dbo.WN_SpaceTypes st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n            JOIN dbo.WN_SpaceCategories sc WITH (NOLOCK) ON sc.Id = st.CategoryId\n            JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = dp.LocationId\n            OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n            LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n            LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId\n            LEFT JOIN dbo.AccountsCOA ac WITH (NOLOCK) ON ac.Id = dp.PaymentAccountId\n            LEFT JOIN dbo.WN_Users cu WITH (NOLOCK) ON cu.Id = dp.CreatedById\n            LEFT JOIN dbo.WN_Users xu WITH (NOLOCK) ON xu.Id = dp.CancelledById WHERE 1 = 1 AND dp.PassDate >= @from AND dp.PassDate <= @to AND dp.LocationId = @loc AND dp.LocationId IN ({Locs}) AND dp.Status <> 'Cancelled' AND dp.EndsAt > @now AND (dp.PassNumber LIKE @q OR dp.CustomerCode LIKE @q OR s.Name LIKE @q OR c.FirstName LIKE @q OR c.LastName LIKE @q OR c.Company LIKE @q OR c.Email LIKE @q OR c.PhoneNumber LIKE @q OR i.InvoiceNumber LIKE @q OR fr.Code LIKE @q) ORDER BY dp.PassDate DESC, dp.Id DESC OFFSET @skip ROWS FETCH NEXT @take ROWS ONLY;\nSELECT COUNT(*) AS N, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.SubTotal END), 0) AS Sub,\n                    ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Tax END), 0) AS Tax, ISNULL(SUM(CASE WHEN dp.Status = 'Cancelled' THEN 0 ELSE dp.Total END), 0) AS Tot\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = dp.SpaceId\n                OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_Customers c0 WITH (NOLOCK) WHERE c0.Code = dp.CustomerCode ORDER BY c0.Id) c\n                LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = dp.InvoiceId\n                LEFT JOIN dbo.WN_FeeReceipts fr WITH (NOLOCK) ON fr.Id = dp.ReceiptId WHERE 1 = 1 AND dp.PassDate >= @from AND dp.PassDate <= @to AND dp.LocationId = @loc AND dp.LocationId IN ({Locs}) AND dp.Status <> 'Cancelled' AND dp.EndsAt > @now AND (dp.PassNumber LIKE @q OR dp.CustomerCode LIKE @q OR s.Name LIKE @q OR c.FirstName LIKE @q OR c.LastName LIKE @q OR c.Company LIKE @q OR c.Email LIKE @q OR c.PhoneNumber LIKE @q OR i.InvoiceNumber LIKE @q OR fr.Code LIKE @q);"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetList"
+      },
+      "params": {
+        "from": "Date",
+        "to": "Date",
+        "loc": "Int",
+        "Locs": "VarChar(MAX)",
+        "Status": "VarChar(10)",
+        "now": "DateTime2",
+        "q": "NVarChar(4000)",
+        "skip": "Int",
+        "take": "Int"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now, 0 AS skip, 10 AS take, CAST('2026-12-01' AS DATE) AS [from], CAST('2027-12-31' AS DATE) AS [to], 1 AS loc, '1,2' AS Locs, 'active' AS Status, N'%DP%' AS q"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.CancelAsync (lock the pass): WN_DayPasses_GetForCancel",
+      "old": {
+        "sql": "SELECT BookingId, InvoiceId, ReceiptId, Status, PassDate FROM dbo.WN_DayPasses WITH (UPDLOCK, HOLDLOCK) WHERE Id = @i"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetForCancel"
+      },
+      "params": {
+        "i": "Int"
+      },
+      "paramSql": "SELECT 990001 AS i UNION ALL SELECT 990002 UNION ALL SELECT 990003 UNION ALL SELECT 990004 UNION ALL SELECT 990005 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.CancelAsync (booking and pass cancelled): WN_DayPasses_Cancel",
+      "old": {
+        "sql": "UPDATE dbo.WN_Bookings SET BookingStatusId = 86, CancelReason = @r, UpdatedOn = SYSDATETIME(), UpdatedById = @u WHERE Id = @b;\n                    UPDATE dbo.WN_DayPasses SET Status = 'Cancelled', CancelledById = @u, CancelledAt = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0)), CancelReason = @r WHERE Id = @i;"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_Cancel"
+      },
+      "params": {
+        "r": "NVarChar(4000)",
+        "u": "Int",
+        "b": "Int",
+        "i": "Int"
+      },
+      "snapshot": "SELECT Id, BookingStatusId, CancelReason, UpdatedById, CASE WHEN DATEDIFF(SECOND, UpdatedOn, SYSDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_Bookings WHERE Id = @b; SELECT Id, Status, CancelledById, CancelReason, CASE WHEN DATEDIFF(SECOND, CancelledAt, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0))) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CancelledNow FROM dbo.WN_DayPasses WHERE Id >= 990001 ORDER BY Id; SELECT Operation, RecordId, JSON_VALUE(OldValues, '$.BookingStatusId') AS OldStatus, JSON_VALUE(NewValues, '$.BookingStatusId') AS NewStatus, JSON_VALUE(NewValues, '$.CancelReason') AS NewReason FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Bookings' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT N'Customer did not come' AS r, 1 AS u, 584 AS b, 990001 AS i UNION ALL SELECT N'Wrong space', 106, 593, 990005 UNION ALL SELECT REPLICATE(N'r', 1200), 1, 583, 990004 UNION ALL SELECT N'none', 1, -1, -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.GetByBookingAsync: WN_DayPasses_GetByBooking",
+      "old": {
+        "sql": "SELECT Id, AccessMode, Seats, Status FROM dbo.WN_DayPasses WITH (NOLOCK) WHERE BookingId = @b"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetByBooking"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT 584 AS b UNION ALL SELECT 845 UNION ALL SELECT 568 UNION ALL SELECT 593 UNION ALL SELECT 1 UNION ALL SELECT -1"
+    },
+    {
+      "name": "DayPassRepository.GetBookingDetailIdAsync: WN_BookingDetails_GetFirstIdByBooking",
+      "old": {
+        "sql": "SELECT TOP 1 d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK) JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid WHERE b.Id = @b ORDER BY d.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingDetails_GetFirstIdByBooking"
+      },
+      "params": {
+        "b": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 5 Id AS b FROM dbo.WN_Bookings ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 b.Id FROM dbo.WN_Bookings b WHERE (SELECT COUNT(*) FROM dbo.WN_BookingDetails d WHERE d.BookingGuid = b.IdGUID) > 1 ORDER BY b.Id DESC) m UNION ALL SELECT 584 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.GetAccessDueAsync: WN_DayPasses_GetAccessDue",
+      "old": {
+        "sql": "\n                SELECT TOP 100 dp.Id, dp.BookingId, dp.PassNumber, CASE WHEN dp.Status = 'Cancelled' THEN 1 ELSE 0 END AS Cancelled,\n                       (SELECT TOP 1 d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK) JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid WHERE b.Id = dp.BookingId ORDER BY d.Id) AS DetailId\n                FROM dbo.WN_DayPasses dp WITH (NOLOCK)\n                WHERE dp.AccessRemovedAt IS NULL AND (dp.Status = 'Cancelled' OR dp.EndsAt <= @now)\n                  AND dp.EndsAt > DATEADD(DAY, -3, @now)\n                ORDER BY dp.Id"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_GetAccessDue"
+      },
+      "params": {
+        "now": "DateTime2"
+      },
+      "ordered": true,
+      "paramSql": "SELECT CAST('2026-12-21 12:00' AS DATETIME2) AS now UNION ALL SELECT CAST('2026-12-22 06:00' AS DATETIME2) UNION ALL SELECT CAST('2026-12-03' AS DATETIME2) UNION ALL SELECT CAST('2026-11-01' AS DATETIME2)"
+    },
+    {
+      "name": "DayPassRepository.GetAttendantPersonIdsAsync: WN_BookingAttendants_GetPersonIdsByDetail",
+      "old": {
+        "sql": "SELECT DISTINCT PersonId FROM dbo.WN_BookingAttendants WITH (NOLOCK) WHERE BookingDetailId = @d"
+      },
+      "new": {
+        "proc": "dbo.WN_BookingAttendants_GetPersonIdsByDetail"
+      },
+      "params": {
+        "d": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 5 BookingDetailId AS d FROM dbo.WN_BookingAttendants GROUP BY BookingDetailId ORDER BY COUNT(*) DESC, BookingDetailId DESC) a UNION ALL SELECT 677 UNION ALL SELECT -1"
+    },
+    {
+      "name": "DayPassRepository.GetPersonNameAsync: WN_Persons_GetNameById",
+      "old": {
+        "sql": "SELECT TOP 1 Name FROM dbo.WN_Persons WITH (NOLOCK) WHERE PersonId = @p"
+      },
+      "new": {
+        "proc": "dbo.WN_Persons_GetNameById"
+      },
+      "params": {
+        "p": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 5 PersonId AS p FROM dbo.WN_Persons ORDER BY PersonId DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 PersonId FROM dbo.WN_Persons ORDER BY PersonId) b UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_DayPasses ON;\nINSERT INTO dbo.WN_DayPasses (Id, BookingId, PassNumber, PassDate, Window, StartsAt, EndsAt, LocationId, SpaceId, CustomerCode, UserId, WholeSpace, Seats, PriceMode, UnitPrice,\n  SubTotal, ApplyTax, TaxPercent, Tax, Total, AccessMode, PaymentMethod, PaymentAccountId, PaymentReference, InvoiceId, ReceiptId, Note, Status, CreatedById, CreatedAt,\n  CancelledById, CancelledAt, CancelReason, AccessRemovedAt)\nVALUES\n (990001, 584, N'DP-990001', '2026-12-01', 'full', '2026-12-01 08:00', '2026-12-02 00:00', 1, 73, N'WN00103', 106, 1, 4, 'total', 5000, 5000, 1, 16, 800, 5800, 'reception', 'bank', (SELECT TOP 1 Id FROM dbo.AccountsCOA WHERE AccountNature = 'Bank Account' ORDER BY Id), N'REF-1', NULL, NULL, N'seed one', 'Active', 1, '2026-12-01 09:00', NULL, NULL, NULL, NULL),\n (990002, 845, N'DP-990002', '2026-12-20', 'morning', '2026-12-20 08:00', '2026-12-20 13:00', 1, 110, N'WN00003', NULL, 0, 2, 'perSeat', 1500.50, 3001, 0, 0, 0, 3001, 'cnic', 'cash', NULL, NULL, 1548, 136, NULL, 'Cancelled', 3, '2026-12-19 18:00', 3, '2026-12-20 10:00', N'seed cancel', NULL),\n (990003, 568, N'DP-990003', '2027-01-05', 'evening', '2027-01-05 14:00', '2027-01-05 23:00', 2, 253, N'WN00003', NULL, 1, 1, 'total', 2000, 2000, 1, 15, 300, 2300, 'reception', 'cash', NULL, NULL, 464, 64, NULL, 'Active', 106, '2026-12-14 11:00', NULL, NULL, NULL, '2026-12-15 10:00'),\n (990004, 583, N'DP-990004', '2026-12-19', 'full', '2026-12-19 08:00', '2026-12-20 00:00', 1, 82, N'WN00105', 103, 0, 3, 'perSeat', 1000, 3000, 1, 16, 480, 3480, 'cnic', 'cash', NULL, NULL, NULL, NULL, NULL, 'Active', 1, '2026-12-18 09:00', NULL, NULL, NULL, NULL),\n (990005, 593, NULL, '2026-12-21', 'full', '2026-12-21 08:00', '2026-12-21 23:00', 1, 119, N'WN00018', NULL, 1, 1, 'total', 1200, 1200, 0, 0, 0, 1200, 'reception', 'cash', NULL, NULL, 590, 97, NULL, 'Active', NULL, '2026-12-21 08:30', NULL, NULL, NULL, NULL);\nSET IDENTITY_INSERT dbo.WN_DayPasses OFF;\nSET IDENTITY_INSERT dbo.WN_DayPassHistory ON;\nINSERT INTO dbo.WN_DayPassHistory (Id, DayPassId, At, ByUserId, ByName, Action, Note) VALUES\n (990001, 990001, '2026-12-01 09:00', 1, N'Seed A', 'Created', N'one'),\n (990002, 990001, '2026-12-01 09:00', NULL, NULL, 'AccessGiven', NULL),\n (990003, 990001, '2026-12-02 00:05', NULL, N'System', 'AccessRemoved', N'two'),\n (990004, 990002, '2026-12-20 10:00', 3, NULL, 'Cancelled', N'seed cancel');\nSET IDENTITY_INSERT dbo.WN_DayPassHistory OFF;",
+      "name": "DayPassRepository.MarkAccessRemovedAsync: WN_DayPasses_MarkAccessRemoved",
+      "old": {
+        "sql": "UPDATE dbo.WN_DayPasses SET AccessRemovedAt = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0)) WHERE Id = @i AND AccessRemovedAt IS NULL"
+      },
+      "new": {
+        "proc": "dbo.WN_DayPasses_MarkAccessRemoved"
+      },
+      "params": {
+        "i": "Int"
+      },
+      "snapshot": "SELECT Id, CASE WHEN AccessRemovedAt IS NULL THEN 0 ELSE 1 END AS Removed, CASE WHEN DATEDIFF(SECOND, AccessRemovedAt, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME2(0))) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS RemovedNow FROM dbo.WN_DayPasses WHERE Id >= 990001 ORDER BY Id",
+      "paramSql": "SELECT 990001 AS i UNION ALL SELECT 990003 UNION ALL SELECT 990002 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "checkRollback": false,
+      "beforeEachSide": "SET XACT_ABORT OFF; EXEC sp_set_session_context N'AppUserId', NULL; EXEC sp_set_session_context N'AppUserEmail', NULL; EXEC sp_set_session_context N'SourceApp', NULL;",
+      "snapshot": "SELECT CAST(SESSION_CONTEXT(N'AppUserId') AS INT) AS AppUserId, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserId'), 'BaseType') AS NVARCHAR(30)) AS IdType, CAST(SESSION_CONTEXT(N'AppUserEmail') AS NVARCHAR(4000)) AS AppUserEmail, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserEmail'), 'BaseType') AS NVARCHAR(30)) AS EmailType, CAST(SESSION_CONTEXT(N'SourceApp') AS NVARCHAR(50)) AS SourceApp, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'SourceApp'), 'BaseType') AS NVARCHAR(30)) AS SourceType, CAST(@@OPTIONS & 16384 AS INT) AS XactAbort",
+      "name": "DayPassRepository.CreateAsync (audit identity): the existing WN_Audit_SetSessionContext (rule 2)",
+      "old": {
+        "sql": "SET XACT_ABORT ON; EXEC sys.sp_set_session_context N'AppUserId', @u; EXEC sys.sp_set_session_context N'AppUserEmail', @e; EXEC sys.sp_set_session_context N'SourceApp', N'DayPass';"
+      },
+      "new": {
+        "sql": "SET XACT_ABORT ON; EXEC dbo.WN_Audit_SetSessionContext @UserId = @u, @UserEmail = @e, @SourceApp = N'DayPass';"
+      },
+      "params": {
+        "u": "Int",
+        "e": "NVarChar(256)"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 3 Id AS u, Email AS e FROM dbo.WN_Users ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Id AS u, CAST(NULL AS NVARCHAR(256)) AS e FROM dbo.WN_Users ORDER BY Id) b UNION ALL SELECT 999999999, N'not-a-user@example.invalid'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "checkRollback": false,
+      "beforeEachSide": "SET XACT_ABORT OFF; EXEC sp_set_session_context N'AppUserId', NULL; EXEC sp_set_session_context N'AppUserEmail', NULL; EXEC sp_set_session_context N'SourceApp', NULL;",
+      "snapshot": "SELECT CAST(SESSION_CONTEXT(N'AppUserId') AS INT) AS AppUserId, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserId'), 'BaseType') AS NVARCHAR(30)) AS IdType, CAST(SESSION_CONTEXT(N'AppUserEmail') AS NVARCHAR(4000)) AS AppUserEmail, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'AppUserEmail'), 'BaseType') AS NVARCHAR(30)) AS EmailType, CAST(SESSION_CONTEXT(N'SourceApp') AS NVARCHAR(50)) AS SourceApp, CAST(SQL_VARIANT_PROPERTY(SESSION_CONTEXT(N'SourceApp'), 'BaseType') AS NVARCHAR(30)) AS SourceType, CAST(@@OPTIONS & 16384 AS INT) AS XactAbort",
+      "name": "DayPassRepository.CancelAsync (audit identity): the existing WN_Audit_SetSessionContext (rule 2)",
+      "old": {
+        "sql": "SET XACT_ABORT ON; EXEC sys.sp_set_session_context N'AppUserId', @u; EXEC sys.sp_set_session_context N'SourceApp', N'DayPass';"
+      },
+      "new": {
+        "sql": "SET XACT_ABORT ON; EXEC dbo.WN_Audit_SetSessionContext @UserId = @u, @SourceApp = N'DayPass';"
+      },
+      "params": {
+        "u": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Id AS u FROM dbo.WN_Users ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 2 Id FROM dbo.WN_Users ORDER BY Id) b UNION ALL SELECT 999999999"
+    }
+  ]
+}

@@ -148,8 +148,7 @@ namespace WorkNest.Infrastructure.Repositories
         public Task<bool> EmailUsedByOtherAsync(string email, int exceptPersonId) =>
             Run(async c =>
             {
-                await using var cmd = new SqlCommand(
-                    "SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Persons o WITH (NOLOCK) WHERE o.PersonId <> @P AND LOWER(LTRIM(RTRIM(o.Email))) = @E) THEN 1 ELSE 0 END", c);
+                await using var cmd = SP("dbo.WN_Persons_EmailUsedByOther", c);
                 cmd.Parameters.Add("@P", SqlDbType.Int).Value = exceptPersonId;
                 cmd.Parameters.Add("@E", SqlDbType.NVarChar, 256).Value = email.Trim().ToLowerInvariant();
                 return Convert.ToInt32(await cmd.ExecuteScalarAsync() ?? 0) == 1;
@@ -158,17 +157,9 @@ namespace WorkNest.Infrastructure.Repositories
         public Task<bool> SetPersonEmailAsync(int personId, string email, int actorUserId) =>
             Run(async c =>
             {
-                // The audit trigger reads the acting user from SESSION_CONTEXT (as DbRepository.Open sets it).
-                const string sql = @"
-                    EXEC sp_set_session_context @key = N'AppUserId', @value = @U;
-                    DECLARE @UserEmail NVARCHAR(256) = (SELECT TOP 1 Email FROM dbo.WN_Users WITH (NOLOCK) WHERE Id = @U);
-                    IF @UserEmail IS NOT NULL EXEC sp_set_session_context @key = N'AppUserEmail', @value = @UserEmail;
-                    EXEC sp_set_session_context @key = N'SourceApp', @value = N'WebAPI';
-                    UPDATE dbo.WN_Persons SET Email = @E
-                     WHERE PersonId = @P
-                       AND NOT EXISTS (SELECT 1 FROM dbo.WN_Persons o WHERE o.PersonId <> @P AND LOWER(LTRIM(RTRIM(o.Email))) = LOWER(@E));
-                    SELECT @@ROWCOUNT;";
-                await using var cmd = new SqlCommand(sql, c);
+                // The audit trigger reads the acting user from SESSION_CONTEXT (as DbRepository.Open sets it): the procedure
+                // sets it for @U (dbo.WN_SessionContext_SetForUser), then changes the e-mail unless another person has it.
+                await using var cmd = SP("dbo.WN_Persons_SetEmailIfFree", c);
                 cmd.Parameters.Add("@U", SqlDbType.Int).Value = actorUserId;
                 cmd.Parameters.Add("@P", SqlDbType.Int).Value = personId;
                 cmd.Parameters.Add("@E", SqlDbType.NVarChar, 150).Value = email.Trim();
@@ -178,59 +169,26 @@ namespace WorkNest.Infrastructure.Repositories
         // ---- employee history (CMS): read-only sources ----
 
         // The people of a booking: on one of its rooms now or before (WN_BookingAttendants) or added as a request.
-        private const string PeopleOfBooking = @"
-            SELECT ba.PersonId FROM dbo.WN_BookingAttendants ba WITH (NOLOCK) WHERE ba.BookingDetailId IN " + DetailsOfBooking + @"
-            UNION
-            SELECT r.PersonId FROM dbo.WN_BookingEmployeeRequests r WITH (NOLOCK) WHERE r.BookingId = @B";
-        private const string DetailsOfBooking = @"
-            (SELECT d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK)
-               JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid WHERE b.Id = @B)";
-
+        // dbo.WN_BookingEmployees_GetHistory returns one result set per source, in the order of the readers below.
         public async Task<EmployeeHistoryRaw> GetHistoryAsync(int bookingId)
         {
             var raw = new EmployeeHistoryRaw();
-            await using var c = new SqlConnection(_connectionString);
-            await c.OpenAsync();
-
-            async Task Read(string sql, Action<SqlDataReader> each)
-            {
-                try
-                {
-                    await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 30 };
-                    cmd.Parameters.Add("@B", SqlDbType.Int).Value = bookingId;
-                    await using var r = await cmd.ExecuteReaderAsync();
-                    while (await r.ReadAsync()) each(r);
-                }
-                catch (SqlException ex) when (ex.Number is 208 or 207 or 2812) { /* that source is not on this database: skip it */ }
-            }
-
-            await Read($@"SELECT p.PersonId, p.Name, p.IdNumber FROM dbo.WN_Persons p WITH (NOLOCK)
-                         WHERE p.PersonId IN ({PeopleOfBooking})",
-                r => raw.People.Add(new EmployeeHistoryPerson { PersonId = Convert.ToInt32(r["PersonId"]), Name = Str(r, "Name") ?? "", IdNumber = Str(r, "IdNumber") ?? "" }));
-
             var machine = new Dictionary<int, string>();
-            await Read($"SELECT m.PersonId, m.MachineID FROM dbo.WN_HIK_PersonMap m WITH (NOLOCK) WHERE m.PersonId IN ({PeopleOfBooking})",
-                r => machine[Convert.ToInt32(r["PersonId"])] = Str(r, "MachineID") ?? "");
-            foreach (var p in raw.People) if (machine.TryGetValue(p.PersonId, out var m)) p.MachineId = m;
+            var sources = new Action<SqlDataReader>[]
+            {
+                r => raw.People.Add(new EmployeeHistoryPerson { PersonId = Convert.ToInt32(r["PersonId"]), Name = Str(r, "Name") ?? "", IdNumber = Str(r, "IdNumber") ?? "" }),
 
-            await Read($@"SELECT r.PersonId, r.AddedAt, r.RemovedAt, u.Email AS AddedByEmail
-                          FROM dbo.WN_BookingEmployeeRequests r WITH (NOLOCK)
-                          LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = r.AddedByUserId
-                         WHERE r.BookingId = @B",
+                r => machine[Convert.ToInt32(r["PersonId"])] = Str(r, "MachineID") ?? "",
+
                 r => raw.Requests.Add(new EmployeeHistoryRequest
                 {
                     PersonId = Convert.ToInt32(r["PersonId"]),
                     AddedAtUtc = Utc(r["AddedAt"]),
                     AddedByEmail = Str(r, "AddedByEmail"),
                     RemovedAtUtc = r["RemovedAt"] is DBNull ? null : Utc(r["RemovedAt"])
-                }));
+                }),
 
-            // Audit rows (WN_AuditLog.ChangedAt is UTC). The JSON of these small tables is read here.
-            await Read($@"SELECT a.ChangedAt, a.Operation, a.OldValues, a.NewValues, a.ChangedByUserEmail
-                          FROM dbo.WN_AuditLog a WITH (NOLOCK)
-                         WHERE a.EntityName = N'WN_BookingAttendants'
-                           AND ISJSON(COALESCE(a.NewValues, a.OldValues)) = 1
-                           AND TRY_CAST(JSON_VALUE(COALESCE(a.NewValues, a.OldValues), '$.BookingDetailId') AS INT) IN {DetailsOfBooking}",
+                // Audit rows (WN_AuditLog.ChangedAt is UTC). The JSON of these small tables is read here.
                 r =>
                 {
                     var o = Json(Str(r, "OldValues")); var n = Json(Str(r, "NewValues"));
@@ -241,13 +199,8 @@ namespace WorkNest.Infrastructure.Repositories
                         AtUtc = Utc(r["ChangedAt"]), Operation = Str(r, "Operation") ?? "", PersonId = person.Value,
                         OldAssignedTo = JDate(o, "AssignedTo"), NewAssignedTo = JDate(n, "AssignedTo"), ByEmail = Str(r, "ChangedByUserEmail")
                     });
-                });
+                },
 
-            await Read($@"SELECT a.ChangedAt, a.Operation, a.OldValues, a.NewValues, a.ChangedByUserEmail
-                          FROM dbo.WN_AuditLog a WITH (NOLOCK)
-                         WHERE a.EntityName = N'WN_AccessStatus'
-                           AND ISJSON(COALESCE(a.NewValues, a.OldValues)) = 1
-                           AND TRY_CAST(JSON_VALUE(COALESCE(a.NewValues, a.OldValues), '$.BookingDetailId') AS INT) IN {DetailsOfBooking}",
                 r =>
                 {
                     var o = Json(Str(r, "OldValues")); var n = Json(Str(r, "NewValues"));
@@ -258,12 +211,8 @@ namespace WorkNest.Infrastructure.Repositories
                         AtUtc = Utc(r["ChangedAt"]), Operation = Str(r, "Operation") ?? "", PersonId = person.Value,
                         OldEnabled = JBool(o, "IsEnabled"), NewEnabled = JBool(n, "IsEnabled"), ByEmail = Str(r, "ChangedByUserEmail")
                     });
-                });
+                },
 
-            await Read($@"SELECT a.ChangedAt, a.RecordId, a.OldValues, a.NewValues, a.ChangedByUserEmail
-                          FROM dbo.WN_AuditLog a WITH (NOLOCK)
-                         WHERE a.EntityName = N'WN_Persons' AND a.Operation = 'U'
-                           AND a.RecordId IN (SELECT CAST(x.PersonId AS NVARCHAR(64)) FROM ({PeopleOfBooking}) x)",
                 r =>
                 {
                     if (!int.TryParse(Str(r, "RecordId"), out var person)) return;
@@ -273,15 +222,9 @@ namespace WorkNest.Infrastructure.Repositories
                         AtUtc = Utc(r["ChangedAt"]), PersonId = person,
                         OldEmail = JStr(o, "Email"), NewEmail = JStr(n, "Email"), ByEmail = Str(r, "ChangedByUserEmail")
                     });
-                });
+                },
 
-            // Fingerprints / faces: the vault tables' audit rows (written when the template is vaulted after a capture).
-            await Read($@"SELECT a.ChangedAt, a.EntityName, JSON_VALUE(a.NewValues, '$.employee_no') AS EmployeeNo,
-                                 JSON_VALUE(a.NewValues, '$.finger_no') AS FingerNo, a.ChangedByUserEmail
-                          FROM dbo.WN_AuditLog a WITH (NOLOCK)
-                         WHERE a.EntityName IN (N'WN_HIK_FpVault', N'WN_HIK_FaceVault') AND a.Operation IN ('I', 'U')
-                           AND JSON_VALUE(a.NewValues, '$.employee_no') IN
-                               (SELECT m.MachineID FROM dbo.WN_HIK_PersonMap m WITH (NOLOCK) WHERE m.PersonId IN ({PeopleOfBooking}))",
+                // Fingerprints / faces: the vault tables' audit rows (written when the template is vaulted after a capture).
                 r =>
                 {
                     var face = string.Equals(Str(r, "EntityName"), "WN_HIK_FaceVault", StringComparison.OrdinalIgnoreCase);
@@ -291,13 +234,8 @@ namespace WorkNest.Infrastructure.Repositories
                         Detail = !face && Str(r, "FingerNo") is { Length: > 0 } f ? $"Finger {f}" : null,
                         ByEmail = Str(r, "ChangedByUserEmail")
                     });
-                });
+                },
 
-            await Read($@"SELECT k.Created_at, k.Employee_no, k.Card_no, u.Email AS ByEmail
-                          FROM dbo.WN_HIK_Cards k WITH (NOLOCK)
-                          LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = k.Created_by
-                         WHERE k.Created_at IS NOT NULL AND k.Employee_no IN
-                               (SELECT m.MachineID FROM dbo.WN_HIK_PersonMap m WITH (NOLOCK) WHERE m.PersonId IN ({PeopleOfBooking}))",
                 r =>
                 {
                     var no = Str(r, "Card_no") ?? "";
@@ -306,8 +244,24 @@ namespace WorkNest.Infrastructure.Repositories
                         AtUtc = Utc(r["Created_at"]), Kind = "card", EmployeeNo = Str(r, "Employee_no") ?? "",
                         Detail = no.Length >= 4 ? $"Card ending {no[^4..]}" : null, ByEmail = Str(r, "ByEmail")
                     });
-                });
+                }
+            };
 
+            await using var c = new SqlConnection(_connectionString);
+            await c.OpenAsync();
+            try
+            {
+                await using var cmd = new SqlCommand("dbo.WN_BookingEmployees_GetHistory", c) { CommandType = CommandType.StoredProcedure, CommandTimeout = 30 };
+                cmd.Parameters.Add("@B", SqlDbType.Int).Value = bookingId;
+                await using var r = await cmd.ExecuteReaderAsync();
+                foreach (var each in sources)
+                {
+                    while (await r.ReadAsync()) each(r);
+                    if (!await r.NextResultAsync()) break;
+                }
+            }
+            catch (SqlException ex) when (ex.Number is 208 or 207) { /* a source is not on this database: it and the sources after it are skipped */ }
+            foreach (var p in raw.People) if (machine.TryGetValue(p.PersonId, out var m)) p.MachineId = m;
             return raw;
         }
 

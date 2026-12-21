@@ -1,0 +1,167 @@
+// SQLMOVE_02 (Database/Optimization/SQLMOVE_02_users_access.sql): user reads and ownership / access checks.
+// old = the SQL text DbRepository.cs sends today; new = the procedure. Id lists the C# sent as one INT parameter each
+// (@U0.. / @SecLoc0..) are written here as the same ints in the IN list ({UserIds}, {LocationIds}): the same rows.
+// Inputs from real SAC400 rows; values are never printed.
+{
+  "cases": [
+    // ---- Users ----------------------------------------------------------------------------------------------------------------
+    {
+      "name": "CheckUserEmailStatusAsync: WN_Users_GetEmailStatus",
+      "old": { "sql": "SELECT TOP 1 Id, IsActive FROM dbo.WN_Users WITH (NOLOCK) WHERE Email = @Email" },
+      "new": { "proc": "dbo.WN_Users_GetEmailStatus" },
+      "params": { "Email": "NVarChar(256)" },
+      "paramSql": "SELECT * FROM (SELECT TOP 15 Email FROM dbo.WN_Users WHERE Email IS NOT NULL ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 3 UPPER(Email) AS Email FROM dbo.WN_Users WHERE Email IS NOT NULL ORDER BY Id) b UNION ALL SELECT N'not-a-user@example.invalid'",
+      "ordered": true
+    },
+    {
+      "name": "GetUserSignInStatusAsync: WN_Users_GetSignInStatus",
+      "old": { "sql": "SELECT TOP 1 Id, IsActive, PasswordHash FROM dbo.WN_Users WITH (NOLOCK) WHERE Email = @Email ORDER BY IsActive DESC, Id DESC" },
+      "new": { "proc": "dbo.WN_Users_GetSignInStatus" },
+      "params": { "Email": "NVarChar(256)" },
+      "paramSql": "SELECT * FROM (SELECT TOP 15 Email FROM dbo.WN_Users WHERE Email IS NOT NULL ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 5 Email FROM dbo.WN_Users WHERE Email IS NOT NULL AND ISNULL(IsActive, 0) = 0 ORDER BY Id) b UNION ALL SELECT N'not-a-user@example.invalid'",
+      "ordered": true
+    },
+    {
+      "name": "GetUserManagerMapAsync: WN_Users_GetManagerMap",
+      "old": { "sql": "\n                SELECT u.Id, u.ManagerId,\n                       COALESCE(NULLIF(m.Name, N''), NULLIF(m.UserName, N''), m.Email) AS ManagerName\n                FROM dbo.WN_Users u WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Users m WITH (NOLOCK) ON m.Id = u.ManagerId\n                WHERE u.Id IN ({UserIds})" },
+      "new": { "proc": "dbo.WN_Users_GetManagerMap" },
+      "params": { "UserIds": "VarChar(MAX)" },
+      "paramSets": [ { "UserIds": "-1" }, { "UserIds": "999999999" } ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Users) AS UserIds UNION ALL SELECT (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Users WHERE ManagerId IS NOT NULL) UNION ALL SELECT * FROM (SELECT TOP 10 CAST(Id AS VARCHAR(MAX)) AS UserIds FROM dbo.WN_Users ORDER BY Id DESC) x"
+    },
+    {
+      "name": "GetEligibleManagersAsync: WN_Users_GetEligibleManagers",
+      "old": { "sql": "\n                SELECT DISTINCT m.Id,\n                       COALESCE(NULLIF(m.Name, N''), NULLIF(m.UserName, N''), m.Email) AS Name\n                FROM dbo.WN_Users m WITH (NOLOCK)\n                WHERE m.IsActive = 1 AND m.RoleId = 18\n                  AND (\n                    m.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@LocationIds, N','))\n                    OR EXISTS (\n                        SELECT 1\n                        FROM dbo.WN_UserLocations ul WITH (NOLOCK)\n                        WHERE ul.UserId = m.Id\n                          AND ul.LocationId IN (SELECT TRY_CAST(value AS INT) FROM STRING_SPLIT(@LocationIds, N','))\n                    )\n                  )\n                ORDER BY Name, m.Id" },
+      "new": { "proc": "dbo.WN_Users_GetEligibleManagers" },
+      "params": { "LocationIds": "NVarChar(MAX)" },
+      "paramSets": [ { "LocationIds": "99999" } ],
+      "paramSql": "SELECT CAST(Id AS NVARCHAR(MAX)) AS LocationIds FROM dbo.WN_Locations UNION ALL SELECT (SELECT STRING_AGG(CAST(Id AS NVARCHAR(MAX)), N',') FROM dbo.WN_Locations)",
+      "ordered": true
+    },
+    {
+      "name": "GetUserPaymentHistoryAsync: WN_Users_GetPaymentHistory",
+      "old": { "sql": "\n                WITH bk AS (SELECT b.Id FROM dbo.WN_Bookings b WITH (NOLOCK) WHERE b.IsDeleted = 0 AND (b.UserId = @UserId OR b.CustomerCode IN (SELECT c.Code FROM dbo.WN_Customers c WITH (NOLOCK) WHERE c.UserId = @UserId AND c.Code IS NOT NULL)))\n                SELECT p.Id AS PaymentId, p.IdGUID AS PaymentPublicId, p.Amount, p.StatusId,\n                       ISNULL(pm.Label, 'Bank Transfer / Challan') AS PaymentMethod,\n                       CASE WHEN ISNULL(p.StatusId, 1) = 2 THEN 'Paid' WHEN ISNULL(p.StatusId, 1) = 3 THEN 'Failed'\n                            WHEN ISNULL(p.StatusId, 1) = 4 THEN 'Refunded' WHEN ISNULL(p.StatusId, 1) = 5 THEN 'Cancelled' ELSE 'Pending' END AS PaymentStatus,\n                       p.TransactionRef, p.PaidOn, p.CreatedOn, p.BookingIdInt AS BookingId, p.InvoiceId\n                FROM dbo.WN_Payments p WITH (NOLOCK)\n                LEFT JOIN dbo.WN_PaymentMethods pm WITH (NOLOCK) ON pm.Id = p.PaymentMethodId\n                WHERE p.BookingIdInt IN (SELECT Id FROM bk)\n                   OR p.InvoiceId IN (SELECT i.Id FROM dbo.WN_Invoices i WITH (NOLOCK) WHERE i.BookingId IN (SELECT Id FROM bk))\n                ORDER BY ISNULL(p.PaidOn, p.CreatedOn) DESC, p.Id DESC;" },
+      "new": { "proc": "dbo.WN_Users_GetPaymentHistory" },
+      "params": { "UserId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 b.UserId FROM dbo.WN_Bookings b WHERE b.UserId IS NOT NULL GROUP BY b.UserId ORDER BY COUNT(*) DESC, b.UserId) a UNION ALL SELECT * FROM (SELECT TOP 5 c.UserId FROM dbo.WN_Customers c WHERE c.UserId IS NOT NULL ORDER BY c.Id DESC) b UNION ALL SELECT -1",
+      "ordered": true
+    },
+    {
+      "name": "GetUserHistoryAsync: WN_Users_GetBookingHistory",
+      "old": { "sql": "\n                SELECT\n                    b.Id            AS BookingId,\n                    b.IdGUID        AS BookingPublicId,\n                    s.Name          AS SpaceName,\n                    s.Code          AS SpaceCode,\n                    ISNULL(st.Name, st.Description) AS SpaceTypeName,\n                    b.StartOn, b.EndOn,\n                    bs.Label        AS BookingStatus,\n                    bp.Label        AS BillingPeriod,\n                    ISNULL(b.SubtotalAmount, b.TotalAmount) AS RoomPrice,\n                    b.TotalAmount,\n                    b.BookingStatusId,\n                    b.CreatedOn     AS BookedOn\n                FROM dbo.WN_Bookings        b  WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Spaces          s  WITH (NOLOCK) ON s.Id  = b.SpaceId\n                LEFT JOIN dbo.WN_SpaceTypes      st WITH (NOLOCK) ON st.Id = s.SpaceTypeId\n                LEFT JOIN dbo.WN_SpacePricing    sp WITH (NOLOCK) ON sp.Id = b.PricingId\n                LEFT JOIN dbo.WN_BillingPeriods  bp WITH (NOLOCK) ON bp.Id = sp.BillingPeriodId\n                LEFT JOIN dbo.WN_BookingStatuses bs WITH (NOLOCK) ON bs.Id = b.BookingStatusId\n                WHERE b.IsDeleted = 0\n                  AND (b.UserId = @UserId OR b.CustomerCode IN (SELECT c.Code FROM dbo.WN_Customers c WITH (NOLOCK) WHERE c.UserId = @UserId AND c.Code IS NOT NULL))\n                ORDER BY b.CreatedOn DESC;" },
+      "new": { "proc": "dbo.WN_Users_GetBookingHistory" },
+      "params": { "UserId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 b.UserId FROM dbo.WN_Bookings b WHERE b.UserId IS NOT NULL GROUP BY b.UserId ORDER BY COUNT(*) DESC, b.UserId) a UNION ALL SELECT * FROM (SELECT TOP 5 c.UserId FROM dbo.WN_Customers c WHERE c.UserId IS NOT NULL ORDER BY c.Id DESC) b UNION ALL SELECT -1",
+      "ordered": true,
+      "orderKeys": [ "BookedOn" ]
+    },
+    {
+      "name": "GetUserLocationIdsAsync: WN_UserLocations_GetByUser",
+      "old": { "sql": "SELECT LocationId FROM dbo.WN_UserLocations WITH (NOLOCK) WHERE UserId = @UserId" },
+      "new": { "proc": "dbo.WN_UserLocations_GetByUser" },
+      "params": { "UserId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 UserId FROM dbo.WN_UserLocations GROUP BY UserId ORDER BY COUNT(*) DESC, UserId) a UNION ALL SELECT -1"
+    },
+    {
+      "name": "GetUserLocationsMapAsync: WN_UserLocations_GetByUsers",
+      "old": { "sql": "\n                    SELECT ul.UserId, ul.LocationId, ISNULL(l.Name, '') AS Name\n                    FROM dbo.WN_UserLocations ul WITH (NOLOCK)\n                    LEFT JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = ul.LocationId\n                    WHERE ul.UserId IN ({UserIds})" },
+      "new": { "proc": "dbo.WN_UserLocations_GetByUsers" },
+      "params": { "UserIds": "VarChar(MAX)" },
+      "paramSets": [ { "UserIds": "-1" } ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Users) AS UserIds UNION ALL SELECT * FROM (SELECT TOP 10 CAST(UserId AS VARCHAR(MAX)) AS UserIds FROM dbo.WN_UserLocations GROUP BY UserId ORDER BY UserId DESC) x"
+    },
+    {
+      "name": "GetBillingPeriodsAsync: WN_BillingPeriods_GetActive",
+      "old": { "sql": "SELECT Id, Code, Label, DurationDays, SortOrder, IsActive FROM dbo.WN_BillingPeriods WHERE IsActive = 1 ORDER BY SortOrder, Id" },
+      "new": { "proc": "dbo.WN_BillingPeriods_GetActive" },
+      "paramSets": [ {} ],
+      "ordered": true
+    },
+
+    // ---- Ownership and access checks ----------------------------------------------------------------------------------------------
+    {
+      "name": "IsInvoiceOwnedByDbAsync: WN_Invoices_IsOwnedBy (owner, other user, unknown)",
+      "old": { "sql": "\n                SELECT CASE WHEN EXISTS (\n                    SELECT 1 FROM dbo.WN_Invoices i WITH (NOLOCK)\n                    LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId\n                    JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = ISNULL(i.UserId, b.UserId)\n                    WHERE i.Id = @Id AND u.Email = @Email) THEN 1 ELSE 0 END;" },
+      "new": { "proc": "dbo.WN_Invoices_IsOwnedBy" },
+      "params": { "Id": "Int", "Email": "NVarChar(256)" },
+      "paramSql": "SELECT * FROM (SELECT TOP 15 i.Id, u.Email FROM dbo.WN_Invoices i LEFT JOIN dbo.WN_Bookings b ON b.Id = i.BookingId JOIN dbo.WN_Users u ON u.Id = ISNULL(i.UserId, b.UserId) ORDER BY i.Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 8 i.Id, (SELECT TOP 1 Email FROM dbo.WN_Users ORDER BY Id) AS Email FROM dbo.WN_Invoices i ORDER BY i.Id DESC) b UNION ALL SELECT -1, N'not-a-user@example.invalid'"
+    },
+    {
+      "name": "IsBookingOwnedByDbAsync: WN_Bookings_IsOwnedBy (owner, other user, unknown)",
+      "old": { "sql": "\n                SELECT CASE WHEN EXISTS (\n                    SELECT 1 FROM dbo.WN_Bookings b WITH (NOLOCK)\n                    JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId\n                    WHERE b.Id = @Id AND u.Email = @Email) THEN 1 ELSE 0 END;" },
+      "new": { "proc": "dbo.WN_Bookings_IsOwnedBy" },
+      "params": { "Id": "Int", "Email": "NVarChar(256)" },
+      "paramSql": "SELECT * FROM (SELECT TOP 15 b.Id, u.Email FROM dbo.WN_Bookings b JOIN dbo.WN_Users u ON u.Id = b.UserId ORDER BY b.Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 8 b.Id, (SELECT TOP 1 Email FROM dbo.WN_Users ORDER BY Id) AS Email FROM dbo.WN_Bookings b ORDER BY b.Id DESC) b UNION ALL SELECT -1, N'not-a-user@example.invalid'"
+    },
+    {
+      "name": "GetSpaceLocationIdAsync: WN_Spaces_GetLocationId",
+      "old": { "sql": "SELECT LocationId FROM dbo.WN_Spaces WITH (NOLOCK) WHERE Id = @Id" },
+      "new": { "proc": "dbo.WN_Spaces_GetLocationId" },
+      "params": { "Id": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 Id FROM dbo.WN_Spaces ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 3 Id FROM dbo.WN_Spaces WHERE LocationId IS NULL ORDER BY Id) b UNION ALL SELECT -1"
+    },
+    {
+      "name": "GetSTInvoicePublicIdByInvoiceIdAsync: WN_CustomerSTInvoice_GetPublicIdByInvoice",
+      "old": { "sql": "SELECT TOP 1 PublicId FROM dbo.WN_CustomerSTInvoice WITH (NOLOCK) WHERE CustomerInvoiceId = @InvoiceId ORDER BY Id DESC" },
+      "new": { "proc": "dbo.WN_CustomerSTInvoice_GetPublicIdByInvoice" },
+      "params": { "InvoiceId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 CustomerInvoiceId AS InvoiceId FROM dbo.WN_CustomerSTInvoice WHERE CustomerInvoiceId IS NOT NULL GROUP BY CustomerInvoiceId ORDER BY COUNT(*) DESC, CustomerInvoiceId DESC) a UNION ALL SELECT -1"
+    },
+    {
+      "name": "IsCustomerOfBookingAsync: WN_Bookings_IsOfCustomer (own customer, other customer)",
+      "old": { "sql": "\n            SELECT CASE WHEN EXISTS (\n                SELECT 1 FROM dbo.WN_Bookings b WITH (NOLOCK)\n                  JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = @CustomerId\n                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId\n                 WHERE b.Id = @BookingId\n                   AND (c.Code = b.CustomerCode OR (c.UserId IS NOT NULL AND c.UserId = b.UserId) OR (u.Email IS NOT NULL AND c.Email = u.Email))\n            ) THEN 1 ELSE 0 END;" },
+      "new": { "proc": "dbo.WN_Bookings_IsOfCustomer" },
+      "params": { "BookingId": "Int", "CustomerId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 15 b.Id AS BookingId, c.Id AS CustomerId FROM dbo.WN_Bookings b JOIN dbo.WN_Customers c ON c.Code = b.CustomerCode ORDER BY b.Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 8 b.Id, (SELECT TOP 1 Id FROM dbo.WN_Customers ORDER BY Id) AS CustomerId FROM dbo.WN_Bookings b ORDER BY b.Id DESC) b UNION ALL SELECT -1, -1"
+    },
+    {
+      "name": "IsSpaceOfBookingAsync: WN_Bookings_IsOfSpace (booking space, line space, other space)",
+      "old": { "sql": "\n            SELECT CASE WHEN EXISTS (\n                SELECT 1 FROM dbo.WN_Bookings b WITH (NOLOCK)\n                 WHERE b.Id = @BookingId\n                   AND (b.SpaceId = @SpaceId OR EXISTS (\n                        SELECT 1 FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n                          JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Code = d.SpaceCode\n                         WHERE d.BookingGuid = b.IdGUID AND s.Id = @SpaceId))\n            ) THEN 1 ELSE 0 END;" },
+      "new": { "proc": "dbo.WN_Bookings_IsOfSpace" },
+      "params": { "BookingId": "Int", "SpaceId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 10 b.Id AS BookingId, b.SpaceId FROM dbo.WN_Bookings b WHERE b.SpaceId IS NOT NULL ORDER BY b.Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 10 b.Id, s.Id AS SpaceId FROM dbo.WN_Bookings b JOIN dbo.WN_BookingDetails d ON d.BookingGuid = b.IdGUID JOIN dbo.WN_Spaces s ON s.Code = d.SpaceCode ORDER BY b.Id DESC) b UNION ALL SELECT * FROM (SELECT TOP 5 b.Id, (SELECT TOP 1 Id FROM dbo.WN_Spaces ORDER BY Id) AS SpaceId FROM dbo.WN_Bookings b ORDER BY b.Id DESC) c UNION ALL SELECT -1, -1"
+    },
+    {
+      "name": "IsCustomerOfBookingDetailAsync: WN_BookingDetails_IsOfCustomer (own customer, other customer)",
+      "old": { "sql": "\n            SELECT CASE WHEN EXISTS (\n                SELECT 1 FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n                  JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = @CustomerId\n                  LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid\n                  LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = b.UserId\n                 WHERE d.Id = @BookingDetailId\n                   AND (c.Code = d.CustomerCode OR c.Code = b.CustomerCode\n                        OR (c.UserId IS NOT NULL AND c.UserId = b.UserId) OR (u.Email IS NOT NULL AND c.Email = u.Email))\n            ) THEN 1 ELSE 0 END;" },
+      "new": { "proc": "dbo.WN_BookingDetails_IsOfCustomer" },
+      "params": { "BookingDetailId": "Int", "CustomerId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 15 d.Id AS BookingDetailId, c.Id AS CustomerId FROM dbo.WN_BookingDetails d JOIN dbo.WN_Bookings b ON b.IdGUID = d.BookingGuid JOIN dbo.WN_Customers c ON c.Code = b.CustomerCode ORDER BY d.Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 8 d.Id, (SELECT TOP 1 Id FROM dbo.WN_Customers ORDER BY Id) AS CustomerId FROM dbo.WN_BookingDetails d ORDER BY d.Id DESC) b UNION ALL SELECT -1, -1"
+    },
+    {
+      "name": "IsActiveCustomerAttendantAsync: WN_CustomerAttendants_IsActive",
+      "old": { "sql": "\n            SELECT CASE WHEN EXISTS (\n                SELECT 1 FROM dbo.WN_CustomerAttendants ca WITH (NOLOCK)\n                 WHERE ca.CustomerId = @CustomerId AND ca.PersonId = @PersonId AND ca.IsActive = 1\n            ) THEN 1 ELSE 0 END;" },
+      "new": { "proc": "dbo.WN_CustomerAttendants_IsActive" },
+      "params": { "CustomerId": "Int", "PersonId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 CustomerId, PersonId FROM dbo.WN_CustomerAttendants ORDER BY Id DESC) a UNION ALL SELECT -1, -1"
+    },
+    {
+      "name": "HasBookingAttendantAsync: WN_BookingAttendants_Exists (any / one person, active only or not)",
+      "old": { "sql": "\n            SELECT CASE WHEN EXISTS (\n                SELECT 1 FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)\n                 WHERE ba.BookingDetailId = @BookingDetailId AND ba.CustomerId = @CustomerId\n                   AND (@PersonId IS NULL OR ba.PersonId = @PersonId)\n                   AND (@ActiveOnly = 0 OR ba.AssignedTo IS NULL\n                        OR ba.AssignedTo >= CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE))\n            ) THEN 1 ELSE 0 END;" },
+      "new": { "proc": "dbo.WN_BookingAttendants_Exists" },
+      "params": { "BookingDetailId": "Int", "CustomerId": "Int", "PersonId": "Int", "ActiveOnly": "Bit" },
+      "paramSql": "SELECT * FROM (SELECT TOP 10 ba.BookingDetailId, ba.CustomerId, ba.PersonId, CAST(1 AS BIT) AS ActiveOnly FROM dbo.WN_BookingAttendants ba ORDER BY ba.Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 10 ba.BookingDetailId, ba.CustomerId, CAST(NULL AS INT) AS PersonId, CAST(0 AS BIT) AS ActiveOnly FROM dbo.WN_BookingAttendants ba ORDER BY ba.Id) b UNION ALL SELECT * FROM (SELECT TOP 5 ba.BookingDetailId, ba.CustomerId, ba.PersonId, CAST(1 AS BIT) AS ActiveOnly FROM dbo.WN_BookingAttendants ba WHERE ba.AssignedTo IS NOT NULL ORDER BY ba.AssignedTo) c UNION ALL SELECT -1, -1, NULL, 1"
+    },
+    {
+      "name": "GetPersonScopeAsync: WN_Persons_GetScope (3 result sets)",
+      "old": { "sql": "\n                SELECT COUNT(1) FROM dbo.WN_Persons p WITH (NOLOCK) WHERE p.PersonId = @PersonId;\n                SELECT DISTINCT s.LocationId\n                  FROM dbo.WN_BookingAttendants ba WITH (NOLOCK)\n                  JOIN dbo.WN_BookingDetails d WITH (NOLOCK) ON d.Id = ba.BookingDetailId\n                  JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid\n                  JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n                 WHERE ba.PersonId = @PersonId AND s.LocationId IS NOT NULL;\n                SELECT DISTINCT ca.CustomerId FROM dbo.WN_CustomerAttendants ca WITH (NOLOCK) WHERE ca.PersonId = @PersonId;" },
+      "new": { "proc": "dbo.WN_Persons_GetScope" },
+      "params": { "PersonId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 10 PersonId FROM dbo.WN_BookingAttendants GROUP BY PersonId ORDER BY COUNT(*) DESC, PersonId) a UNION SELECT * FROM (SELECT TOP 10 PersonId FROM dbo.WN_Persons ORDER BY PersonId DESC) b UNION SELECT -1"
+    },
+    {
+      "name": "GetBookingDetailIdsInLocationsAsync: WN_BookingDetails_GetIdsInLocations",
+      "old": { "sql": "\n                SELECT d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n                  JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid\n                  JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n                 WHERE s.LocationId IN ({LocationIds});" },
+      "new": { "proc": "dbo.WN_BookingDetails_GetIdsInLocations" },
+      "params": { "LocationIds": "VarChar(MAX)" },
+      "paramSql": "SELECT CAST(Id AS VARCHAR(MAX)) AS LocationIds FROM dbo.WN_Locations UNION ALL SELECT (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Locations) UNION ALL SELECT '99999'"
+    },
+    {
+      "name": "GetBookingDetailIdsInLocationsAsync with no location: the C# sent IN (NULL), the procedure gets \"\"",
+      "old": { "sql": "\n                SELECT d.Id FROM dbo.WN_BookingDetails d WITH (NOLOCK)\n                  JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = d.BookingGuid\n                  JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId\n                 WHERE s.LocationId IN (NULL);" },
+      "new": { "proc": "dbo.WN_BookingDetails_GetIdsInLocations" },
+      "params": { "LocationIds": "VarChar(MAX)" },
+      "paramSets": [ { "LocationIds": "" }, { "LocationIds": null } ]
+    }
+  ]
+}

@@ -28,11 +28,11 @@ namespace WorkNest.Infrastructure.Repositories
             await using var c = new SqlConnection(_connectionString);
             await c.OpenAsync();
 
-            async Task Read(string sql, Action<SqlDataReader> each)
+            async Task Read(string procedure, Action<SqlDataReader> each)
             {
                 try
                 {
-                    await using var cmd = new SqlCommand(sql, c) { CommandTimeout = 30 };
+                    await using var cmd = new SqlCommand(procedure, c) { CommandType = CommandType.StoredProcedure, CommandTimeout = 30 };
                     cmd.Parameters.Add("@D", SqlDbType.Int).Value = bookingDetailId;
                     await using var r = await cmd.ExecuteReaderAsync();
                     while (await r.ReadAsync()) each(r);
@@ -43,12 +43,7 @@ namespace WorkNest.Infrastructure.Repositories
             string Day(object v) => _clock.FromUtc(DateTime.SpecifyKind(Convert.ToDateTime(v), DateTimeKind.Utc)).ToString("yyyy-MM-dd");
 
             // Staff: first insert of the assignment (oldest first, so the earliest wins).
-            await Read(@"SELECT a.ChangedAt, a.NewValues, a.ChangedByUserEmail
-                           FROM dbo.WN_AuditLog a WITH (NOLOCK)
-                          WHERE a.EntityName = N'WN_BookingAttendants' AND a.Operation = 'I'
-                            AND ISJSON(a.NewValues) = 1
-                            AND TRY_CAST(JSON_VALUE(a.NewValues, '$.BookingDetailId') AS INT) = @D
-                          ORDER BY a.ChangedAt DESC",
+            await Read("dbo.WN_AuditLog_GetBookingAttendantInserts",
                 r =>
                 {
                     try
@@ -66,11 +61,7 @@ namespace WorkNest.Infrastructure.Repositories
                 });
 
             // Customer-added people override (the staff assignment behind them is just the CNIC verification).
-            await Read(@"SELECT r.PersonId, r.AddedAt, u.Email AS AddedByEmail
-                           FROM dbo.WN_BookingEmployeeRequests r WITH (NOLOCK)
-                           LEFT JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = r.AddedByUserId
-                          WHERE r.BookingDetailId = @D AND r.Status IN (N'Pending', N'Verified')
-                          ORDER BY r.AddedAt DESC",
+            await Read("dbo.WN_BookingEmployeeRequests_GetAddedInfo",
                 r => result[Convert.ToInt32(r["PersonId"])] = new AttendantAddedInfo
                 {
                     PersonId = Convert.ToInt32(r["PersonId"]), ByCustomer = true,

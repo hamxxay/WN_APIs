@@ -7,7 +7,7 @@ using WorkNest.Application.Interfaces;
 namespace WorkNest.Infrastructure.Repositories
 {
     /// <summary>
-    /// Rent schedule storage (script CQ_01_rent_schedule): dbo.WN_QuotationSchedule, dbo.WN_BookingSchedule, dbo.WN_BookingScheduleChanges, plain SQL.
+    /// Rent schedule storage (script CQ_01_rent_schedule): dbo.WN_QuotationSchedule, dbo.WN_BookingSchedule, dbo.WN_BookingScheduleChanges, through procedures.
     /// <see cref="IsSetUpAsync"/> asks the catalog once (a yes is kept, a no is re-checked every minute).
     /// </summary>
     public sealed class RentScheduleRepository : IRentScheduleRepository
@@ -31,6 +31,8 @@ namespace WorkNest.Infrastructure.Repositories
             await c.OpenAsync(ct);
             return c;
         }
+
+        private static SqlCommand Proc(string name, SqlConnection c, SqlTransaction? tx = null) => new(name, c, tx) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
 
         public async Task<bool> IsSetUpAsync(CancellationToken ct = default)
         {
@@ -76,14 +78,10 @@ namespace WorkNest.Infrastructure.Repositories
             return await HasOfferColumnAsync(c, null, ct);
         }
 
-        private const string Cols = "RowNo, PeriodStart, PeriodEnd, MonthFraction, MonthlyRent, ServiceCharge, RoomRent, DiscountType, DiscountValue, DiscountAmount, RentAfterDiscount, Tax, SecurityDeposit, Total";
-
         public async Task<IReadOnlyList<StoredScheduleRow>> GetQuotationRowsAsync(int quotationId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            bool offerCol = await HasOfferColumnAsync(c, null, ct);
-            await using var cmd = new SqlCommand($"SELECT {Cols}{(offerCol ? ", OfferDiscount" : "")} FROM dbo.WN_QuotationSchedule WITH (NOLOCK) WHERE QuotationId = @Id ORDER BY RowNo", c)
-                { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_QuotationSchedule_GetRows", c);   // in RowNo order; OfferDiscount last
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             var list = new List<StoredScheduleRow>();
             await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -95,7 +93,7 @@ namespace WorkNest.Infrastructure.Repositories
                     DiscountType = r.GetString(7), DiscountValue = r.GetDecimal(8), DiscountAmount = r.GetDecimal(9),
                     RentAfterDiscount = r.GetDecimal(10), Tax = r.GetDecimal(11),
                     SecurityDeposit = r.IsDBNull(12) ? null : r.GetDecimal(12), Total = r.GetDecimal(13),
-                    OfferDiscount = offerCol && !r.IsDBNull(14) ? r.GetDecimal(14) : null
+                    OfferDiscount = r.IsDBNull(14) ? null : r.GetDecimal(14)
                 });
             return list;
         }
@@ -103,17 +101,15 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task ReplaceQuotationRowsAsync(int quotationId, IReadOnlyList<StoredScheduleRow> rows, QuotationScheduleHeader? header, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            bool offerCol = await HasOfferColumnAsync(c, null, ct);
             await using var tx = (SqlTransaction)await c.BeginTransactionAsync(ct);
-            await using (var del = new SqlCommand("DELETE FROM dbo.WN_QuotationSchedule WHERE QuotationId = @Id", c, tx) { CommandTimeout = CommandTimeoutSeconds })
+            await using (var del = Proc("dbo.WN_QuotationSchedule_DeleteByQuotation", c, tx))
             {
                 del.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
                 await del.ExecuteNonQueryAsync(ct);
             }
             foreach (var r in rows)
             {
-                await using var ins = new SqlCommand(@"INSERT INTO dbo.WN_QuotationSchedule (QuotationId, " + Cols + (offerCol ? ", OfferDiscount" : "") + @")
-                    VALUES (@Q, @RowNo, @PS, @PE, @F, @MR, @SC, @RR, @DT, @DV, @DA, @RAD, @Tax, @SD, @Tot" + (offerCol ? ", @OD" : "") + ")", c, tx) { CommandTimeout = CommandTimeoutSeconds };
+                await using var ins = Proc("dbo.WN_QuotationSchedule_InsertRow", c, tx);
                 ins.Parameters.Add("@Q", SqlDbType.Int).Value = quotationId;
                 ins.Parameters.Add("@RowNo", SqlDbType.Int).Value = r.RowNo;
                 ins.Parameters.Add("@PS", SqlDbType.Date).Value = r.PeriodStart.Date;
@@ -129,13 +125,12 @@ namespace WorkNest.Infrastructure.Repositories
                 ins.Parameters.Add("@Tax", SqlDbType.Decimal).Value = r.Tax;
                 ins.Parameters.Add("@SD", SqlDbType.Decimal).Value = (object?)r.SecurityDeposit ?? DBNull.Value;
                 ins.Parameters.Add("@Tot", SqlDbType.Decimal).Value = r.Total;
-                if (offerCol) ins.Parameters.Add("@OD", SqlDbType.Decimal).Value = (object?)r.OfferDiscount ?? DBNull.Value;
+                ins.Parameters.Add("@OD", SqlDbType.Decimal).Value = (object?)r.OfferDiscount ?? DBNull.Value;
                 await ins.ExecuteNonQueryAsync(ct);
             }
             if (header != null)
             {
-                await using var upd = new SqlCommand(@"UPDATE dbo.WN_Quotations SET SubtotalAmount = @Sub, DiscountType = N'Amount', DiscountPercentage = 0,
-                        DiscountAmount = @Disc, SecurityDeposit = @Dep, TotalAmount = @Tot WHERE Id = @Id", c, tx) { CommandTimeout = CommandTimeoutSeconds };
+                await using var upd = Proc("dbo.WN_Quotations_SetScheduleTotals", c, tx);
                 upd.Parameters.Add("@Sub", SqlDbType.Decimal).Value = header.Subtotal;
                 upd.Parameters.Add("@Disc", SqlDbType.Decimal).Value = header.DiscountAmount;
                 upd.Parameters.Add("@Dep", SqlDbType.Decimal).Value = header.SecurityDeposit;
@@ -152,7 +147,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task VoidQuotationAsync(int quotationId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            await using var cmd = new SqlCommand("UPDATE dbo.WN_Quotations SET IsActive = 0, Status = N'Inactive' WHERE Id = @Id", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_Quotations_Void", c);
             cmd.Parameters.Add("@Id", SqlDbType.Int).Value = quotationId;
             await cmd.ExecuteNonQueryAsync(ct);
         }
@@ -160,9 +155,7 @@ namespace WorkNest.Infrastructure.Repositories
         public async Task CopyQuotationRowsAsync(int sourceQuotationId, int newQuotationId, CancellationToken ct = default)
         {
             await using var c = await OpenAsync(ct);
-            string extra = await HasOfferColumnAsync(c, null, ct) ? ", OfferDiscount" : "";
-            await using var cmd = new SqlCommand($@"INSERT INTO dbo.WN_QuotationSchedule (QuotationId, {Cols}{extra})
-                SELECT @New, {Cols}{extra} FROM dbo.WN_QuotationSchedule WHERE QuotationId = @Src", c) { CommandTimeout = CommandTimeoutSeconds };
+            await using var cmd = Proc("dbo.WN_QuotationSchedule_CopyToQuotation", c);
             cmd.Parameters.Add("@New", SqlDbType.Int).Value = newQuotationId;
             cmd.Parameters.Add("@Src", SqlDbType.Int).Value = sourceQuotationId;
             await cmd.ExecuteNonQueryAsync(ct);

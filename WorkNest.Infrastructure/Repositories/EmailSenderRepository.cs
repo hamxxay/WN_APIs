@@ -10,7 +10,6 @@ namespace WorkNest.Infrastructure.Repositories
     public sealed class EmailSenderRepository : IEmailSenderRepository
     {
         private const int CommandTimeoutSeconds = 15;
-        private const string SelectSql = "SELECT TypeKey, Mailbox, FromName, UpdatedBy, UpdatedAt FROM dbo.WN_EmailSenders WITH (NOLOCK)";
         private readonly string _connectionString;
 
         public EmailSenderRepository(IConfiguration configuration)
@@ -31,7 +30,8 @@ namespace WorkNest.Infrastructure.Repositories
             {
                 await using var c = new SqlConnection(_connectionString);
                 await c.OpenAsync(ct);
-                await using var cmd = new SqlCommand(SelectSql, c) { CommandTimeout = CommandTimeoutSeconds };
+                // All senders (@TypeKey NULL).
+                await using var cmd = new SqlCommand("dbo.WN_EmailSenders_Get", c) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
                 await using var r = await cmd.ExecuteReaderAsync(ct);
                 var list = new List<EmailSenderRow>();
                 while (await r.ReadAsync(ct)) list.Add(Map(r));
@@ -46,11 +46,8 @@ namespace WorkNest.Infrastructure.Repositories
             {
                 await using var c = new SqlConnection(_connectionString);
                 await c.OpenAsync(ct);
-                await using (var cmd = new SqlCommand(@"
-                    UPDATE dbo.WN_EmailSenders SET Mailbox = @Mailbox, FromName = @FromName, UpdatedBy = @By, UpdatedAt = SYSUTCDATETIME() WHERE TypeKey = @Key;
-                    IF @@ROWCOUNT = 0
-                        INSERT INTO dbo.WN_EmailSenders (TypeKey, Mailbox, FromName, UpdatedBy, UpdatedAt) VALUES (@Key, @Mailbox, @FromName, @By, SYSUTCDATETIME());", c)
-                { CommandTimeout = CommandTimeoutSeconds })
+                // Update, else insert.
+                await using (var cmd = new SqlCommand("dbo.WN_EmailSenders_Save", c) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds })
                 {
                     cmd.Parameters.Add("@Key", SqlDbType.VarChar, 40).Value = typeKey;
                     cmd.Parameters.Add("@Mailbox", SqlDbType.VarChar, 20).Value = mailbox;
@@ -58,8 +55,8 @@ namespace WorkNest.Infrastructure.Repositories
                     cmd.Parameters.Add("@By", SqlDbType.NVarChar, 256).Value = (object?)userEmail ?? DBNull.Value;
                     await cmd.ExecuteNonQueryAsync(ct);
                 }
-                await using var sel = new SqlCommand(SelectSql + " WHERE TypeKey = @Key", c) { CommandTimeout = CommandTimeoutSeconds };
-                sel.Parameters.Add("@Key", SqlDbType.VarChar, 40).Value = typeKey;
+                await using var sel = new SqlCommand("dbo.WN_EmailSenders_Get", c) { CommandType = CommandType.StoredProcedure, CommandTimeout = CommandTimeoutSeconds };
+                sel.Parameters.Add("@TypeKey", SqlDbType.VarChar, 40).Value = typeKey;
                 await using var r = await sel.ExecuteReaderAsync(ct);
                 await r.ReadAsync(ct);
                 return Map(r);

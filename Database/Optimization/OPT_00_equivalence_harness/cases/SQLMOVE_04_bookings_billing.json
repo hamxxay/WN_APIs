@@ -1,0 +1,69 @@
+// SQLMOVE_04 (Database/Optimization/SQLMOVE_04_bookings_billing.sql): booking, billing, contact and tax reads.
+// old = the SQL text DbRepository.cs sends today; new = the procedure. Id lists the C# interpolated are written the same way.
+// Inputs from real SAC400 rows; values are never printed.
+{
+  "cases": [
+    {
+      "name": "GetOpenAccessSuspensionsDbAsync: WN_HIK_AccessSuspensions_GetOpenByBookings",
+      "old": { "sql": "\n                SELECT s.BookingId, s.InvoiceId, i.InvoiceNumber, i.DueOn, s.SuspendedAt\n                  FROM dbo.WN_HIK_BookingAccessSuspensions s WITH (NOLOCK)\n                  LEFT JOIN dbo.WN_Invoices i WITH (NOLOCK) ON i.Id = s.InvoiceId\n                 WHERE s.ResolvedAt IS NULL\n                   AND (s.OverrideUntil IS NULL OR s.OverrideUntil < @Today)\n                   AND s.BookingId IN ({BookingIds})\n                 ORDER BY s.Id DESC;" },
+      "new": { "proc": "dbo.WN_HIK_AccessSuspensions_GetOpenByBookings" },
+      "params": { "BookingIds": "VarChar(MAX)", "Today": "Date" },
+      "paramSets": [ { "BookingIds": "999999999", "Today": "2026-12-18" } ],
+      "paramSql": "SELECT b.BookingIds, d.Today FROM (SELECT (SELECT STRING_AGG(CAST(BookingId AS VARCHAR(MAX)), ',') FROM dbo.WN_HIK_BookingAccessSuspensions) AS BookingIds UNION ALL SELECT (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Bookings)) b CROSS JOIN (VALUES (CAST(GETDATE() AS DATE)), (CAST('2025-01-01' AS DATE)), (CAST('2030-01-01' AS DATE))) d(Today) WHERE b.BookingIds IS NOT NULL",
+      "ordered": true
+    },
+    {
+      "name": "GetBookingSummaryRowDbAsync: WN_Bookings_GetSummaryRow",
+      "old": { "sql": "SELECT v.* FROM dbo.WN_vw_BookingSummary v WITH (NOLOCK) WHERE v.BookingId = @Id;" },
+      "new": { "proc": "dbo.WN_Bookings_GetSummaryRow" },
+      "params": { "Id": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 24 Id FROM dbo.WN_Bookings ORDER BY Id DESC) a UNION ALL SELECT -1"
+    },
+    {
+      "name": "GetBookingOpenInvoiceDbAsync: WN_Invoices_GetOldestOpenByBooking",
+      "old": { "sql": "\n                SELECT TOP 1 i.Id, i.InvoiceNumber, i.DueOn,\n                       ROUND(ISNULL(i.GrandTotal, 0), 2)\n                       - CASE WHEN ISNULL(i.WHTAmount, 0) > 0 THEN ROUND(i.WHTAmount, 2)\n                              WHEN i.InvoiceTypeId = 6 THEN ROUND(ROUND(ISNULL(i.GrandTotal, 0), 2) * (ISNULL(i.WHTRate, 0) / 100.0), 2)\n                              ELSE 0 END\n                       - ISNULL(i.PaidTotal, 0) AS AmountDue\n                FROM dbo.WN_Invoices i WITH (NOLOCK)\n                WHERE i.BookingId = @BookingId\n                  AND ISNULL(i.StatusId, 0) NOT IN (40, 86)\n                  AND ISNULL(NULLIF(i.ApprovalStatus, ''), 'Approved') = 'Approved'\n                  AND ROUND(ISNULL(i.GrandTotal, 0), 2)\n                      - CASE WHEN ISNULL(i.WHTAmount, 0) > 0 THEN ROUND(i.WHTAmount, 2)\n                             WHEN i.InvoiceTypeId = 6 THEN ROUND(ROUND(ISNULL(i.GrandTotal, 0), 2) * (ISNULL(i.WHTRate, 0) / 100.0), 2)\n                             ELSE 0 END\n                      - ISNULL(i.PaidTotal, 0) >= 1\n                ORDER BY i.Id;" },
+      "new": { "proc": "dbo.WN_Invoices_GetOldestOpenByBooking" },
+      "params": { "BookingId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 BookingId FROM dbo.WN_Invoices WHERE BookingId IS NOT NULL GROUP BY BookingId ORDER BY COUNT(*) DESC, BookingId) a UNION SELECT * FROM (SELECT TOP 10 BookingId FROM dbo.WN_Invoices WHERE BookingId IS NOT NULL AND (InvoiceTypeId = 6 OR WHTAmount > 0) ORDER BY Id DESC) b UNION SELECT -1",
+      "maxSets": 40
+    },
+    {
+      "name": "GetSpaceConfigPriceAsync: WN_SpaceConfig_GetPriceForSpace",
+      "old": { "sql": "\n                SELECT TOP 1 pc.PricePerHour, pc.PricePerDay, pc.PricePerMonth, pc.SecurityDeposit\n                FROM dbo.WN_SpaceConfig pc WITH (NOLOCK)\n                JOIN dbo.WN_Spaces      s   WITH (NOLOCK) ON s.Id   = @SpaceId\n                JOIN dbo.WN_SpaceTypes  st  WITH (NOLOCK) ON st.Id  = s.SpaceTypeId\n                LEFT JOIN dbo.WN_SpaceTypes pst WITH (NOLOCK) ON pst.Id = pc.SpaceTypeId\n                WHERE pc.LocationId = s.LocationId AND pc.Status = 1\n                  AND (pc.SpaceTypeId = s.SpaceTypeId OR pst.CategoryId = st.CategoryId)\n                ORDER BY CASE WHEN pc.SpaceTypeId = s.SpaceTypeId THEN 0 ELSE 1 END, pc.Id DESC" },
+      "new": { "proc": "dbo.WN_SpaceConfig_GetPriceForSpace" },
+      "params": { "SpaceId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 30 Id AS SpaceId FROM dbo.WN_Spaces ORDER BY Id DESC) a UNION ALL SELECT -1",
+      "maxSets": 40
+    },
+    {
+      "name": "GetBookingDetailIdsForBookingDbAsync: WN_BookingDetails_GetIdsByBooking",
+      "old": { "sql": "\n                SELECT bd.Id\n                FROM dbo.WN_BookingDetails bd WITH (NOLOCK)\n                JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid\n                WHERE b.Id = @BookingId;" },
+      "new": { "proc": "dbo.WN_BookingDetails_GetIdsByBooking" },
+      "params": { "BookingId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 b.Id AS BookingId FROM dbo.WN_Bookings b JOIN dbo.WN_BookingDetails bd ON bd.BookingGuid = b.IdGUID GROUP BY b.Id ORDER BY COUNT(*) DESC, b.Id) a UNION ALL SELECT -1"
+    },
+    {
+      "name": "GetAccessStatusExportDbAsync: WN_AccessStatus_GetExport",
+      "old": { "sql": "SELECT PersonGuid, Name, Phone, Email, IsEnabled, BookingDetailId, CustomerId FROM dbo.WN_vw_AccessStatusExport;" },
+      "new": { "proc": "dbo.WN_AccessStatus_GetExport" },
+      "paramSets": [ {} ]
+    },
+    {
+      "name": "GetLatestContactFeedbackAsync: WN_ContactFeedback_GetLatest",
+      "old": { "sql": "\n                    SELECT f.ContactId, f.Outcome, f.Reason, f.FollowUpOn, f.QuotationId, f.CreatedOn\n                    FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY ContactId ORDER BY Id DESC) AS rn\n                          FROM dbo.WN_ContactFeedback WITH (NOLOCK)\n                          WHERE ContactId IN ({ContactIds})) f\n                    WHERE f.rn = 1;" },
+      "new": { "proc": "dbo.WN_ContactFeedback_GetLatest" },
+      "params": { "ContactIds": "VarChar(MAX)" },
+      "paramSets": [ { "ContactIds": "999999999" } ],
+      "paramSql": "SELECT (SELECT STRING_AGG(CAST(Id AS VARCHAR(MAX)), ',') FROM dbo.WN_Contacts) AS ContactIds UNION ALL SELECT * FROM (SELECT TOP 10 CAST(ContactId AS VARCHAR(MAX)) AS ContactIds FROM dbo.WN_ContactFeedback GROUP BY ContactId ORDER BY COUNT(*) DESC, ContactId) x"
+    },
+    {
+      "name": "GetSupportTaxRateAsync: WN_Tax_GetSupportRate (space, location, neither, unknown)",
+      "old": { "sql": "\nDECLARE @ProvinceId INT = 4;\nIF @SpaceId IS NOT NULL\nBEGIN\n    SELECT @ProvinceId = loc.ProvinceId \n    FROM dbo.WN_Spaces s\n    JOIN dbo.WN_Locations loc ON loc.Id = s.LocationId\n    WHERE s.Id = @SpaceId;\nEND\nELSE IF @LocationId IS NOT NULL\nBEGIN\n    SELECT @ProvinceId = loc.ProvinceId \n    FROM dbo.WN_Locations loc\n    WHERE loc.Id = @LocationId;\nEND\n\nIF @ProvinceId IS NULL SET @ProvinceId = 4;\n\nDECLARE @TaxApplicable BIT = 1;\nSELECT TOP 1 @TaxApplicable = pct.TaxApplicable\nFROM dbo.WN_ProvinceChargeTypeTax pct\nWHERE pct.ProvinceId = @ProvinceId AND pct.ChargeTypeId = 4;\n\nDECLARE @TaxPercentage DECIMAL(18,2) = 0.00;\nIF @TaxApplicable = 1\nBEGIN\n    SELECT TOP 1 @TaxPercentage = ISNULL(t.TaxPercentage, 0.00)\n    FROM dbo.WN_Tax t\n    WHERE t.ProvinceId = @ProvinceId\n      AND (t.StartDate IS NULL OR t.StartDate <= CAST(GETDATE() AS DATE))\n      AND (t.EndDate IS NULL OR t.EndDate >= CAST(GETDATE() AS DATE))\n    ORDER BY t.Id DESC;\nEND\n\nSELECT ISNULL(@TaxPercentage, 0.00) AS TaxPercentage, ISNULL(@TaxApplicable, 1) AS TaxApplicable;" },
+      "new": { "proc": "dbo.WN_Tax_GetSupportRate" },
+      "params": { "LocationId": "Int", "SpaceId": "Int" },
+      "paramSets": [ { "LocationId": null, "SpaceId": null }, { "LocationId": -1, "SpaceId": null }, { "LocationId": null, "SpaceId": -1 } ],
+      "paramSql": "SELECT Id AS LocationId, CAST(NULL AS INT) AS SpaceId FROM dbo.WN_Locations UNION ALL SELECT * FROM (SELECT TOP 15 s.LocationId, s.Id FROM dbo.WN_Spaces s ORDER BY s.Id DESC) x",
+      "maxSets": 40
+    }
+  ]
+}

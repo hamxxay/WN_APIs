@@ -1,0 +1,312 @@
+// SQLMOVE_15 (Database/Optimization/SQLMOVE_15_invoice_content_quotation_approval.sql): InvoiceContentRepository and
+// QuotationApprovalRepository. old = the SQL the C# sends today, new = the procedure. Each side runs in its own transaction, always rolled
+// back, except the "no draft" publish case (noTransaction: it writes nothing; the state check proves it). "seed" inserts two drafts and a
+// superseded version (fixed ids 990001-990003). Audit-trigger rows of WN_Quotations / WN_QuotationDetails are part of the snapshots.
+{
+  "cases": [
+    {
+      "name": "InvoiceContentRepository.GetLocationsAsync: WN_InvoiceContent_GetLocations",
+      "ordered": true,
+      "old": {
+        "sql": "\n                SELECT ids.LocationId, l.Name AS LocationName,\n                       CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_InvoiceContentVersions v WHERE v.LocationId = ids.LocationId) THEN 1 ELSE 0 END AS HasContent\n                  FROM (SELECT LocationId FROM (VALUES (1), (2), (3)) k(LocationId)\n                        UNION SELECT Id FROM dbo.WN_Locations) ids\n                  LEFT JOIN dbo.WN_Locations l ON l.Id = ids.LocationId\n                 ORDER BY ids.LocationId;"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceContent_GetLocations"
+      }
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_InvoiceContentVersions ON;\nINSERT INTO dbo.WN_InvoiceContentVersions (Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy) VALUES\n (990001, 1, NULL, 'Draft', N'{\"footer\":\"seed draft 1\"}', '2026-12-20 10:00', N'seed@example.invalid', '2026-12-20 11:00', N'seed2@example.invalid', NULL, NULL),\n (990002, 2, NULL, 'Draft', N'{\"footer\":\"seed draft 2\"}', '2026-12-19 10:00', NULL, NULL, NULL, NULL, NULL),\n (990003, 4, 2, 'Superseded', N'{\"footer\":\"old\"}', '2026-11-01 10:00', N'a', NULL, NULL, '2026-11-02 10:00', N'b');\nSET IDENTITY_INSERT dbo.WN_InvoiceContentVersions OFF;",
+      "name": "InvoiceContentRepository.GetVersionsAsync: WN_InvoiceContentVersions_GetByLocation",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy FROM dbo.WN_InvoiceContentVersions WHERE LocationId = @loc ORDER BY ISNULL(VersionNo, 2147483647), Id;"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceContentVersions_GetByLocation"
+      },
+      "params": {
+        "loc": "Int"
+      },
+      "paramSql": "SELECT 1 AS loc UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_InvoiceContentVersions ON;\nINSERT INTO dbo.WN_InvoiceContentVersions (Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy) VALUES\n (990001, 1, NULL, 'Draft', N'{\"footer\":\"seed draft 1\"}', '2026-12-20 10:00', N'seed@example.invalid', '2026-12-20 11:00', N'seed2@example.invalid', NULL, NULL),\n (990002, 2, NULL, 'Draft', N'{\"footer\":\"seed draft 2\"}', '2026-12-19 10:00', NULL, NULL, NULL, NULL, NULL),\n (990003, 4, 2, 'Superseded', N'{\"footer\":\"old\"}', '2026-11-01 10:00', N'a', NULL, NULL, '2026-11-02 10:00', N'b');\nSET IDENTITY_INSERT dbo.WN_InvoiceContentVersions OFF;",
+      "name": "InvoiceContentRepository.GetVersionAsync: WN_InvoiceContentVersions_GetById",
+      "old": {
+        "sql": "SELECT Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy FROM dbo.WN_InvoiceContentVersions WHERE Id = @id;"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceContentVersions_GetById"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 Id AS id FROM dbo.WN_InvoiceContentVersions ORDER BY Id) a UNION ALL SELECT 990001 UNION ALL SELECT 990002 UNION ALL SELECT 990003 UNION ALL SELECT -1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_InvoiceContentVersions ON;\nINSERT INTO dbo.WN_InvoiceContentVersions (Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy) VALUES\n (990001, 1, NULL, 'Draft', N'{\"footer\":\"seed draft 1\"}', '2026-12-20 10:00', N'seed@example.invalid', '2026-12-20 11:00', N'seed2@example.invalid', NULL, NULL),\n (990002, 2, NULL, 'Draft', N'{\"footer\":\"seed draft 2\"}', '2026-12-19 10:00', NULL, NULL, NULL, NULL, NULL),\n (990003, 4, 2, 'Superseded', N'{\"footer\":\"old\"}', '2026-11-01 10:00', N'a', NULL, NULL, '2026-11-02 10:00', N'b');\nSET IDENTITY_INSERT dbo.WN_InvoiceContentVersions OFF;",
+      "name": "InvoiceContentRepository.GetVersionByNoAsync: WN_InvoiceContentVersions_GetByNo",
+      "old": {
+        "sql": "SELECT Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy FROM dbo.WN_InvoiceContentVersions WHERE LocationId = @loc AND VersionNo = @no;"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceContentVersions_GetByNo"
+      },
+      "params": {
+        "loc": "Int",
+        "no": "Int"
+      },
+      "paramSql": "SELECT 1 AS loc, 1 AS no UNION ALL SELECT 4, 2 UNION ALL SELECT 4, 1 UNION ALL SELECT 2, 2 UNION ALL SELECT 3, 1 UNION ALL SELECT -1, 1"
+    },
+    {
+      "seed": "SET IDENTITY_INSERT dbo.WN_InvoiceContentVersions ON;\nINSERT INTO dbo.WN_InvoiceContentVersions (Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy) VALUES\n (990001, 1, NULL, 'Draft', N'{\"footer\":\"seed draft 1\"}', '2026-12-20 10:00', N'seed@example.invalid', '2026-12-20 11:00', N'seed2@example.invalid', NULL, NULL),\n (990002, 2, NULL, 'Draft', N'{\"footer\":\"seed draft 2\"}', '2026-12-19 10:00', NULL, NULL, NULL, NULL, NULL),\n (990003, 4, 2, 'Superseded', N'{\"footer\":\"old\"}', '2026-11-01 10:00', N'a', NULL, NULL, '2026-11-02 10:00', N'b');\nSET IDENTITY_INSERT dbo.WN_InvoiceContentVersions OFF;",
+      "name": "InvoiceContentRepository.GetPublishedAsync: WN_InvoiceContentVersions_GetPublished",
+      "old": {
+        "sql": "SELECT Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy FROM dbo.WN_InvoiceContentVersions WHERE LocationId = @loc AND Status = 'Published';"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceContentVersions_GetPublished"
+      },
+      "params": {
+        "loc": "Int"
+      },
+      "paramSql": "SELECT 1 AS loc UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_InvoiceContentVersions ON;\nINSERT INTO dbo.WN_InvoiceContentVersions (Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy) VALUES\n (990001, 1, NULL, 'Draft', N'{\"footer\":\"seed draft 1\"}', '2026-12-20 10:00', N'seed@example.invalid', '2026-12-20 11:00', N'seed2@example.invalid', NULL, NULL),\n (990002, 2, NULL, 'Draft', N'{\"footer\":\"seed draft 2\"}', '2026-12-19 10:00', NULL, NULL, NULL, NULL, NULL),\n (990003, 4, 2, 'Superseded', N'{\"footer\":\"old\"}', '2026-11-01 10:00', N'a', NULL, NULL, '2026-11-02 10:00', N'b');\nSET IDENTITY_INSERT dbo.WN_InvoiceContentVersions OFF;",
+      "name": "InvoiceContentRepository.EnsureSeedAsync: WN_InvoiceContentVersions_EnsureSeed",
+      "old": {
+        "sql": "\n                INSERT INTO dbo.WN_InvoiceContentVersions (LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, PublishedAt, PublishedBy)\n                SELECT @loc, 1, 'Published', @json, DATEADD(HOUR, 5, SYSUTCDATETIME()), @by, DATEADD(HOUR, 5, SYSUTCDATETIME()), @by\n                 WHERE NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceContentVersions WITH (UPDLOCK, HOLDLOCK) WHERE LocationId = @loc);"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceContentVersions_EnsureSeed"
+      },
+      "params": {
+        "loc": "Int",
+        "json": "NVarChar(MAX)",
+        "by": "NVarChar(4000)"
+      },
+      "snapshot": "SELECT LocationId, VersionNo, Status, ContentJson, CASE WHEN CreatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, CreatedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedAt, CreatedBy, CASE WHEN UpdatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, UpdatedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedAt, UpdatedBy, CASE WHEN PublishedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, PublishedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS PublishedAt, PublishedBy\n  FROM dbo.WN_InvoiceContentVersions ORDER BY LocationId, ISNULL(VersionNo, 0), Status",
+      "paramSql": "SELECT 1 AS loc, N'{\"footer\":\"x\"}' AS json, N'seeder' AS [by] UNION ALL SELECT 99, N'{\"footer\":\"new\"}', N'seeder' UNION ALL SELECT 98, N'{}', NULL UNION ALL SELECT 97, N'not json', N'x'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_InvoiceContentVersions ON;\nINSERT INTO dbo.WN_InvoiceContentVersions (Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy) VALUES\n (990001, 1, NULL, 'Draft', N'{\"footer\":\"seed draft 1\"}', '2026-12-20 10:00', N'seed@example.invalid', '2026-12-20 11:00', N'seed2@example.invalid', NULL, NULL),\n (990002, 2, NULL, 'Draft', N'{\"footer\":\"seed draft 2\"}', '2026-12-19 10:00', NULL, NULL, NULL, NULL, NULL),\n (990003, 4, 2, 'Superseded', N'{\"footer\":\"old\"}', '2026-11-01 10:00', N'a', NULL, NULL, '2026-11-02 10:00', N'b');\nSET IDENTITY_INSERT dbo.WN_InvoiceContentVersions OFF;",
+      "name": "InvoiceContentRepository.SaveDraftAsync (draft exists): WN_InvoiceContentVersions_SaveDraft",
+      "compareRowsAffected": false,
+      "ignoreColumns": [
+        "UpdatedAt"
+      ],
+      "old": {
+        "sql": "\n                SET XACT_ABORT ON;\n                BEGIN TRANSACTION;\n                UPDATE dbo.WN_InvoiceContentVersions SET ContentJson = @json, UpdatedAt = DATEADD(HOUR, 5, SYSUTCDATETIME()), UpdatedBy = @by\n                 WHERE LocationId = @loc AND Status = 'Draft';\n                IF @@ROWCOUNT = 0\n                    INSERT INTO dbo.WN_InvoiceContentVersions (LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy)\n                    VALUES (@loc, NULL, 'Draft', @json, DATEADD(HOUR, 5, SYSUTCDATETIME()), @by);\n                COMMIT TRANSACTION;\n                SELECT Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy FROM dbo.WN_InvoiceContentVersions WHERE LocationId = @loc AND Status = 'Draft';"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceContentVersions_SaveDraft"
+      },
+      "params": {
+        "loc": "Int",
+        "json": "NVarChar(MAX)",
+        "by": "NVarChar(4000)"
+      },
+      "snapshot": "SELECT LocationId, VersionNo, Status, ContentJson, CASE WHEN CreatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, CreatedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedAt, CreatedBy, CASE WHEN UpdatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, UpdatedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedAt, UpdatedBy, CASE WHEN PublishedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, PublishedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS PublishedAt, PublishedBy\n  FROM dbo.WN_InvoiceContentVersions ORDER BY LocationId, ISNULL(VersionNo, 0), Status",
+      "paramSql": "SELECT 1 AS loc, N'{\"footer\":\"edited\"}' AS json, N'editor' AS [by] UNION ALL SELECT 2, N'{\"footer\":\"edited 2\"}', NULL"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_InvoiceContentVersions ON;\nINSERT INTO dbo.WN_InvoiceContentVersions (Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy) VALUES\n (990001, 1, NULL, 'Draft', N'{\"footer\":\"seed draft 1\"}', '2026-12-20 10:00', N'seed@example.invalid', '2026-12-20 11:00', N'seed2@example.invalid', NULL, NULL),\n (990002, 2, NULL, 'Draft', N'{\"footer\":\"seed draft 2\"}', '2026-12-19 10:00', NULL, NULL, NULL, NULL, NULL),\n (990003, 4, 2, 'Superseded', N'{\"footer\":\"old\"}', '2026-11-01 10:00', N'a', NULL, NULL, '2026-11-02 10:00', N'b');\nSET IDENTITY_INSERT dbo.WN_InvoiceContentVersions OFF;",
+      "name": "InvoiceContentRepository.SaveDraftAsync (draft new): WN_InvoiceContentVersions_SaveDraft",
+      "compareRowsAffected": false,
+      "ignoreColumns": [
+        "Id",
+        "CreatedAt"
+      ],
+      "old": {
+        "sql": "\n                SET XACT_ABORT ON;\n                BEGIN TRANSACTION;\n                UPDATE dbo.WN_InvoiceContentVersions SET ContentJson = @json, UpdatedAt = DATEADD(HOUR, 5, SYSUTCDATETIME()), UpdatedBy = @by\n                 WHERE LocationId = @loc AND Status = 'Draft';\n                IF @@ROWCOUNT = 0\n                    INSERT INTO dbo.WN_InvoiceContentVersions (LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy)\n                    VALUES (@loc, NULL, 'Draft', @json, DATEADD(HOUR, 5, SYSUTCDATETIME()), @by);\n                COMMIT TRANSACTION;\n                SELECT Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy FROM dbo.WN_InvoiceContentVersions WHERE LocationId = @loc AND Status = 'Draft';"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceContentVersions_SaveDraft"
+      },
+      "params": {
+        "loc": "Int",
+        "json": "NVarChar(MAX)",
+        "by": "NVarChar(4000)"
+      },
+      "snapshot": "SELECT LocationId, VersionNo, Status, ContentJson, CASE WHEN CreatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, CreatedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedAt, CreatedBy, CASE WHEN UpdatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, UpdatedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedAt, UpdatedBy, CASE WHEN PublishedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, PublishedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS PublishedAt, PublishedBy\n  FROM dbo.WN_InvoiceContentVersions ORDER BY LocationId, ISNULL(VersionNo, 0), Status",
+      "paramSql": "SELECT 3 AS loc, N'{\"footer\":\"first draft\"}' AS json, N'editor' AS [by] UNION ALL SELECT 4, N'[]', NULL UNION ALL SELECT 99, N'{\"a\":1}', N'x'"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_InvoiceContentVersions ON;\nINSERT INTO dbo.WN_InvoiceContentVersions (Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy) VALUES\n (990001, 1, NULL, 'Draft', N'{\"footer\":\"seed draft 1\"}', '2026-12-20 10:00', N'seed@example.invalid', '2026-12-20 11:00', N'seed2@example.invalid', NULL, NULL),\n (990002, 2, NULL, 'Draft', N'{\"footer\":\"seed draft 2\"}', '2026-12-19 10:00', NULL, NULL, NULL, NULL, NULL),\n (990003, 4, 2, 'Superseded', N'{\"footer\":\"old\"}', '2026-11-01 10:00', N'a', NULL, NULL, '2026-11-02 10:00', N'b');\nSET IDENTITY_INSERT dbo.WN_InvoiceContentVersions OFF;",
+      "name": "InvoiceContentRepository.SaveDraftAsync (not JSON: the check fails, nothing kept): WN_InvoiceContentVersions_SaveDraft",
+      "compareRowsAffected": false,
+      "old": {
+        "sql": "\n                SET XACT_ABORT ON;\n                BEGIN TRANSACTION;\n                UPDATE dbo.WN_InvoiceContentVersions SET ContentJson = @json, UpdatedAt = DATEADD(HOUR, 5, SYSUTCDATETIME()), UpdatedBy = @by\n                 WHERE LocationId = @loc AND Status = 'Draft';\n                IF @@ROWCOUNT = 0\n                    INSERT INTO dbo.WN_InvoiceContentVersions (LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy)\n                    VALUES (@loc, NULL, 'Draft', @json, DATEADD(HOUR, 5, SYSUTCDATETIME()), @by);\n                COMMIT TRANSACTION;\n                SELECT Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy FROM dbo.WN_InvoiceContentVersions WHERE LocationId = @loc AND Status = 'Draft';"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceContentVersions_SaveDraft"
+      },
+      "params": {
+        "loc": "Int",
+        "json": "NVarChar(MAX)",
+        "by": "NVarChar(4000)"
+      },
+      "snapshot": "SELECT LocationId, VersionNo, Status, ContentJson, CASE WHEN CreatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, CreatedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedAt, CreatedBy, CASE WHEN UpdatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, UpdatedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedAt, UpdatedBy, CASE WHEN PublishedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, PublishedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS PublishedAt, PublishedBy\n  FROM dbo.WN_InvoiceContentVersions ORDER BY LocationId, ISNULL(VersionNo, 0), Status",
+      "paramSql": "SELECT 1 AS loc, N'not json' AS json, N'editor' AS [by] UNION ALL SELECT 3, N'{broken', NULL"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_InvoiceContentVersions ON;\nINSERT INTO dbo.WN_InvoiceContentVersions (Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy) VALUES\n (990001, 1, NULL, 'Draft', N'{\"footer\":\"seed draft 1\"}', '2026-12-20 10:00', N'seed@example.invalid', '2026-12-20 11:00', N'seed2@example.invalid', NULL, NULL),\n (990002, 2, NULL, 'Draft', N'{\"footer\":\"seed draft 2\"}', '2026-12-19 10:00', NULL, NULL, NULL, NULL, NULL),\n (990003, 4, 2, 'Superseded', N'{\"footer\":\"old\"}', '2026-11-01 10:00', N'a', NULL, NULL, '2026-11-02 10:00', N'b');\nSET IDENTITY_INSERT dbo.WN_InvoiceContentVersions OFF;",
+      "name": "InvoiceContentRepository.DeleteDraftAsync: WN_InvoiceContentVersions_DeleteDraft",
+      "old": {
+        "sql": "DELETE FROM dbo.WN_InvoiceContentVersions WHERE LocationId = @loc AND Status = 'Draft';"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceContentVersions_DeleteDraft"
+      },
+      "params": {
+        "loc": "Int"
+      },
+      "snapshot": "SELECT Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy FROM dbo.WN_InvoiceContentVersions ORDER BY Id",
+      "paramSql": "SELECT 1 AS loc UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "seed": "SET IDENTITY_INSERT dbo.WN_InvoiceContentVersions ON;\nINSERT INTO dbo.WN_InvoiceContentVersions (Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy) VALUES\n (990001, 1, NULL, 'Draft', N'{\"footer\":\"seed draft 1\"}', '2026-12-20 10:00', N'seed@example.invalid', '2026-12-20 11:00', N'seed2@example.invalid', NULL, NULL),\n (990002, 2, NULL, 'Draft', N'{\"footer\":\"seed draft 2\"}', '2026-12-19 10:00', NULL, NULL, NULL, NULL, NULL),\n (990003, 4, 2, 'Superseded', N'{\"footer\":\"old\"}', '2026-11-01 10:00', N'a', NULL, NULL, '2026-11-02 10:00', N'b');\nSET IDENTITY_INSERT dbo.WN_InvoiceContentVersions OFF;",
+      "name": "InvoiceContentRepository.PublishDraftAsync (a draft): WN_InvoiceContentVersions_PublishDraft",
+      "compareRowsAffected": false,
+      "ignoreColumns": [
+        "PublishedAt"
+      ],
+      "old": {
+        "sql": "\n                SET XACT_ABORT ON;\n                BEGIN TRANSACTION;\n                DECLARE @draft INT = (SELECT Id FROM dbo.WN_InvoiceContentVersions WITH (UPDLOCK, HOLDLOCK) WHERE LocationId = @loc AND Status = 'Draft');\n                IF @draft IS NULL\n                BEGIN\n                    ROLLBACK TRANSACTION;\n                    SELECT CAST(NULL AS INT) AS Id WHERE 1 = 0;\n                END\n                ELSE\n                BEGIN\n                    DECLARE @next INT = ISNULL((SELECT MAX(VersionNo) FROM dbo.WN_InvoiceContentVersions WITH (UPDLOCK, HOLDLOCK) WHERE LocationId = @loc), 0) + 1;\n                    DECLARE @now DATETIME2(0) = DATEADD(HOUR, 5, SYSUTCDATETIME());\n                    UPDATE dbo.WN_InvoiceContentVersions SET Status = 'Superseded' WHERE LocationId = @loc AND Status = 'Published';\n                    UPDATE dbo.WN_InvoiceContentVersions SET Status = 'Published', VersionNo = @next, PublishedAt = @now, PublishedBy = @by WHERE Id = @draft;\n                    COMMIT TRANSACTION;\n                    SELECT Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy FROM dbo.WN_InvoiceContentVersions WHERE Id = @draft;\n                END"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceContentVersions_PublishDraft"
+      },
+      "params": {
+        "loc": "Int",
+        "by": "NVarChar(4000)"
+      },
+      "snapshot": "SELECT LocationId, VersionNo, Status, ContentJson, CASE WHEN CreatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, CreatedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS CreatedAt, CreatedBy, CASE WHEN UpdatedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, UpdatedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedAt, UpdatedBy, CASE WHEN PublishedAt IS NULL THEN NULL WHEN DATEDIFF(SECOND, PublishedAt, DATEADD(HOUR, 5, SYSUTCDATETIME())) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS PublishedAt, PublishedBy\n  FROM dbo.WN_InvoiceContentVersions ORDER BY LocationId, ISNULL(VersionNo, 0), Status",
+      "paramSql": "SELECT 1 AS loc, N'publisher' AS [by] UNION ALL SELECT 2, NULL"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "noTransaction": true,
+      "name": "InvoiceContentRepository.PublishDraftAsync (no draft, no transaction around it): WN_InvoiceContentVersions_PublishDraft",
+      "compareRowsAffected": false,
+      "old": {
+        "sql": "\n                SET XACT_ABORT ON;\n                BEGIN TRANSACTION;\n                DECLARE @draft INT = (SELECT Id FROM dbo.WN_InvoiceContentVersions WITH (UPDLOCK, HOLDLOCK) WHERE LocationId = @loc AND Status = 'Draft');\n                IF @draft IS NULL\n                BEGIN\n                    ROLLBACK TRANSACTION;\n                    SELECT CAST(NULL AS INT) AS Id WHERE 1 = 0;\n                END\n                ELSE\n                BEGIN\n                    DECLARE @next INT = ISNULL((SELECT MAX(VersionNo) FROM dbo.WN_InvoiceContentVersions WITH (UPDLOCK, HOLDLOCK) WHERE LocationId = @loc), 0) + 1;\n                    DECLARE @now DATETIME2(0) = DATEADD(HOUR, 5, SYSUTCDATETIME());\n                    UPDATE dbo.WN_InvoiceContentVersions SET Status = 'Superseded' WHERE LocationId = @loc AND Status = 'Published';\n                    UPDATE dbo.WN_InvoiceContentVersions SET Status = 'Published', VersionNo = @next, PublishedAt = @now, PublishedBy = @by WHERE Id = @draft;\n                    COMMIT TRANSACTION;\n                    SELECT Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy FROM dbo.WN_InvoiceContentVersions WHERE Id = @draft;\n                END"
+      },
+      "new": {
+        "proc": "dbo.WN_InvoiceContentVersions_PublishDraft"
+      },
+      "params": {
+        "loc": "Int",
+        "by": "NVarChar(4000)"
+      },
+      "snapshot": "SELECT Id, LocationId, VersionNo, Status, ContentJson, CreatedAt, CreatedBy, UpdatedAt, UpdatedBy, PublishedAt, PublishedBy FROM dbo.WN_InvoiceContentVersions ORDER BY Id",
+      "paramSql": "SELECT x.loc, N'publisher' AS [by] FROM (VALUES (1), (2), (3), (4), (99)) x(loc)\n     WHERE NOT EXISTS (SELECT 1 FROM dbo.WN_InvoiceContentVersions v WHERE v.LocationId = x.loc AND v.Status = 'Draft')"
+    },
+    {
+      "name": "InvoiceContentRepository.GetLocationAddressAsync: WN_Locations_GetAddress",
+      "old": {
+        "sql": "SELECT Address FROM dbo.WN_Locations WHERE Id = @id;"
+      },
+      "new": {
+        "proc": "dbo.WN_Locations_GetAddress"
+      },
+      "params": {
+        "id": "Int"
+      },
+      "paramSql": "SELECT 1 AS id UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "QuotationApprovalRepository.AddHistoryAsync: WN_QuotationHistory_Insert",
+      "old": {
+        "sql": "INSERT INTO dbo.WN_QuotationHistory (QuotationId, At, ByUserId, ByName, Action, FromDiscount, ToDiscount, Note)\n                VALUES (@Q, @At, @By, @ByName, @Action, @From, @To, @Note)"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationHistory_Insert"
+      },
+      "params": {
+        "Q": "Int",
+        "At": "DateTime2",
+        "By": "Int",
+        "ByName": "NVarChar(200)",
+        "Action": "VarChar(30)",
+        "From": "NVarChar(100)",
+        "To": "NVarChar(100)",
+        "Note": "NVarChar(1000)"
+      },
+      "snapshot": "SELECT QuotationId, At, ByUserId, ByName, Action, FromDiscount, ToDiscount, Note FROM dbo.WN_QuotationHistory ORDER BY QuotationId, At, Action, Id",
+      "paramSql": "SELECT 529 AS Q, CAST('2026-12-21 06:30:00.1234567' AS DATETIME2) AS At, 34 AS [By], N'Seed Name' AS ByName, 'submitted' AS Action, N'10%' AS [From], N'15%' AS [To], N'please approve' AS Note\n     UNION ALL SELECT 265, CAST('2026-12-21 06:31:00' AS DATETIME2), NULL, NULL, 'approved', NULL, NULL, NULL\n     UNION ALL SELECT 291, CAST('2026-12-21 06:32:00' AS DATETIME2), 1, REPLICATE(N'n', 250), 'discount-changed', REPLICATE(N'f', 120), N'0', REPLICATE(N'x', 1200)\n     UNION ALL SELECT -1, CAST('2026-12-21 06:33:00' AS DATETIME2), 1, N'x', 'submitted', NULL, NULL, NULL"
+    },
+    {
+      "name": "QuotationApprovalRepository.GetHistoryAsync: WN_QuotationHistory_GetByQuotation",
+      "ordered": true,
+      "old": {
+        "sql": "SELECT At, ByName, Action, FromDiscount, ToDiscount, Note FROM dbo.WN_QuotationHistory WITH (NOLOCK)\n                WHERE QuotationId = @Q ORDER BY At, Id"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationHistory_GetByQuotation"
+      },
+      "params": {
+        "Q": "Int"
+      },
+      "paramSql": "SELECT 265 AS Q UNION ALL SELECT 280 UNION ALL SELECT 267 UNION ALL SELECT 529 UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "QuotationApprovalRepository.UpdateDiscountAsync (quotation): WN_Quotations_UpdateDiscount",
+      "old": {
+        "sql": "UPDATE dbo.WN_Quotations SET DiscountType = @T, DiscountPercentage = @P, DiscountAmount = @A,\n                    TotalAmount = @Total, SecurityDeposit = @Dep, UpdatedDate = SYSUTCDATETIME(), UpdatedById = @By WHERE Id = @Id"
+      },
+      "new": {
+        "proc": "dbo.WN_Quotations_UpdateDiscount"
+      },
+      "params": {
+        "T": "NVarChar(20)",
+        "P": "Decimal(5,2)",
+        "A": "Decimal(18,2)",
+        "Total": "Decimal(18,2)",
+        "Dep": "Decimal(18,2)",
+        "By": "Int",
+        "Id": "Int"
+      },
+      "snapshot": "SELECT Id, DiscountType, DiscountPercentage, DiscountAmount, TotalAmount, SecurityDeposit, CASE WHEN UpdatedDate IS NULL THEN NULL WHEN DATEDIFF(SECOND, UpdatedDate, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedDate, UpdatedById FROM dbo.WN_Quotations WHERE Id IN (529, 291, 290, 265) ORDER BY Id; SELECT Operation, RecordId, JSON_VALUE(NewValues, '$.DiscountType') AS T, JSON_VALUE(NewValues, '$.DiscountPercentage') AS P, JSON_VALUE(NewValues, '$.DiscountAmount') AS A, JSON_VALUE(NewValues, '$.TotalAmount') AS Tot, JSON_VALUE(NewValues, '$.SecurityDeposit') AS Dep, JSON_VALUE(NewValues, '$.UpdatedById') AS [By] FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_Quotations' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT N'Percentage' AS T, CAST(12.5 AS DECIMAL(5,2)) AS P, CAST(15000.25 AS DECIMAL(18,2)) AS A, CAST(105000.75 AS DECIMAL(18,2)) AS Total, CAST(200000 AS DECIMAL(18,2)) AS Dep, 34 AS [By], 529 AS Id\n     UNION ALL SELECT N'Amount', 0, 5000, 50000, 0, NULL, 291 UNION ALL SELECT N'None', 0, 0, 0, 0, 1, 265 UNION ALL SELECT N'Amount', 1, 1, 1, 1, 1, -1"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "compareRowsAffected": false,
+      "name": "QuotationApprovalRepository.UpdateDiscountAsync (deposit line): WN_QuotationDetails_SetDepositAmount",
+      "old": {
+        "sql": "UPDATE dbo.WN_QuotationDetails SET Amount = @Dep, UnitPrice = ROUND(@Dep / NULLIF(Quantity, 0), 2)\n                WHERE QuotationId = @Id AND FeeType = 'SecurityDeposit'"
+      },
+      "new": {
+        "proc": "dbo.WN_QuotationDetails_SetDepositAmount"
+      },
+      "params": {
+        "Dep": "Decimal(18,2)",
+        "Id": "Int"
+      },
+      "snapshot": "SELECT QuotationId, FeeType, Quantity, UnitPrice, Amount FROM dbo.WN_QuotationDetails WHERE QuotationId IN (529, 291, 290, 265) ORDER BY QuotationId, FeeType, Id; SELECT Operation, RecordId, JSON_VALUE(NewValues, '$.Amount') AS Amount, JSON_VALUE(NewValues, '$.UnitPrice') AS UnitPrice FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 300 FROM dbo.WN_AuditLog) AND EntityName = N'WN_QuotationDetails' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT CAST(200000 AS DECIMAL(18,2)) AS Dep, 529 AS Id UNION ALL SELECT 100000.01, 291 UNION ALL SELECT 0, 290 UNION ALL SELECT 5, 265 UNION ALL SELECT 5, -1"
+    }
+  ]
+}

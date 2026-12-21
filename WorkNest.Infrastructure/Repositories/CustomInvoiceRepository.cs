@@ -169,15 +169,9 @@ namespace WorkNest.Infrastructure.Repositories
             var result = new Dictionary<int, int>();
             foreach (var chunk in invoiceIds.Where(id => id > 0).Distinct().Chunk(500))
             {
-                // The ids are ints read from dbo.WN_CustomInvoice_GetList, never user text. The chosen location
-                // (WN_CustomInvoices, CI_01) or else the booking's.
-                var rows = await QueryTextAsync($@"
-                    SELECT i.Id AS InvoiceId, COALESCE(i.LocationId, ci.LocationId, s.LocationId) AS LocationId
-                      FROM dbo.WN_Invoices i WITH (NOLOCK)
-                      LEFT JOIN dbo.WN_CustomInvoices ci WITH (NOLOCK) ON ci.InvoiceId = i.Id
-                      LEFT JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.Id = i.BookingId
-                      LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                     WHERE i.Id IN ({string.Join(",", chunk)});");
+                // The invoice's own location, the chosen one (WN_CustomInvoices, CI_01) or else the booking's.
+                var rows = await QueryAsync("dbo.WN_CustomInvoice_GetInvoiceLocations", false,
+                    p => p.Parameters.Add("@InvoiceIds", SqlDbType.VarChar, -1).Value = string.Join(",", chunk));
                 foreach (var r in rows)
                     if (r.TryGetValue("InvoiceId", out var id) && id is not null && r.TryGetValue("LocationId", out var loc) && loc is not null)
                         result[Convert.ToInt32(id)] = Convert.ToInt32(loc);
@@ -190,23 +184,10 @@ namespace WorkNest.Infrastructure.Repositories
             var result = new Dictionary<int, HashSet<int>>();
             var pairs = customers.Where(c => c.UserId > 0).Distinct().ToList();
             if (pairs.Count == 0) return result;
-            // Ints read from dbo.WN_CustomInvoice_SearchCustomers (at most 50), never user text.
-            var values = string.Join(", ", pairs.Select(p => $"({p.UserId}, {(p.CustomerId is > 0 ? p.CustomerId.Value.ToString() : "NULL")})"));
-            var rows = await QueryTextAsync($@"
-                DECLARE @P TABLE (UserId INT NOT NULL, CustomerId INT NULL);
-                INSERT INTO @P (UserId, CustomerId) VALUES {values};
-                SELECT p.UserId, u.LocationId
-                  FROM @P p
-                  JOIN dbo.WN_Users u WITH (NOLOCK) ON u.Id = p.UserId
-                 WHERE u.LocationId IS NOT NULL
-                UNION
-                SELECT p.UserId, s.LocationId
-                  FROM @P p
-                  LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = p.CustomerId
-                  JOIN dbo.WN_Bookings b WITH (NOLOCK)
-                    ON b.UserId = p.UserId OR (c.Code IS NOT NULL AND c.Code <> N'' AND b.CustomerCode = c.Code)
-                  JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
-                 WHERE s.LocationId IS NOT NULL;");
+            // The pairs read from dbo.WN_CustomInvoice_SearchCustomers (at most 50), as JSON [{"u":1,"c":2}]; no customer = null.
+            var json = System.Text.Json.JsonSerializer.Serialize(pairs.Select(p => new { u = p.UserId, c = p.CustomerId is > 0 ? p.CustomerId : null }));
+            var rows = await QueryAsync("dbo.WN_CustomInvoice_GetCustomerLocations", false,
+                p => p.Parameters.Add("@Pairs", SqlDbType.NVarChar, -1).Value = json);
             foreach (var r in rows)
             {
                 if (!r.TryGetValue("UserId", out var u) || u is null || !r.TryGetValue("LocationId", out var l) || l is null) continue;
@@ -260,21 +241,6 @@ namespace WorkNest.Infrastructure.Repositories
                 parameters(cmd);
                 await using var r = await cmd.ExecuteReaderAsync();
                 return resultWithColumn == null ? await ReadRowsAsync(r) : await ReadResultWithColumnAsync(r, resultWithColumn);
-            }
-            catch (SqlException ex) when (Translate(ex) is { } mapped)
-            {
-                throw mapped;
-            }
-        }
-
-        private async Task<List<IDictionary<string, object?>>> QueryTextAsync(string sql)
-        {
-            try
-            {
-                await using var c = await OpenAsync(false);
-                await using var cmd = new SqlCommand(sql, c);
-                await using var r = await cmd.ExecuteReaderAsync();
-                return await ReadRowsAsync(r);
             }
             catch (SqlException ex) when (Translate(ex) is { } mapped)
             {
@@ -359,32 +325,7 @@ namespace WorkNest.Infrastructure.Repositories
                              ?? user.Identity?.Name;
                 if (string.IsNullOrWhiteSpace(userIdOrGuid) && string.IsNullOrWhiteSpace(userEmail)) return;
 
-                await using var setCtx = new SqlCommand(@"
-                    DECLARE @ResolvedId INT = NULL;
-
-                    IF @UserIdOrGuid IS NOT NULL AND ISNUMERIC(@UserIdOrGuid) = 1
-                    BEGIN
-                        SET @ResolvedId = CAST(@UserIdOrGuid AS INT);
-                    END
-
-                    IF @ResolvedId IS NULL
-                    BEGIN
-                        SELECT TOP 1 @ResolvedId = Id
-                        FROM dbo.WN_Users WITH (NOLOCK)
-                        WHERE (CAST(IdGUID AS NVARCHAR(64)) = @UserIdOrGuid OR Email = @UserIdOrGuid OR Email = @UserEmail);
-                    END
-
-                    IF @ResolvedId IS NOT NULL
-                    BEGIN
-                        EXEC sp_set_session_context @key = N'AppUserId', @value = @ResolvedId;
-                    END
-
-                    IF @UserEmail IS NOT NULL
-                    BEGIN
-                        EXEC sp_set_session_context @key = N'AppUserEmail', @value = @UserEmail;
-                    END
-
-                    EXEC sp_set_session_context @key = N'SourceApp', @value = N'WebAPI';", c);
+                await using var setCtx = new SqlCommand("dbo.WN_SessionContext_Set", c) { CommandType = CommandType.StoredProcedure };
                 setCtx.Parameters.AddWithValue("@UserIdOrGuid", (object?)userIdOrGuid ?? DBNull.Value);
                 setCtx.Parameters.AddWithValue("@UserEmail", (object?)userEmail ?? DBNull.Value);
                 await setCtx.ExecuteNonQueryAsync();

@@ -1,0 +1,375 @@
+// SQLMOVE_07 (Database/Optimization/SQLMOVE_07_hik_unifi_writes.sql): door-device (HIK), mobile-access and UniFi writes.
+// old = the SQL text DbRepository.cs sends today; new = the procedure. Each side runs in its own transaction, always rolled back.
+// Upserts (rule 5): one case where the row exists and one where it is new. Rows affected are compared only for
+// DeleteUnifiHistoryOlderThanDbAsync, the one method that reads the count. Times set by the server are compared as "set just now".
+// Audit-trigger rows (WN_AuditLog) are part of the snapshot (the triggers are disabled on SAC400, so each side enables them inside its own rolled-back transaction) for WN_HIK_Users and WN_HIK_FpVault. Values are never printed.
+{
+  "cases": [
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "UpsertMobileAccessVerificationDbAsync, row exists: WN_MobileAccessVerifications_Upsert",
+      "old": {
+        "sql": "\r\n                    UPDATE dbo.WN_MobileAccessVerifications\r\n                       SET BookingDetailId = @Bd, VerifiedAt = @At, ExpiresAt = @Exp\r\n                     WHERE PersonId = @P AND AccountEmail = @E;\r\n                    IF @@ROWCOUNT = 0\r\n                        INSERT INTO dbo.WN_MobileAccessVerifications (PersonId, BookingDetailId, AccountEmail, VerifiedAt, ExpiresAt)\r\n                        VALUES (@P, @Bd, @E, @At, @Exp);"
+      },
+      "new": {
+        "proc": "dbo.WN_MobileAccessVerifications_Upsert"
+      },
+      "params": {
+        "P": "Int",
+        "Bd": "Int",
+        "E": "NVarChar(256)",
+        "At": "DateTime2",
+        "Exp": "DateTime2"
+      },
+      "snapshot": "SELECT PersonId, BookingDetailId, AccountEmail, VerifiedAt, ExpiresAt, LastUnlockAt, UnlockCount FROM dbo.WN_MobileAccessVerifications ORDER BY PersonId, AccountEmail",
+      "paramSql": "SELECT PersonId AS P, BookingDetailId AS Bd, AccountEmail AS E, CAST('2026-12-01T10:00:00.1234567' AS DATETIME2) AS At, CAST('2027-01-01T10:00:00' AS DATETIME2) AS Exp FROM dbo.WN_MobileAccessVerifications UNION ALL SELECT PersonId, NULL, AccountEmail, CAST('2026-12-01T10:00:00.1234567' AS DATETIME2) AS At, CAST('2027-01-01T10:00:00' AS DATETIME2) AS Exp FROM dbo.WN_MobileAccessVerifications"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "UpsertMobileAccessVerificationDbAsync, row is new: WN_MobileAccessVerifications_Upsert",
+      "old": {
+        "sql": "\r\n                    UPDATE dbo.WN_MobileAccessVerifications\r\n                       SET BookingDetailId = @Bd, VerifiedAt = @At, ExpiresAt = @Exp\r\n                     WHERE PersonId = @P AND AccountEmail = @E;\r\n                    IF @@ROWCOUNT = 0\r\n                        INSERT INTO dbo.WN_MobileAccessVerifications (PersonId, BookingDetailId, AccountEmail, VerifiedAt, ExpiresAt)\r\n                        VALUES (@P, @Bd, @E, @At, @Exp);"
+      },
+      "new": {
+        "proc": "dbo.WN_MobileAccessVerifications_Upsert"
+      },
+      "params": {
+        "P": "Int",
+        "Bd": "Int",
+        "E": "NVarChar(256)",
+        "At": "DateTime2",
+        "Exp": "DateTime2"
+      },
+      "snapshot": "SELECT PersonId, BookingDetailId, AccountEmail, VerifiedAt, ExpiresAt, LastUnlockAt, UnlockCount FROM dbo.WN_MobileAccessVerifications ORDER BY PersonId, AccountEmail",
+      "paramSql": "SELECT 999999999 AS P, CAST(NULL AS INT) AS Bd, N'harness-new@example.invalid' AS E, CAST('2026-12-01T10:00:00.1234567' AS DATETIME2) AS At, CAST('2027-01-01T10:00:00' AS DATETIME2) AS Exp UNION ALL SELECT PersonId, BookingDetailId, N'other-account@example.invalid', CAST('2026-12-01T10:00:00.1234567' AS DATETIME2) AS At, CAST('2027-01-01T10:00:00' AS DATETIME2) AS Exp FROM dbo.WN_MobileAccessVerifications"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "TouchMobileAccessUnlockDbAsync: WN_MobileAccessVerifications_TouchUnlock (row / no row)",
+      "old": {
+        "sql": "\r\n                    UPDATE dbo.WN_MobileAccessVerifications SET LastUnlockAt = @At, UnlockCount = UnlockCount + 1\r\n                     WHERE PersonId = @P AND AccountEmail = @E;"
+      },
+      "new": {
+        "proc": "dbo.WN_MobileAccessVerifications_TouchUnlock"
+      },
+      "params": {
+        "P": "Int",
+        "E": "NVarChar(256)",
+        "At": "DateTime2"
+      },
+      "snapshot": "SELECT PersonId, BookingDetailId, AccountEmail, VerifiedAt, ExpiresAt, LastUnlockAt, UnlockCount FROM dbo.WN_MobileAccessVerifications ORDER BY PersonId, AccountEmail",
+      "paramSql": "SELECT PersonId AS P, AccountEmail AS E, CAST('2026-12-19T09:00:00' AS DATETIME2) AS At FROM dbo.WN_MobileAccessVerifications UNION ALL SELECT 999999999, N'nobody@example.invalid', CAST('2026-12-19T09:00:00' AS DATETIME2)"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "InsertHikDoorLogDbAsync: WN_HIK_SyncLog_InsertDoorLog",
+      "old": {
+        "sql": "\r\n                IF OBJECT_ID('dbo.WN_HIK_SyncLog', 'U') IS NOT NULL\r\n                    INSERT INTO dbo.WN_HIK_SyncLog (Employee_id, Device_id, Action, Ok, Detail) VALUES (NULL, @Device, @Action, @Ok, @Detail);"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_SyncLog_InsertDoorLog"
+      },
+      "params": {
+        "Device": "Int",
+        "Action": "NVarChar(50)",
+        "Ok": "Bit",
+        "Detail": "NVarChar(1000)"
+      },
+      "snapshot": "SELECT TOP 3 Employee_id, Device_id, Action, Ok, Detail, CASE WHEN DATEDIFF(SECOND, [Timestamp], SYSDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS Recent FROM dbo.WN_HIK_SyncLog ORDER BY Id DESC",
+      "paramSql": "SELECT * FROM (SELECT TOP 2 Id AS Device, N'door-open' AS Action, CAST(1 AS BIT) AS Ok, N'harness door test' AS Detail FROM dbo.WN_HIK_Devices ORDER BY Id) a UNION ALL SELECT -1, N'door-open', CAST(0 AS BIT), REPLICATE(N'd', 1000)"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "ReallocateHikEmployeeNoDbAsync (the delete): WN_HIK_PersonMap_DeleteByPerson",
+      "old": {
+        "sql": "DELETE FROM dbo.WN_HIK_PersonMap WHERE PersonId = @PersonId;"
+      },
+      "new": {
+        "proc": "dbo.WN_HIK_PersonMap_DeleteByPerson"
+      },
+      "params": {
+        "PersonId": "Int"
+      },
+      "snapshot": "SELECT PersonId, MachineID, CreatedAt FROM dbo.WN_HIK_PersonMap ORDER BY PersonId",
+      "paramSql": "SELECT PersonId FROM dbo.WN_HIK_PersonMap UNION ALL SELECT -1"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "DeleteHikStaffDbAsync: WN_HIK_Users_DeleteStaff (tagged, untagged, unknown) (audit trigger on, inside the rolled-back transaction)",
+      "old": {
+        "sql": "ENABLE TRIGGER dbo.TR_WN_HIK_Users_Audit ON dbo.WN_HIK_Users;\r\nDELETE FROM dbo.WN_HIK_Users WHERE employee_no = @Emp AND tag_id IS NOT NULL;"
+      },
+      "new": {
+        "sql": "ENABLE TRIGGER dbo.TR_WN_HIK_Users_Audit ON dbo.WN_HIK_Users;\r\nEXEC dbo.WN_HIK_Users_DeleteStaff @Emp = @Emp;"
+      },
+      "params": {
+        "Emp": "NVarChar(4000)"
+      },
+      "snapshot": "SELECT employee_no, name, cnic, tag_id, role, room, machine_count FROM dbo.WN_HIK_Users ORDER BY id; SELECT Operation, RecordId, OldValues, NewValues FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_HIK_Users' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 3 employee_no AS Emp FROM dbo.WN_HIK_Users WHERE tag_id IS NOT NULL ORDER BY id) a UNION ALL SELECT * FROM (SELECT TOP 2 employee_no AS Emp FROM dbo.WN_HIK_Users WHERE tag_id IS NULL AND employee_no IS NOT NULL ORDER BY id) b UNION ALL SELECT N'no-such-staff'"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SaveHikUserCnicDbAsync, row exists: WN_HIK_Users_SaveCnic (new CNIC, NULL keeps it, over-long CNIC) (audit trigger on, inside the rolled-back transaction)",
+      "old": {
+        "sql": "ENABLE TRIGGER dbo.TR_WN_HIK_Users_Audit ON dbo.WN_HIK_Users;\r\n\r\n                IF OBJECT_ID('dbo.WN_HIK_Users') IS NOT NULL\r\n                    EXEC sp_executesql N'\r\n                        MERGE dbo.WN_HIK_Users WITH (HOLDLOCK) AS t\r\n                        USING (SELECT @Emp AS emp, @Name AS nm) s ON t.employee_no = s.emp AND t.name = s.nm\r\n                        WHEN MATCHED THEN UPDATE SET cnic = COALESCE(@Cnic, cnic)\r\n                        WHEN NOT MATCHED THEN INSERT (employee_no, name, cnic) VALUES (s.emp, s.nm, @Cnic);',\r\n                        N'@Emp NVARCHAR(32), @Name NVARCHAR(128), @Cnic NVARCHAR(20)',\r\n                        @Emp = @Emp, @Name = @Name, @Cnic = @Cnic;"
+      },
+      "new": {
+        "sql": "ENABLE TRIGGER dbo.TR_WN_HIK_Users_Audit ON dbo.WN_HIK_Users;\r\nEXEC dbo.WN_HIK_Users_SaveCnic @Emp = @Emp, @Name = @Name, @Cnic = @Cnic;"
+      },
+      "params": {
+        "Emp": "NVarChar(4000)",
+        "Name": "NVarChar(4000)",
+        "Cnic": "NVarChar(4000)"
+      },
+      "snapshot": "SELECT employee_no, name, cnic, tag_id, role, room, machine_count FROM dbo.WN_HIK_Users WHERE employee_no = @Emp ORDER BY name; SELECT Operation, JSON_VALUE(OldValues, '$.cnic') AS OldCnic, JSON_VALUE(NewValues, '$.cnic') AS NewCnic, JSON_VALUE(NewValues, '$.employee_no') AS NewEmp, JSON_VALUE(NewValues, '$.name') AS NewName FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_HIK_Users' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT * FROM (SELECT TOP 3 employee_no AS Emp, name AS Name, N'35202-1234567-1' AS Cnic FROM dbo.WN_HIK_Users WHERE employee_no IS NOT NULL AND name IS NOT NULL ORDER BY id) a UNION ALL SELECT * FROM (SELECT TOP 2 employee_no AS Emp, name AS Name, CAST(NULL AS NVARCHAR(20)) AS Cnic FROM dbo.WN_HIK_Users WHERE employee_no IS NOT NULL AND cnic IS NOT NULL ORDER BY id DESC) b UNION ALL SELECT * FROM (SELECT TOP 1 employee_no AS Emp, name AS Name, N'35202-1234567-1-and-more' AS Cnic FROM dbo.WN_HIK_Users WHERE employee_no IS NOT NULL AND name IS NOT NULL ORDER BY id) c"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SaveHikUserCnicDbAsync, row is new: WN_HIK_Users_SaveCnic (audit trigger on, inside the rolled-back transaction)",
+      "old": {
+        "sql": "ENABLE TRIGGER dbo.TR_WN_HIK_Users_Audit ON dbo.WN_HIK_Users;\r\n\r\n                IF OBJECT_ID('dbo.WN_HIK_Users') IS NOT NULL\r\n                    EXEC sp_executesql N'\r\n                        MERGE dbo.WN_HIK_Users WITH (HOLDLOCK) AS t\r\n                        USING (SELECT @Emp AS emp, @Name AS nm) s ON t.employee_no = s.emp AND t.name = s.nm\r\n                        WHEN MATCHED THEN UPDATE SET cnic = COALESCE(@Cnic, cnic)\r\n                        WHEN NOT MATCHED THEN INSERT (employee_no, name, cnic) VALUES (s.emp, s.nm, @Cnic);',\r\n                        N'@Emp NVARCHAR(32), @Name NVARCHAR(128), @Cnic NVARCHAR(20)',\r\n                        @Emp = @Emp, @Name = @Name, @Cnic = @Cnic;"
+      },
+      "new": {
+        "sql": "ENABLE TRIGGER dbo.TR_WN_HIK_Users_Audit ON dbo.WN_HIK_Users;\r\nEXEC dbo.WN_HIK_Users_SaveCnic @Emp = @Emp, @Name = @Name, @Cnic = @Cnic;"
+      },
+      "params": {
+        "Emp": "NVarChar(4000)",
+        "Name": "NVarChar(4000)",
+        "Cnic": "NVarChar(4000)"
+      },
+      "snapshot": "SELECT employee_no, name, cnic, tag_id, role, room, machine_count FROM dbo.WN_HIK_Users WHERE employee_no = @Emp ORDER BY name; SELECT Operation, JSON_VALUE(OldValues, '$.cnic') AS OldCnic, JSON_VALUE(NewValues, '$.cnic') AS NewCnic, JSON_VALUE(NewValues, '$.employee_no') AS NewEmp, JSON_VALUE(NewValues, '$.name') AS NewName FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_HIK_Users' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSets": [
+        {
+          "Emp": "99901",
+          "Name": "Harness Person",
+          "Cnic": "35202-7654321-9"
+        },
+        {
+          "Emp": "99902",
+          "Name": "Harness Person Two",
+          "Cnic": null
+        }
+      ],
+      "paramSql": "SELECT TOP 1 employee_no AS Emp, N'Another Name' AS Name, N'35202-1111111-1' AS Cnic FROM dbo.WN_HIK_Users WHERE employee_no IS NOT NULL ORDER BY id"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SaveHikFingerprintTemplateDbAsync, row exists: WN_HIK_FpVault_Save (audit trigger on, inside the rolled-back transaction)",
+      "old": {
+        "sql": "ENABLE TRIGGER dbo.TR_WN_HIK_FpVault_Audit ON dbo.WN_HIK_FpVault;\r\n\r\n                IF OBJECT_ID('dbo.WN_HIK_FpVault') IS NOT NULL\r\n                    EXEC sp_executesql N'\r\n                        MERGE dbo.WN_HIK_FpVault WITH (HOLDLOCK) AS t\r\n                        USING (SELECT @Emp AS emp, @Name AS nm, @FingerNo AS fno) s\r\n                            ON t.employee_no = s.emp AND t.name = s.nm AND t.finger_no = s.fno\r\n                        WHEN MATCHED THEN UPDATE SET template = @Template, updated_at = SYSDATETIME()\r\n                        WHEN NOT MATCHED THEN INSERT (employee_no, name, finger_no, template) VALUES (s.emp, s.nm, s.fno, @Template);',\r\n                        N'@Emp NVARCHAR(32), @Name NVARCHAR(128), @FingerNo INT, @Template NVARCHAR(MAX)',\r\n                        @Emp = @Emp, @Name = @Name, @FingerNo = @FingerNo, @Template = @Template;"
+      },
+      "new": {
+        "sql": "ENABLE TRIGGER dbo.TR_WN_HIK_FpVault_Audit ON dbo.WN_HIK_FpVault;\r\nEXEC dbo.WN_HIK_FpVault_Save @Emp = @Emp, @Name = @Name, @FingerNo = @FingerNo, @Template = @Template;"
+      },
+      "params": {
+        "Emp": "NVarChar(4000)",
+        "Name": "NVarChar(4000)",
+        "FingerNo": "Int",
+        "Template": "NVarChar(MAX)"
+      },
+      "snapshot": "SELECT employee_no, name, finger_no, template, CASE WHEN DATEDIFF(SECOND, updated_at, SYSDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_HIK_FpVault WHERE employee_no = @Emp ORDER BY name, finger_no; SELECT Operation, JSON_VALUE(NewValues, '$.employee_no') AS NewEmp, JSON_VALUE(NewValues, '$.finger_no') AS NewFinger, JSON_VALUE(OldValues, '$.finger_no') AS OldFinger FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_HIK_FpVault' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSql": "SELECT TOP 3 employee_no AS Emp, name AS Name, finger_no AS FingerNo, N'harness-template' AS Template FROM dbo.WN_HIK_FpVault WHERE employee_no IS NOT NULL AND name IS NOT NULL ORDER BY id"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SaveHikFingerprintTemplateDbAsync, row is new: WN_HIK_FpVault_Save (audit trigger on, inside the rolled-back transaction)",
+      "old": {
+        "sql": "ENABLE TRIGGER dbo.TR_WN_HIK_FpVault_Audit ON dbo.WN_HIK_FpVault;\r\n\r\n                IF OBJECT_ID('dbo.WN_HIK_FpVault') IS NOT NULL\r\n                    EXEC sp_executesql N'\r\n                        MERGE dbo.WN_HIK_FpVault WITH (HOLDLOCK) AS t\r\n                        USING (SELECT @Emp AS emp, @Name AS nm, @FingerNo AS fno) s\r\n                            ON t.employee_no = s.emp AND t.name = s.nm AND t.finger_no = s.fno\r\n                        WHEN MATCHED THEN UPDATE SET template = @Template, updated_at = SYSDATETIME()\r\n                        WHEN NOT MATCHED THEN INSERT (employee_no, name, finger_no, template) VALUES (s.emp, s.nm, s.fno, @Template);',\r\n                        N'@Emp NVARCHAR(32), @Name NVARCHAR(128), @FingerNo INT, @Template NVARCHAR(MAX)',\r\n                        @Emp = @Emp, @Name = @Name, @FingerNo = @FingerNo, @Template = @Template;"
+      },
+      "new": {
+        "sql": "ENABLE TRIGGER dbo.TR_WN_HIK_FpVault_Audit ON dbo.WN_HIK_FpVault;\r\nEXEC dbo.WN_HIK_FpVault_Save @Emp = @Emp, @Name = @Name, @FingerNo = @FingerNo, @Template = @Template;"
+      },
+      "params": {
+        "Emp": "NVarChar(4000)",
+        "Name": "NVarChar(4000)",
+        "FingerNo": "Int",
+        "Template": "NVarChar(MAX)"
+      },
+      "snapshot": "SELECT employee_no, name, finger_no, template, CASE WHEN DATEDIFF(SECOND, updated_at, SYSDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_HIK_FpVault WHERE employee_no = @Emp ORDER BY name, finger_no; SELECT Operation, JSON_VALUE(NewValues, '$.employee_no') AS NewEmp, JSON_VALUE(NewValues, '$.finger_no') AS NewFinger, JSON_VALUE(OldValues, '$.finger_no') AS OldFinger FROM dbo.WN_AuditLog WHERE AuditId > (SELECT MAX(AuditId) - 200 FROM dbo.WN_AuditLog) AND EntityName = N'WN_HIK_FpVault' AND DATEDIFF(SECOND, ChangedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 ORDER BY AuditId",
+      "paramSets": [
+        {
+          "Emp": "99901",
+          "Name": "Harness Person",
+          "FingerNo": 1,
+          "Template": "harness-template"
+        }
+      ],
+      "paramSql": "SELECT TOP 2 employee_no AS Emp, name AS Name, 9 AS FingerNo, N'harness-template-9' AS Template FROM dbo.WN_HIK_FpVault WHERE employee_no IS NOT NULL AND name IS NOT NULL ORDER BY id"
+    },
+    {
+      "kind": "write",
+      "ordered": true,
+      "name": "DeleteUnifiHistoryOlderThanDbAsync: WN_UNIFI_History_DeleteOlderThan (rows deleted compared)",
+      "old": {
+        "sql": "DELETE FROM dbo.WN_UNIFI_History WHERE SampledAt < DATEADD(DAY, -@Days, SYSUTCDATETIME());"
+      },
+      "new": {
+        "proc": "dbo.WN_UNIFI_History_DeleteOlderThan"
+      },
+      "params": {
+        "Days": "Int"
+      },
+      "snapshot": "SELECT SampledAt, Wifi, Wired, Guest, Online, Offline, SitesJson FROM dbo.WN_UNIFI_History ORDER BY Id",
+      "paramSets": [
+        {
+          "Days": 0
+        },
+        {
+          "Days": 1
+        },
+        {
+          "Days": 7
+        },
+        {
+          "Days": 30
+        },
+        {
+          "Days": 3650
+        }
+      ]
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "UpsertUnifiSsidDeviceDbAsync, row exists (seeded in the same transaction): WN_UNIFI_SsidDevices_Upsert",
+      "old": {
+        "sql": "INSERT INTO dbo.WN_UNIFI_SsidDevices (WlanId, Mac, Name, RoomNo, UpdatedBy) VALUES (@WlanId, @Mac, N'Seed name', N'R0', N'seed');\r\n\r\n                UPDATE dbo.WN_UNIFI_SsidDevices SET Name = @Name, RoomNo = @RoomNo, UpdatedAt = SYSUTCDATETIME(), UpdatedBy = @By\r\n                 WHERE WlanId = @WlanId AND Mac = @Mac;\r\n                IF @@ROWCOUNT = 0\r\n                    INSERT INTO dbo.WN_UNIFI_SsidDevices (WlanId, Mac, Name, RoomNo, UpdatedBy) VALUES (@WlanId, @Mac, @Name, @RoomNo, @By);"
+      },
+      "new": {
+        "sql": "INSERT INTO dbo.WN_UNIFI_SsidDevices (WlanId, Mac, Name, RoomNo, UpdatedBy) VALUES (@WlanId, @Mac, N'Seed name', N'R0', N'seed');\r\nEXEC dbo.WN_UNIFI_SsidDevices_Upsert @WlanId = @WlanId, @Mac = @Mac, @Name = @Name, @RoomNo = @RoomNo, @By = @By;"
+      },
+      "params": {
+        "WlanId": "NVarChar(50)",
+        "Mac": "NVarChar(17)",
+        "Name": "NVarChar(100)",
+        "RoomNo": "NVarChar(50)",
+        "By": "NVarChar(200)"
+      },
+      "snapshot": "SELECT WlanId, Mac, Name, RoomNo, UpdatedBy, CASE WHEN DATEDIFF(SECOND, UpdatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_UNIFI_SsidDevices ORDER BY WlanId, Mac",
+      "paramSets": [
+        {
+          "WlanId": "wlan-harness",
+          "Mac": "aa:bb:cc:dd:ee:01",
+          "Name": "Harness phone",
+          "RoomNo": "101",
+          "By": "harness"
+        },
+        {
+          "WlanId": "wlan-harness",
+          "Mac": "aa:bb:cc:dd:ee:02",
+          "Name": null,
+          "RoomNo": null,
+          "By": null
+        }
+      ]
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "UpsertUnifiSsidDeviceDbAsync, row is new: WN_UNIFI_SsidDevices_Upsert",
+      "old": {
+        "sql": "\r\n                UPDATE dbo.WN_UNIFI_SsidDevices SET Name = @Name, RoomNo = @RoomNo, UpdatedAt = SYSUTCDATETIME(), UpdatedBy = @By\r\n                 WHERE WlanId = @WlanId AND Mac = @Mac;\r\n                IF @@ROWCOUNT = 0\r\n                    INSERT INTO dbo.WN_UNIFI_SsidDevices (WlanId, Mac, Name, RoomNo, UpdatedBy) VALUES (@WlanId, @Mac, @Name, @RoomNo, @By);"
+      },
+      "new": {
+        "proc": "dbo.WN_UNIFI_SsidDevices_Upsert"
+      },
+      "params": {
+        "WlanId": "NVarChar(50)",
+        "Mac": "NVarChar(17)",
+        "Name": "NVarChar(100)",
+        "RoomNo": "NVarChar(50)",
+        "By": "NVarChar(200)"
+      },
+      "snapshot": "SELECT WlanId, Mac, Name, RoomNo, UpdatedBy, CASE WHEN DATEDIFF(SECOND, UpdatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_UNIFI_SsidDevices ORDER BY WlanId, Mac",
+      "paramSets": [
+        {
+          "WlanId": "wlan-harness",
+          "Mac": "aa:bb:cc:dd:ee:01",
+          "Name": "Harness phone",
+          "RoomNo": "101",
+          "By": "harness"
+        },
+        {
+          "WlanId": "wlan-harness",
+          "Mac": "aa:bb:cc:dd:ee:02",
+          "Name": null,
+          "RoomNo": null,
+          "By": null
+        }
+      ]
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SetUnifiSettingDbAsync, row exists: WN_UNIFI_Settings_Set",
+      "old": {
+        "sql": "\r\n                UPDATE dbo.WN_UNIFI_Settings SET SettingValue = @Value, UpdatedAt = SYSUTCDATETIME(), UpdatedBy = @By WHERE SettingKey = @Key;\r\n                IF @@ROWCOUNT = 0\r\n                    INSERT INTO dbo.WN_UNIFI_Settings (SettingKey, SettingValue, UpdatedBy) VALUES (@Key, @Value, @By);"
+      },
+      "new": {
+        "proc": "dbo.WN_UNIFI_Settings_Set"
+      },
+      "params": {
+        "Key": "NVarChar(50)",
+        "Value": "NVarChar(1000)",
+        "By": "NVarChar(200)"
+      },
+      "snapshot": "SELECT SettingKey, SettingValue, UpdatedBy, CASE WHEN DATEDIFF(SECOND, UpdatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_UNIFI_Settings ORDER BY SettingKey",
+      "paramSql": "SELECT SettingKey AS [Key], N'harness value' AS Value, N'harness' AS [By] FROM dbo.WN_UNIFI_Settings UNION ALL SELECT SettingKey, NULL, NULL FROM dbo.WN_UNIFI_Settings"
+    },
+    {
+      "kind": "write",
+      "compareRowsAffected": false,
+      "ordered": true,
+      "name": "SetUnifiSettingDbAsync, row is new: WN_UNIFI_Settings_Set",
+      "old": {
+        "sql": "\r\n                UPDATE dbo.WN_UNIFI_Settings SET SettingValue = @Value, UpdatedAt = SYSUTCDATETIME(), UpdatedBy = @By WHERE SettingKey = @Key;\r\n                IF @@ROWCOUNT = 0\r\n                    INSERT INTO dbo.WN_UNIFI_Settings (SettingKey, SettingValue, UpdatedBy) VALUES (@Key, @Value, @By);"
+      },
+      "new": {
+        "proc": "dbo.WN_UNIFI_Settings_Set"
+      },
+      "params": {
+        "Key": "NVarChar(50)",
+        "Value": "NVarChar(1000)",
+        "By": "NVarChar(200)"
+      },
+      "snapshot": "SELECT SettingKey, SettingValue, UpdatedBy, CASE WHEN DATEDIFF(SECOND, UpdatedAt, SYSUTCDATETIME()) BETWEEN -5 AND 60 THEN 1 ELSE 0 END AS UpdatedNow FROM dbo.WN_UNIFI_Settings ORDER BY SettingKey",
+      "paramSets": [
+        {
+          "Key": "HarnessKey",
+          "Value": "v1",
+          "By": "harness"
+        },
+        {
+          "Key": "HarnessKeyNull",
+          "Value": null,
+          "By": null
+        }
+      ]
+    }
+  ]
+}

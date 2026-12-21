@@ -252,21 +252,12 @@ namespace WorkNest.API.Services
                 if (Convert.ToInt32(await chk.ExecuteScalarAsync(ct)) == 1)
                     return $"Booking #{bookingId} already has an invoice for {f.PeriodStart:yyyy-MM-dd} to {f.PeriodEnd:yyyy-MM-dd}; it is linked on its own.";
             }
-            // One-time discounts (step 4.6): one waiting is applied to the booking's share (CMB_67); two or more, or no CMB_67, bill it on its own.
-            using var otd = new SqlCommand(@"
-                IF OBJECT_ID(N'dbo.WN_OneTimeDiscounts', N'U') IS NULL SELECT 0;
-                ELSE IF OBJECT_ID(N'dbo.WN_CombinedInvoice_ClaimOneTimeDiscount', N'P') IS NULL
-                    SELECT CASE WHEN EXISTS (
-                        SELECT 1 FROM dbo.WN_OneTimeDiscounts WITH (NOLOCK)
-                         WHERE BookingId = @b AND Status = 'Pending'
-                           AND (AppliesTo = 'Invoice' OR (AppliesTo = 'Month' AND TargetMonth <= @e AND EOMONTH(TargetMonth) >= @s))) THEN -1 ELSE 0 END;
-                ELSE SELECT COUNT(*) FROM dbo.WN_CombinedInvoice_PendingOneTimeDiscounts(@b, @s, @e);", conn);
+            // One-time discounts (step 4.6): one waiting is applied to the booking's share (CMB_67); two or more bill it on its own.
+            using var otd = new SqlCommand("dbo.WN_CombinedInvoice_CountPendingOneTimeDiscounts", conn) { CommandType = CommandType.StoredProcedure };
             otd.Parameters.AddWithValue("@b", bookingId);
             otd.Parameters.Add("@s", SqlDbType.Date).Value = f.PeriodStart.Date;
             otd.Parameters.Add("@e", SqlDbType.Date).Value = f.PeriodEnd.Date;
             int waiting = Convert.ToInt32(await otd.ExecuteScalarAsync(ct));
-            if (waiting == -1)
-                return $"Booking #{bookingId} has a one-time discount waiting, so it is billed on its own.";
             if (waiting > 1)
                 return $"Booking #{bookingId} has {waiting} one-time discounts waiting for this month, so it is billed on its own.";
             return null;
@@ -305,32 +296,27 @@ namespace WorkNest.API.Services
                 // finds none left for the header booking; the share (and so the sums) carry it from here on. A booking with two or more waiting
                 // was left out (DatabaseProblemAsync).
                 var otds = new List<(int BookingId, int OtdId)>();
-                // The table too: a CMB_67 run on a database without one-time discounts could leave the procedure behind, failing every bill.
-                if (Convert.ToInt32(await ScalarAsync(conn, tx, @"SELECT CASE WHEN OBJECT_ID(N'dbo.WN_OneTimeDiscounts', N'U') IS NULL
-                        OR OBJECT_ID(N'dbo.WN_CombinedInvoice_ClaimOneTimeDiscount', N'P') IS NULL THEN 0 ELSE 1 END;", ct)) == 1)
+                for (int i = 0; i < shares.Count; i++)
                 {
-                    for (int i = 0; i < shares.Count; i++)
-                    {
-                        var s = shares[i];
-                        using var claim = new SqlCommand("dbo.WN_CombinedInvoice_ClaimOneTimeDiscount", conn, tx) { CommandType = CommandType.StoredProcedure };
-                        claim.Parameters.AddWithValue("@BookingId", s.BookingId);
-                        claim.Parameters.Add("@PeriodStart", SqlDbType.Date).Value = s.PeriodStart;
-                        claim.Parameters.Add("@PeriodEnd", SqlDbType.Date).Value = s.PeriodEnd;
-                        claim.Parameters.AddWithValue("@BillingPeriodMonths", picked[i].Src.Figures.Months);
-                        claim.Parameters.AddWithValue("@RoomRentExclTax", s.RoomRentExclTax);
-                        claim.Parameters.AddWithValue("@DiscountTotal", s.Discount);
-                        claim.Parameters.AddWithValue("@SubTotal", s.Rent);
-                        var pOtd = new SqlParameter("@OtdId", SqlDbType.Int) { Direction = ParameterDirection.Output };
-                        var pAmt = new SqlParameter("@OtdAmount", SqlDbType.Decimal) { Direction = ParameterDirection.Output, Precision = 18, Scale = 2 };
-                        claim.Parameters.Add(pOtd);
-                        claim.Parameters.Add(pAmt);
-                        await claim.ExecuteNonQueryAsync(ct);
-                        if (pOtd.Value is DBNull or null) continue;
-                        shares[i] = CombinedInvoiceShares.ApplyOneTimeDiscount(s, Convert.ToDecimal(pAmt.Value));
-                        otds.Add((s.BookingId, Convert.ToInt32(pOtd.Value)));
-                    }
-                    sum = CombinedInvoiceShares.Sum(shares);
+                    var s = shares[i];
+                    using var claim = new SqlCommand("dbo.WN_CombinedInvoice_ClaimOneTimeDiscount", conn, tx) { CommandType = CommandType.StoredProcedure };
+                    claim.Parameters.AddWithValue("@BookingId", s.BookingId);
+                    claim.Parameters.Add("@PeriodStart", SqlDbType.Date).Value = s.PeriodStart;
+                    claim.Parameters.Add("@PeriodEnd", SqlDbType.Date).Value = s.PeriodEnd;
+                    claim.Parameters.AddWithValue("@BillingPeriodMonths", picked[i].Src.Figures.Months);
+                    claim.Parameters.AddWithValue("@RoomRentExclTax", s.RoomRentExclTax);
+                    claim.Parameters.AddWithValue("@DiscountTotal", s.Discount);
+                    claim.Parameters.AddWithValue("@SubTotal", s.Rent);
+                    var pOtd = new SqlParameter("@OtdId", SqlDbType.Int) { Direction = ParameterDirection.Output };
+                    var pAmt = new SqlParameter("@OtdAmount", SqlDbType.Decimal) { Direction = ParameterDirection.Output, Precision = 18, Scale = 2 };
+                    claim.Parameters.Add(pOtd);
+                    claim.Parameters.Add(pAmt);
+                    await claim.ExecuteNonQueryAsync(ct);
+                    if (pOtd.Value is DBNull or null) continue;
+                    shares[i] = CombinedInvoiceShares.ApplyOneTimeDiscount(s, Convert.ToDecimal(pAmt.Value));
+                    otds.Add((s.BookingId, Convert.ToInt32(pOtd.Value)));
                 }
+                sum = CombinedInvoiceShares.Sum(shares);
 
                 // 5.1 The invoice, as the single path writes one, with the sums; no voucher yet (posted per share at the end).
                 int invoiceId;
@@ -382,18 +368,17 @@ namespace WorkNest.API.Services
                 }
 
                 // 5.2 Approval queue, as the single path.
-                await ExecAsync(conn, tx, "UPDATE dbo.WN_Invoices SET ApprovalStatus = 'PendingApproval' WHERE Id = @id", ct, ("@id", invoiceId));
+                await ExecProcAsync(conn, tx, "dbo.WN_Invoices_SetPendingApproval", ct, ("@id", invoiceId));
 
                 // WN_Invoices_Insert claims a one-time discount of the header booking only, against the whole invoice: the waiting ones were
                 // claimed in 5.0 (or their bookings left out), so it must have claimed none.
-                if (Convert.ToInt32(await ScalarAsync(conn, tx, @"IF OBJECT_ID(N'dbo.WN_OneTimeDiscounts', N'U') IS NULL SELECT 0;
-                        ELSE SELECT COUNT(*) FROM dbo.WN_OneTimeDiscounts WHERE AppliedInvoiceId = @id;", ct, ("@id", invoiceId))) > 0)
+                if (Convert.ToInt32(await ScalarProcAsync(conn, tx, "dbo.WN_OneTimeDiscounts_CountAppliedToInvoice", ct, ("@id", invoiceId))) > 0)
                     throw new InvalidOperationException("A one-time discount was applied to the combined invoice; it must be billed per booking.");
 
                 // The header as the procedure wrote it: a withholding-tax invoice is grossed up, and each share is grossed up the same way.
                 decimal headerTotal;
                 decimal? whtRate = null;
-                using (var rd = new SqlCommand("SELECT GrandTotal, InvoiceTypeId, WHTRate FROM dbo.WN_Invoices WHERE Id = @id", conn, tx))
+                using (var rd = new SqlCommand("dbo.WN_Invoices_GetTotalTypeWht", conn, tx) { CommandType = CommandType.StoredProcedure })
                 {
                     rd.Parameters.AddWithValue("@id", invoiceId);
                     await using var r = await rd.ExecuteReaderAsync(ct);
@@ -551,8 +536,7 @@ namespace WorkNest.API.Services
         /// <summary>The header after the breakdown must equal the shares: total, room rent, service charge and tax; no deposit.</summary>
         private static async Task CheckHeaderAsync(SqlConnection conn, SqlTransaction tx, int invoiceId, IReadOnlyList<CombinedShare> shares, CancellationToken ct)
         {
-            using var rd = new SqlCommand(@"SELECT ISNULL(GrandTotal, 0), ISNULL(RoomRentExclTax, 0), ISNULL(ServiceCharges, 0), ISNULL(TaxOnServiceCharges, 0),
-                ISNULL(SecurityDepositAmount, 0) FROM dbo.WN_Invoices WHERE Id = @id", conn, tx);
+            using var rd = new SqlCommand("dbo.WN_Invoices_GetHeaderTotals", conn, tx) { CommandType = CommandType.StoredProcedure };
             rd.Parameters.AddWithValue("@id", invoiceId);
             await using var r = await rd.ExecuteReaderAsync(ct);
             await r.ReadAsync(ct);
@@ -572,8 +556,7 @@ namespace WorkNest.API.Services
 
         private static async Task<Heads> ResolveHeadsAsync(SqlConnection conn, SqlTransaction tx, int bookingId, DateTime onDate, CancellationToken ct)
         {
-            using var cmd = new SqlCommand(@"SELECT AccountReceivableId, RentAccountId, ServicesIncomeId, SalesTaxId, SecurityReceivedId
-                FROM dbo.WN_Invoice_ResolveAccounts(@b, @d)", conn, tx);
+            using var cmd = new SqlCommand("dbo.WN_Invoice_GetResolvedAccounts", conn, tx) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("@b", bookingId);
             cmd.Parameters.Add("@d", SqlDbType.Date).Value = onDate.Date;
             await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -584,11 +567,7 @@ namespace WorkNest.API.Services
 
         private static async Task InsertShareAsync(SqlConnection conn, SqlTransaction tx, int invoiceId, CombinedShare s, Heads h, CancellationToken ct)
         {
-            using var cmd = new SqlCommand(@"INSERT INTO dbo.WN_InvoiceBookings
-                    (InvoiceId, BookingId, SortOrder, PeriodStart, PeriodEnd, Rent, Discount, OfferDiscount, ServiceCharge, RoomRentExclTax, Tax,
-                     TransferCredit, Total, RentAccountId, ServicesIncomeId, SalesTaxId)
-                VALUES (@InvoiceId, @BookingId, @SortOrder, @PeriodStart, @PeriodEnd, @Rent, @Discount, @OfferDiscount, @ServiceCharge, @RoomRentExclTax, @Tax,
-                     @TransferCredit, @Total, @RentAccountId, @ServicesIncomeId, @SalesTaxId);", conn, tx);
+            using var cmd = new SqlCommand("dbo.WN_InvoiceBookings_Insert", conn, tx) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("@InvoiceId", invoiceId);
             cmd.Parameters.AddWithValue("@BookingId", s.BookingId);
             cmd.Parameters.AddWithValue("@SortOrder", s.SortOrder);
@@ -622,21 +601,21 @@ namespace WorkNest.API.Services
 
         private static async Task<bool> InvoiceNumberExistsAsync(SqlConnection conn, string number, CancellationToken ct)
         {
-            using var cmd = new SqlCommand("SELECT COUNT(1) FROM dbo.WN_Invoices WITH (NOLOCK) WHERE InvoiceNumber = @n", conn);
+            using var cmd = new SqlCommand("dbo.WN_Invoices_NumberExists", conn) { CommandType = CommandType.StoredProcedure };
             cmd.Parameters.AddWithValue("@n", number);
             return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct)) > 0;
         }
 
-        private static async Task ExecAsync(SqlConnection conn, SqlTransaction tx, string sql, CancellationToken ct, params (string Name, object Value)[] ps)
+        private static async Task ExecProcAsync(SqlConnection conn, SqlTransaction tx, string procedure, CancellationToken ct, params (string Name, object Value)[] ps)
         {
-            using var cmd = new SqlCommand(sql, conn, tx);
+            using var cmd = new SqlCommand(procedure, conn, tx) { CommandType = CommandType.StoredProcedure };
             foreach (var (n, v) in ps) cmd.Parameters.AddWithValue(n, v);
             await cmd.ExecuteNonQueryAsync(ct);
         }
 
-        private static async Task<object?> ScalarAsync(SqlConnection conn, SqlTransaction tx, string sql, CancellationToken ct, params (string Name, object Value)[] ps)
+        private static async Task<object?> ScalarProcAsync(SqlConnection conn, SqlTransaction tx, string procedure, CancellationToken ct, params (string Name, object Value)[] ps)
         {
-            using var cmd = new SqlCommand(sql, conn, tx);
+            using var cmd = new SqlCommand(procedure, conn, tx) { CommandType = CommandType.StoredProcedure };
             foreach (var (n, v) in ps) cmd.Parameters.AddWithValue(n, v);
             return await cmd.ExecuteScalarAsync(ct);
         }

@@ -1,0 +1,242 @@
+// SQLMOVE_01 (Database/Optimization/SQLMOVE_01_quotations.sql): each moved statement, old = the SQL text exactly as DbRepository.cs
+// sends it today (with {...} for the values it interpolates), new = the procedure. Parameter types are what the C# sends
+// (AddWithValue: text nvarchar, DateTime as datetime, decimals as decimal). Inputs from real SAC400 rows; values never printed.
+// Writes run in a transaction that is rolled back.
+{
+  "cases": [
+    // ---- DbRepository.Open(): the audit session context -------------------------------------------------------------------------
+    {
+      "name": "Open(): WN_SessionContext_Set (id, GUID, e-mail, unknown, e-mail only)",
+      "kind": "write",
+      // Session context is not transactional: it is cleared before each side, and the rollback check does not apply to it.
+      "beforeEachSide": "EXEC sp_set_session_context N'AppUserId', NULL; EXEC sp_set_session_context N'AppUserEmail', NULL; EXEC sp_set_session_context N'SourceApp', NULL;",
+      "checkRollback": false,
+      "old": { "sql": "\n                        DECLARE @ResolvedId INT = NULL;\n                        \n                        IF @UserIdOrGuid IS NOT NULL AND ISNUMERIC(@UserIdOrGuid) = 1\n                        BEGIN\n                            SET @ResolvedId = CAST(@UserIdOrGuid AS INT);\n                        END\n                        \n                        IF @ResolvedId IS NULL\n                        BEGIN\n                            SELECT TOP 1 @ResolvedId = Id \n                            FROM dbo.WN_Users WITH (NOLOCK)\n                            WHERE (CAST(IdGUID AS NVARCHAR(64)) = @UserIdOrGuid OR Email = @UserIdOrGuid OR Email = @UserEmail);\n                        END\n\n                        IF @ResolvedId IS NOT NULL\n                        BEGIN\n                            EXEC sp_set_session_context @key = N'AppUserId', @value = @ResolvedId;\n                        END\n\n                        IF @UserEmail IS NOT NULL\n                        BEGIN\n                            EXEC sp_set_session_context @key = N'AppUserEmail', @value = @UserEmail;\n                        END\n\n                        EXEC sp_set_session_context @key = N'SourceApp', @value = N'WebAPI';" },
+      "new": { "proc": "dbo.WN_SessionContext_Set" },
+      "params": { "UserIdOrGuid": "NVarChar(4000)", "UserEmail": "NVarChar(4000)" },
+      "paramSql": "SELECT * FROM (SELECT TOP 4 CAST(Id AS NVARCHAR(4000)) AS UserIdOrGuid, Email AS UserEmail FROM dbo.WN_Users ORDER BY Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 3 CAST(IdGUID AS NVARCHAR(4000)) AS g, CAST(NULL AS NVARCHAR(4000)) AS e FROM dbo.WN_Users ORDER BY Id) b UNION ALL SELECT * FROM (SELECT TOP 3 Email AS a, Email AS b FROM dbo.WN_Users WHERE Email IS NOT NULL ORDER BY Id) c UNION ALL SELECT N'not-a-user@example.invalid', N'not-a-user@example.invalid' UNION ALL SELECT NULL, N'not-a-user@example.invalid' UNION ALL SELECT N'999999999', NULL",
+      "snapshot": "SELECT CAST(SESSION_CONTEXT(N'AppUserId') AS INT) AS AppUserId, CAST(SESSION_CONTEXT(N'AppUserEmail') AS NVARCHAR(4000)) AS AppUserEmail, CAST(SESSION_CONTEXT(N'SourceApp') AS NVARCHAR(50)) AS SourceApp",
+      "compareRowsAffected": false
+    },
+
+    // ---- GetOfferingTypesAsync(activeOnly, locationId): the C# built 6 texts; each is one case ------------------------------------
+    {
+      "name": "GetOfferingTypesAsync(): no filter",
+      "old": { "sql": "SELECT Id, Description, DiscountCap, ISNULL(Status, 1) AS Status, LocationId FROM dbo.WN_OfferingType WHERE 1=1 ORDER BY Id ASC" },
+      "new": { "proc": "dbo.WN_OfferingType_GetList" },
+      "params": { "ActiveOnly": "Bit", "LocationId": "Int" },
+      "paramSets": [ { "ActiveOnly": null, "LocationId": null }, { "ActiveOnly": null, "LocationId": 0 }, { "ActiveOnly": null, "LocationId": -1 } ],
+      "ordered": true
+    },
+    {
+      "name": "GetOfferingTypesAsync(activeOnly: true)",
+      "old": { "sql": "SELECT Id, Description, DiscountCap, ISNULL(Status, 1) AS Status, LocationId FROM dbo.WN_OfferingType WHERE 1=1 AND ISNULL(Status, 1) = 1 ORDER BY Id ASC" },
+      "new": { "proc": "dbo.WN_OfferingType_GetList" },
+      "params": { "ActiveOnly": "Bit", "LocationId": "Int" },
+      "paramSets": [ { "ActiveOnly": true, "LocationId": null } ],
+      "ordered": true
+    },
+    {
+      "name": "GetOfferingTypesAsync(activeOnly: false)",
+      "old": { "sql": "SELECT Id, Description, DiscountCap, ISNULL(Status, 1) AS Status, LocationId FROM dbo.WN_OfferingType WHERE 1=1 AND ISNULL(Status, 1) = 0 ORDER BY Id ASC" },
+      "new": { "proc": "dbo.WN_OfferingType_GetList" },
+      "params": { "ActiveOnly": "Bit", "LocationId": "Int" },
+      "paramSets": [ { "ActiveOnly": false, "LocationId": null } ],
+      "ordered": true
+    },
+    {
+      "name": "GetOfferingTypesAsync(locationId)",
+      "old": { "sql": "SELECT Id, Description, DiscountCap, ISNULL(Status, 1) AS Status, LocationId FROM dbo.WN_OfferingType WHERE 1=1 AND (LocationId = {LocationId} OR LocationId IS NULL) ORDER BY Id ASC" },
+      "new": { "proc": "dbo.WN_OfferingType_GetList" },
+      "params": { "ActiveOnly": "Bit", "LocationId": "Int" },
+      "paramSql": "SELECT CAST(NULL AS BIT) AS ActiveOnly, Id AS LocationId FROM dbo.WN_Locations UNION SELECT NULL, 99999",
+      "ordered": true
+    },
+    {
+      "name": "GetOfferingTypesAsync(activeOnly: true, locationId)",
+      "old": { "sql": "SELECT Id, Description, DiscountCap, ISNULL(Status, 1) AS Status, LocationId FROM dbo.WN_OfferingType WHERE 1=1 AND ISNULL(Status, 1) = 1 AND (LocationId = {LocationId} OR LocationId IS NULL) ORDER BY Id ASC" },
+      "new": { "proc": "dbo.WN_OfferingType_GetList" },
+      "params": { "ActiveOnly": "Bit", "LocationId": "Int" },
+      "paramSql": "SELECT CAST(1 AS BIT) AS ActiveOnly, Id AS LocationId FROM dbo.WN_Locations",
+      "ordered": true
+    },
+    {
+      "name": "GetOfferingTypesAsync(activeOnly: false, locationId)",
+      "old": { "sql": "SELECT Id, Description, DiscountCap, ISNULL(Status, 1) AS Status, LocationId FROM dbo.WN_OfferingType WHERE 1=1 AND ISNULL(Status, 1) = 0 AND (LocationId = {LocationId} OR LocationId IS NULL) ORDER BY Id ASC" },
+      "new": { "proc": "dbo.WN_OfferingType_GetList" },
+      "params": { "ActiveOnly": "Bit", "LocationId": "Int" },
+      "paramSql": "SELECT CAST(0 AS BIT) AS ActiveOnly, Id AS LocationId FROM dbo.WN_Locations",
+      "ordered": true
+    },
+
+    // ---- GetQuotationsByCustomerAsync ---------------------------------------------------------------------------------------------
+    {
+      "name": "GetQuotationsByCustomerAsync(customerId)",
+      "old": { "sql": "SELECT q.*, CONCAT(cu.FirstName, ' ', ISNULL(cu.LastName, '')) AS CustomerName, cu.Email AS CustomerEmail, cu.Company AS CustomerCompany, s.Name AS SpaceName, s.Code AS SpaceCode, l.Name AS LocationName, st.Name AS SpaceTypeName FROM dbo.WN_Quotations q LEFT JOIN dbo.WN_Customers cu ON cu.Id = q.CustomerId LEFT JOIN dbo.WN_Spaces s ON s.Id = q.SpaceId LEFT JOIN dbo.WN_Locations l ON l.Id = s.LocationId LEFT JOIN dbo.WN_SpaceTypes st ON st.Id = s.SpaceTypeId WHERE q.CustomerId = @CustomerId ORDER BY q.CreatedDate DESC" },
+      "new": { "proc": "dbo.WN_Quotations_GetByCustomer" },
+      "params": { "CustomerId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 CustomerId FROM dbo.WN_Quotations WHERE CustomerId IS NOT NULL GROUP BY CustomerId ORDER BY COUNT(*) DESC, CustomerId) a UNION ALL SELECT -1",
+      "ordered": true,
+      "orderKeys": [ "CreatedDate" ]
+    },
+
+    // ---- GetQuotationResponsesAsync(page, limit, search, locationIds): count, then the page --------------------------------------
+    {
+      "name": "GetQuotationResponsesAsync(): no search, every location",
+      "old": { "sql": "\n                SELECT COUNT(1)\n                FROM dbo.WN_QuotationResponses qr WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = qr.QuotationId\n                LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = COALESCE(qr.RespondedByCustomerId, q.CustomerId)\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId\n                ;\n SELECT qr.Id, qr.QuotationId, qr.Version, qr.ResponseType, qr.Note, qr.RespondedByUserId, qr.RespondedByCustomerId, qr.RespondedDate, q.QuotationNumber, q.Status AS QuotationStatus, COALESCE(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company, 'Customer') AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone, s.Name AS SpaceName FROM dbo.WN_QuotationResponses qr WITH (NOLOCK) LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = qr.QuotationId LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = COALESCE(qr.RespondedByCustomerId, q.CustomerId) LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId \n ORDER BY qr.RespondedDate DESC OFFSET {Offset} ROWS FETCH NEXT {Limit} ROWS ONLY;" },
+      "new": { "proc": "dbo.WN_QuotationResponses_GetList" },
+      "params": { "Offset": "Int", "Limit": "Int", "Search": "VarChar(MAX)", "LocationIds": "VarChar(MAX)" },
+      "paramSets": [ { "Offset": 0, "Limit": 1000 }, { "Offset": 0, "Limit": 10 }, { "Offset": 10, "Limit": 10 }, { "Offset": 100000, "Limit": 10 } ],
+      "ordered": true,
+      "orderKeys": [ "RespondedDate" ]
+    },
+    {
+      "name": "GetQuotationResponsesAsync(search): quotes, wildcards and names escaped as the C# did",
+      "old": { "sql": "\n                SELECT COUNT(1)\n                FROM dbo.WN_QuotationResponses qr WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = qr.QuotationId\n                LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = COALESCE(qr.RespondedByCustomerId, q.CustomerId)\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId\n                WHERE (q.QuotationNumber LIKE '%{q:Search}%' OR c.FirstName LIKE '%{q:Search}%' OR c.LastName LIKE '%{q:Search}%' OR c.Company LIKE '%{q:Search}%' OR c.Email LIKE '%{q:Search}%' OR qr.Note LIKE '%{q:Search}%' OR qr.ResponseType LIKE '%{q:Search}%');\n SELECT qr.Id, qr.QuotationId, qr.Version, qr.ResponseType, qr.Note, qr.RespondedByUserId, qr.RespondedByCustomerId, qr.RespondedDate, q.QuotationNumber, q.Status AS QuotationStatus, COALESCE(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company, 'Customer') AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone, s.Name AS SpaceName FROM dbo.WN_QuotationResponses qr WITH (NOLOCK) LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = qr.QuotationId LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = COALESCE(qr.RespondedByCustomerId, q.CustomerId) LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE (q.QuotationNumber LIKE '%{q:Search}%' OR c.FirstName LIKE '%{q:Search}%' OR c.LastName LIKE '%{q:Search}%' OR c.Company LIKE '%{q:Search}%' OR c.Email LIKE '%{q:Search}%' OR qr.Note LIKE '%{q:Search}%' OR qr.ResponseType LIKE '%{q:Search}%')\n ORDER BY qr.RespondedDate DESC OFFSET {Offset} ROWS FETCH NEXT {Limit} ROWS ONLY;" },
+      "new": { "proc": "dbo.WN_QuotationResponses_GetList" },
+      "params": { "Offset": "Int", "Limit": "Int", "Search": "VarChar(MAX)", "LocationIds": "VarChar(MAX)" },
+      "paramSets": [
+        { "Offset": 0, "Limit": 1000, "Search": "a" }, { "Offset": 0, "Limit": 1000, "Search": "Accept" }, { "Offset": 0, "Limit": 1000, "Search": "Declin" },
+        { "Offset": 0, "Limit": 1000, "Search": "QT" }, { "Offset": 0, "Limit": 1000, "Search": "'" }, { "Offset": 0, "Limit": 1000, "Search": "O'Brien" },
+        { "Offset": 0, "Limit": 1000, "Search": "%" }, { "Offset": 0, "Limit": 1000, "Search": "_" }, { "Offset": 0, "Limit": 1000, "Search": "[a-c]" },
+        { "Offset": 0, "Limit": 1000, "Search": "@" }, { "Offset": 0, "Limit": 1000, "Search": "zzzz-no-match" }, { "Offset": 0, "Limit": 1000, "Search": "علی" }
+      ],
+      "paramSql": "SELECT TOP 8 0 AS Offset, 1000 AS Limit, CAST(LEFT(COALESCE(c.FirstName, c.Company, c.Email), 4) AS VARCHAR(MAX)) AS Search FROM dbo.WN_QuotationResponses qr JOIN dbo.WN_Quotations q ON q.Id = qr.QuotationId JOIN dbo.WN_Customers c ON c.Id = q.CustomerId WHERE COALESCE(c.FirstName, c.Company, c.Email) IS NOT NULL ORDER BY qr.Id DESC",
+      "ordered": true,
+      "orderKeys": [ "RespondedDate" ]
+    },
+    {
+      "name": "GetQuotationResponsesAsync(locationIds): location-bound staff (and -1 = none)",
+      "old": { "sql": "\n                SELECT COUNT(1)\n                FROM dbo.WN_QuotationResponses qr WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = qr.QuotationId\n                LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = COALESCE(qr.RespondedByCustomerId, q.CustomerId)\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId\n                WHERE s.LocationId IN ({LocationIds});\n SELECT qr.Id, qr.QuotationId, qr.Version, qr.ResponseType, qr.Note, qr.RespondedByUserId, qr.RespondedByCustomerId, qr.RespondedDate, q.QuotationNumber, q.Status AS QuotationStatus, COALESCE(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company, 'Customer') AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone, s.Name AS SpaceName FROM dbo.WN_QuotationResponses qr WITH (NOLOCK) LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = qr.QuotationId LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = COALESCE(qr.RespondedByCustomerId, q.CustomerId) LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE s.LocationId IN ({LocationIds})\n ORDER BY qr.RespondedDate DESC OFFSET {Offset} ROWS FETCH NEXT {Limit} ROWS ONLY;" },
+      "new": { "proc": "dbo.WN_QuotationResponses_GetList" },
+      "params": { "Offset": "Int", "Limit": "Int", "Search": "VarChar(MAX)", "LocationIds": "VarChar(MAX)" },
+      "paramSets": [ { "Offset": 0, "Limit": 1000, "LocationIds": "-1" } ],
+      "paramSql": "SELECT 0 AS Offset, 1000 AS Limit, CAST(Id AS VARCHAR(MAX)) AS LocationIds FROM dbo.WN_Locations UNION ALL SELECT 0, 1000, (SELECT STRING_AGG(CAST(Id AS VARCHAR(12)), ',') FROM dbo.WN_Locations)",
+      "ordered": true,
+      "orderKeys": [ "RespondedDate" ]
+    },
+    {
+      "name": "GetQuotationResponsesAsync(search, locationIds)",
+      "old": { "sql": "\n                SELECT COUNT(1)\n                FROM dbo.WN_QuotationResponses qr WITH (NOLOCK)\n                LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = qr.QuotationId\n                LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = COALESCE(qr.RespondedByCustomerId, q.CustomerId)\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId\n                WHERE (q.QuotationNumber LIKE '%{q:Search}%' OR c.FirstName LIKE '%{q:Search}%' OR c.LastName LIKE '%{q:Search}%' OR c.Company LIKE '%{q:Search}%' OR c.Email LIKE '%{q:Search}%' OR qr.Note LIKE '%{q:Search}%' OR qr.ResponseType LIKE '%{q:Search}%') AND s.LocationId IN ({LocationIds});\n SELECT qr.Id, qr.QuotationId, qr.Version, qr.ResponseType, qr.Note, qr.RespondedByUserId, qr.RespondedByCustomerId, qr.RespondedDate, q.QuotationNumber, q.Status AS QuotationStatus, COALESCE(NULLIF(LTRIM(RTRIM(ISNULL(c.FirstName, '') + ' ' + ISNULL(c.LastName, ''))), ''), c.Company, 'Customer') AS CustomerName, c.Email AS CustomerEmail, c.PhoneNumber AS CustomerPhone, s.Name AS SpaceName FROM dbo.WN_QuotationResponses qr WITH (NOLOCK) LEFT JOIN dbo.WN_Quotations q WITH (NOLOCK) ON q.Id = qr.QuotationId LEFT JOIN dbo.WN_Customers c WITH (NOLOCK) ON c.Id = COALESCE(qr.RespondedByCustomerId, q.CustomerId) LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId WHERE (q.QuotationNumber LIKE '%{q:Search}%' OR c.FirstName LIKE '%{q:Search}%' OR c.LastName LIKE '%{q:Search}%' OR c.Company LIKE '%{q:Search}%' OR c.Email LIKE '%{q:Search}%' OR qr.Note LIKE '%{q:Search}%' OR qr.ResponseType LIKE '%{q:Search}%') AND s.LocationId IN ({LocationIds})\n ORDER BY qr.RespondedDate DESC OFFSET {Offset} ROWS FETCH NEXT {Limit} ROWS ONLY;" },
+      "new": { "proc": "dbo.WN_QuotationResponses_GetList" },
+      "params": { "Offset": "Int", "Limit": "Int", "Search": "VarChar(MAX)", "LocationIds": "VarChar(MAX)" },
+      "paramSql": "SELECT 0 AS Offset, 1000 AS Limit, CAST(s.v AS VARCHAR(MAX)) AS Search, CAST(l.Id AS VARCHAR(MAX)) AS LocationIds FROM dbo.WN_Locations l CROSS JOIN (VALUES ('a'), ('Accept'), ('e')) s(v)",
+      "ordered": true,
+      "orderKeys": [ "RespondedDate" ]
+    },
+
+    // ---- AcceptQuotationAsync / DeclineQuotationAsync: the response row --------------------------------------------------------------
+    {
+      "name": "AcceptQuotationAsync: WN_QuotationResponses_Insert ('Accepted')",
+      "kind": "write",
+      "old": { "sql": "\nINSERT INTO dbo.WN_QuotationResponses (QuotationId, Version, ResponseType, Note, RespondedByUserId, RespondedByCustomerId, RespondedDate)\nVALUES (@QuotationId, @Version, 'Accepted', @Note, @UserId, @CustomerId, SYSUTCDATETIME())" },
+      "new": { "proc": "dbo.WN_QuotationResponses_Insert" },
+      "params": { "QuotationId": "Int", "Version": "Int", "ResponseType": "NVarChar(MAX)", "Note": "NVarChar(MAX)", "UserId": "Int", "CustomerId": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 5 q.Id AS QuotationId, q.Version, N'Accepted' AS ResponseType, CAST(CASE WHEN q.Id % 2 = 0 THEN NULL ELSE N'Looks good' END AS NVARCHAR(MAX)) AS Note, q.CreatedById AS UserId, q.CustomerId FROM dbo.WN_Quotations q WHERE q.CustomerId IS NOT NULL ORDER BY q.Id DESC) a UNION ALL SELECT * FROM (SELECT TOP 1 q.Id, q.Version, N'Accepted' AS t, REPLICATE(CAST(N'x' AS NVARCHAR(MAX)), 1200) AS n, CAST(NULL AS INT) AS u, q.CustomerId FROM dbo.WN_Quotations q WHERE q.CustomerId IS NOT NULL ORDER BY q.Id DESC) b",
+      "snapshot": "SELECT Id, IdGUID, QuotationId, Version, ResponseType, Note, RespondedByUserId, RespondedByCustomerId, RespondedDate, CreatedDate FROM dbo.WN_QuotationResponses WHERE QuotationId = @QuotationId",
+      "ignoreColumns": [ "Id", "IdGUID", "RespondedDate", "CreatedDate" ],
+      "compareRowsAffected": false
+    },
+    {
+      "name": "DeclineQuotationAsync: WN_QuotationResponses_Insert ('Declined')",
+      "kind": "write",
+      "old": { "sql": "\nINSERT INTO dbo.WN_QuotationResponses (QuotationId, Version, ResponseType, Note, RespondedByUserId, RespondedByCustomerId, RespondedDate)\nVALUES (@QuotationId, @Version, 'Declined', @Note, @UserId, @CustomerId, SYSUTCDATETIME())" },
+      "new": { "proc": "dbo.WN_QuotationResponses_Insert" },
+      "params": { "QuotationId": "Int", "Version": "Int", "ResponseType": "NVarChar(MAX)", "Note": "NVarChar(MAX)", "UserId": "Int", "CustomerId": "Int" },
+      "paramSql": "SELECT TOP 5 q.Id AS QuotationId, q.Version, N'Declined' AS ResponseType, CAST(N'Too expensive' AS NVARCHAR(MAX)) AS Note, NULL AS UserId, q.CustomerId FROM dbo.WN_Quotations q WHERE q.CustomerId IS NOT NULL ORDER BY q.Id",
+      "snapshot": "SELECT Id, IdGUID, QuotationId, Version, ResponseType, Note, RespondedByUserId, RespondedByCustomerId, RespondedDate, CreatedDate FROM dbo.WN_QuotationResponses WHERE QuotationId = @QuotationId",
+      "ignoreColumns": [ "Id", "IdGUID", "RespondedDate", "CreatedDate" ],
+      "compareRowsAffected": false
+    },
+
+    // ---- CreateQuotationNewVersionAsync: the new version row, then its detail lines ------------------------------------------------
+    {
+      "name": "CreateQuotationNewVersionAsync: WN_Quotations_InsertNewVersion",
+      "kind": "write",
+      "old": { "sql": "\nINSERT INTO dbo.WN_Quotations (\n    QuotationNumber, QuotationDate, ValidUntil, CustomerId, SpaceId, StartDateTime, EndDateTime,\n    SubtotalAmount, DiscountPercentage, DiscountAmount, TotalAmount, Remarks, Status,\n    Version, IsActive, CreatedById, DiscountType, SecurityDeposit, SecurityDepositMonths, FloorId, BillingPeriodMonths\n)\nVALUES (\n    @QuotationNumber, CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATE), @ValidUntil, @CustomerId, @SpaceId, @StartDateTime, @EndDateTime,\n    @SubtotalAmount, @DiscountPercentage, @DiscountAmount, @TotalAmount, @Remarks, 'Draft',\n    @Version, 1, @CreatedById, @DiscountType, @SecurityDeposit, @SecurityDepositMonths, @FloorId, @BillingPeriodMonths\n);\nSELECT SCOPE_IDENTITY() AS NewId;" },
+      "new": { "proc": "dbo.WN_Quotations_InsertNewVersion" },
+      "params": {
+        "QuotationNumber": "NVarChar(MAX)", "ValidUntil": "DateTime", "CustomerId": "Int", "SpaceId": "Int", "StartDateTime": "DateTime", "EndDateTime": "DateTime",
+        "SubtotalAmount": "Decimal(18,2)", "DiscountPercentage": "Decimal(5,2)", "DiscountAmount": "Decimal(18,2)", "TotalAmount": "Decimal(18,2)", "Remarks": "NVarChar(MAX)",
+        "Version": "Int", "CreatedById": "Int", "DiscountType": "NVarChar(MAX)", "SecurityDeposit": "Decimal(18,2)", "SecurityDepositMonths": "Int", "FloorId": "Int", "BillingPeriodMonths": "Int"
+      },
+      "paramSql": "SELECT TOP 10 q.QuotationNumber, CAST(q.ValidUntil AS DATETIME) AS ValidUntil, q.CustomerId, q.SpaceId, CAST(q.StartDateTime AS DATETIME) AS StartDateTime, CAST(q.EndDateTime AS DATETIME) AS EndDateTime, q.SubtotalAmount, q.DiscountPercentage, q.DiscountAmount, q.TotalAmount, q.Remarks, q.Version + 1 AS Version, q.CreatedById, CASE WHEN q.DiscountType IN ('Amount', 'Fixed') THEN q.DiscountType ELSE 'Percentage' END AS DiscountType, ISNULL(q.SecurityDeposit, 0) AS SecurityDeposit, ISNULL(q.SecurityDepositMonths, 0) AS SecurityDepositMonths, q.FloorId, ISNULL(q.BillingPeriodMonths, 3) AS BillingPeriodMonths FROM dbo.WN_Quotations q WHERE q.CustomerId IS NOT NULL AND q.SpaceId IS NOT NULL AND q.StartDateTime IS NOT NULL AND q.EndDateTime IS NOT NULL AND q.ValidUntil IS NOT NULL ORDER BY q.Id DESC",
+      "snapshot": "SELECT * FROM dbo.WN_Quotations WHERE Id = (SELECT MAX(Id) FROM dbo.WN_Quotations)",
+      "ignoreColumns": [ "NewId", "Id", "Guid", "IdGUID", "CreatedDate" ],
+      "compareRowsAffected": false
+    },
+    {
+      "name": "CreateQuotationNewVersionAsync / InsertQuotationDetailsAsync: WN_QuotationDetails_Insert",
+      "kind": "write",
+      "old": { "sql": "\nINSERT INTO dbo.WN_QuotationDetails (QuotationId, FeeType, Description, Quantity, UnitPrice, Amount, CreatedById)\nVALUES (@QuotationId, @FeeType, @Description, @Quantity, @UnitPrice, @Amount, @CreatedById)" },
+      "new": { "proc": "dbo.WN_QuotationDetails_Insert" },
+      "params": { "QuotationId": "Int", "FeeType": "NVarChar(MAX)", "Description": "NVarChar(MAX)", "Quantity": "Decimal(28,6)", "UnitPrice": "Decimal(28,6)", "Amount": "Decimal(28,6)", "CreatedById": "Int" },
+      "paramSets": [
+        // InsertQuotationDetailsAsync passes the DTO's decimals as they are: they round once, at the column, on both sides.
+        { "QuotationId": 1, "FeeType": "Rent", "Description": "Rounding check", "Quantity": 1.005, "UnitPrice": 1234.565, "Amount": 1240.737825, "CreatedById": null },
+        { "QuotationId": 1, "FeeType": null, "Description": null, "Quantity": 1, "UnitPrice": 0, "Amount": 0, "CreatedById": null }
+      ],
+      "paramSql": "SELECT TOP 10 d.QuotationId, d.FeeType, d.Description, d.Quantity, d.UnitPrice, d.Amount, d.CreatedById FROM dbo.WN_QuotationDetails d ORDER BY d.Id DESC",
+      "snapshot": "SELECT * FROM dbo.WN_QuotationDetails WHERE QuotationId = @QuotationId",
+      "ignoreColumns": [ "Id", "Guid", "CreatedDate" ],
+      "compareRowsAffected": false
+    },
+
+    // ---- GetNextQuotationVersionAsync / MarkQuotationAsNewVersionAsync ------------------------------------------------------------
+    {
+      "name": "GetNextQuotationVersionAsync: WN_Quotations_GetNextVersion",
+      "old": { "sql": "SELECT ISNULL(MAX(v.Version), 0) + 1 FROM dbo.WN_Quotations q\nJOIN dbo.WN_Quotations v ON v.QuotationNumber = q.QuotationNumber AND v.CustomerId = q.CustomerId\nWHERE q.Id = @Id" },
+      "new": { "proc": "dbo.WN_Quotations_GetNextVersion" },
+      "params": { "Id": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 Id FROM dbo.WN_Quotations ORDER BY Id DESC) a UNION ALL SELECT -1"
+    },
+    {
+      "name": "MarkQuotationAsNewVersionAsync: WN_Quotations_MarkAsNewVersion",
+      "kind": "write",
+      "old": { "sql": "UPDATE dbo.WN_Quotations SET Version = @V, Status = 'Draft', IsActive = 1 WHERE Id = @Id" },
+      "new": { "proc": "dbo.WN_Quotations_MarkAsNewVersion" },
+      "params": { "Id": "Int", "V": "Int" },
+      "paramSql": "SELECT * FROM (SELECT TOP 10 Id, Version + 1 AS V FROM dbo.WN_Quotations ORDER BY Id DESC) a UNION ALL SELECT -1, 2",
+      "snapshot": "SELECT * FROM dbo.WN_Quotations WHERE Id = @Id",
+      "compareRowsAffected": false
+    },
+
+    // ---- GetQuotationActivitiesAsync(quotationId, limit, locationIds): the C# built 4 texts --------------------------------------
+    {
+      "name": "GetQuotationActivitiesAsync(quotationId, limit)",
+      "old": { "sql": "SELECT TOP ({Limit}) a.* FROM dbo.WN_QuotationActivities a WHERE a.QuotationId = {QuotationId} ORDER BY a.CreatedDate DESC" },
+      "new": { "proc": "dbo.WN_QuotationActivities_GetList" },
+      "params": { "QuotationId": "Int", "Limit": "Int", "LocationIds": "VarChar(MAX)" },
+      "paramSql": "SELECT TOP 15 a.QuotationId, 20 AS Limit FROM dbo.WN_QuotationActivities a GROUP BY a.QuotationId ORDER BY COUNT(*) DESC, a.QuotationId",
+      "ordered": true,
+      "orderKeys": [ "CreatedDate" ]
+    },
+    {
+      "name": "GetQuotationActivitiesAsync(quotationId, limit, locationIds)",
+      "old": { "sql": "SELECT TOP ({Limit}) a.* FROM dbo.WN_QuotationActivities a WHERE a.QuotationId = {QuotationId} AND EXISTS (SELECT 1 FROM dbo.WN_Quotations q WITH (NOLOCK)\n                    JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId\n                    WHERE q.Id = a.QuotationId AND s.LocationId IN ({LocationIds})) ORDER BY a.CreatedDate DESC" },
+      "new": { "proc": "dbo.WN_QuotationActivities_GetList" },
+      "params": { "QuotationId": "Int", "Limit": "Int", "LocationIds": "VarChar(MAX)" },
+      "paramSql": "SELECT * FROM (SELECT TOP 20 a.QuotationId, 50 AS Limit, CAST(l.Id AS VARCHAR(MAX)) AS LocationIds FROM dbo.WN_QuotationActivities a CROSS JOIN dbo.WN_Locations l GROUP BY a.QuotationId, l.Id ORDER BY COUNT(*) DESC, a.QuotationId, l.Id) x UNION ALL SELECT * FROM (SELECT TOP 3 a.QuotationId, 50 AS Limit, CAST('-1' AS VARCHAR(MAX)) AS LocationIds FROM dbo.WN_QuotationActivities a GROUP BY a.QuotationId ORDER BY a.QuotationId) y",
+      "ordered": true,
+      "orderKeys": [ "CreatedDate" ]
+    },
+    {
+      "name": "GetQuotationActivitiesAsync(null, limit, locationIds): all quotations of the caller's locations",
+      "old": { "sql": "SELECT TOP ({Limit}) a.* FROM dbo.WN_QuotationActivities a WHERE EXISTS (SELECT 1 FROM dbo.WN_Quotations q WITH (NOLOCK)\n                    JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = q.SpaceId\n                    WHERE q.Id = a.QuotationId AND s.LocationId IN ({LocationIds})) ORDER BY a.CreatedDate DESC" },
+      "new": { "proc": "dbo.WN_QuotationActivities_GetList" },
+      "params": { "QuotationId": "Int", "Limit": "Int", "LocationIds": "VarChar(MAX)" },
+      "paramSql": "SELECT CAST(NULL AS INT) AS QuotationId, 200 AS Limit, CAST(Id AS VARCHAR(MAX)) AS LocationIds FROM dbo.WN_Locations UNION ALL SELECT NULL, 200, '-1'",
+      "ordered": true,
+      "orderKeys": [ "CreatedDate" ]
+    },
+    {
+      "name": "GetQuotationActivitiesAsync(null, limit): every quotation",
+      "old": { "sql": "SELECT TOP ({Limit}) a.* FROM dbo.WN_QuotationActivities a  ORDER BY a.CreatedDate DESC" },
+      "new": { "proc": "dbo.WN_QuotationActivities_GetList" },
+      "params": { "QuotationId": "Int", "Limit": "Int", "LocationIds": "VarChar(MAX)" },
+      "paramSets": [ { "QuotationId": null, "Limit": 200 }, { "QuotationId": null, "Limit": 1 } ],
+      "ordered": true,
+      "orderKeys": [ "CreatedDate" ]
+    }
+  ]
+}
