@@ -93,27 +93,46 @@ namespace WorkNest.API.Controllers
         }
 
         /// <summary>
-        /// Runs a speed test on one internet line of the main console's gateway now (wan = WAN1 / WAN2 / ...), the same
+        /// Runs a speed test on one internet line now (wan = WAN1 / WAN2 / ...) of the gateway of the UniFi site in site
+        /// (the line's siteId on api/ceo/network; none = the main console's gateway), the same
         /// test as the Network Overview's "Run test" (api/unifi/speedtest, admins). The only network action the CEO has:
         /// it uses the line's full bandwidth for about 30 seconds. UniFi runs one test at a time: 409 while one is
         /// running (started here or on the Network pages), 400 for a line the gateway does not have, 502 when UniFi
         /// cannot be reached. Answers { wan, ifname, startedAt }; follow it with GET api/ceo/network/speedtest.
         /// </summary>
         [HttpPost("api/ceo/network/speedtest")]
-        public Task<IActionResult> StartSpeedtest([FromQuery] string? wan, [FromServices] IUnifiService unifi)
+        public async Task<IActionResult> StartSpeedtest([FromQuery] string? wan, [FromServices] IUnifiService unifi, [FromQuery] string? site = null)
         {
             if (string.IsNullOrWhiteSpace(wan) || !WanRe.IsMatch(wan))
-                return Task.FromResult<IActionResult>(BadRequest(ApiResponse.Fail("Choose the internet line to test (WAN1, WAN2, ...).")));
-            return RunSpeedtest(() => unifi.StartSpeedtestAsync(wan.ToUpperInvariant()));
+                return BadRequest(ApiResponse.Fail("Choose the internet line to test (WAN1, WAN2, ...)."));
+            if (SiteProblem(unifi, site) is { } problem) return problem;
+            return await RunSpeedtest(() => unifi.StartSpeedtestAsync(wan.ToUpperInvariant()));
         }
 
         /// <summary>
         /// The running speed test: { running: false } when none, else { running, wan, elapsed (s), result: { down, up
-        /// (Mbps), ping (ms), server, interface } once finished, timedOut }. 502 when UniFi cannot be reached.
+        /// (Mbps), ping (ms), server, interface } once finished, timedOut }, on the site in site (none = the main console).
+        /// 502 when UniFi cannot be reached.
         /// </summary>
         [HttpGet("api/ceo/network/speedtest")]
-        public Task<IActionResult> SpeedtestStatus([FromServices] IUnifiService unifi) =>
-            RunSpeedtest(() => unifi.GetSpeedtestStatusAsync());
+        public async Task<IActionResult> SpeedtestStatus([FromServices] IUnifiService unifi, [FromQuery] string? site = null)
+        {
+            if (SiteProblem(unifi, site) is { } problem) return problem;
+            return await RunSpeedtest(() => unifi.GetSpeedtestStatusAsync());
+        }
+
+        /// <summary>
+        /// site given: the rest of this request works on that site's console (each site has its own gateway, and UniFi
+        /// runs one test at a time per console). An unknown site answers 404, or 503 while the network is still being read.
+        /// Called from an async action, so the choice ends with the request.
+        /// </summary>
+        private IActionResult? SiteProblem(IUnifiService unifi, string? site)
+        {
+            if (string.IsNullOrWhiteSpace(site) || unifi.UseSite(site)) return null;
+            return unifi.GetSites().Count == 0
+                ? StatusCode(StatusCodes.Status503ServiceUnavailable, ApiResponse.Fail("The network is still being read. Try again in a minute."))
+                : NotFound(ApiResponse.Fail("This UniFi site is not on the network."));
+        }
 
         private static readonly Regex WanRe = new("^WAN[0-9]{1,2}$", RegexOptions.IgnoreCase);
 

@@ -2492,6 +2492,7 @@ namespace WorkNest.Application.Services
             var lineRows = sites.SelectMany(s => s["wans"]!.AsArray().Select(w => (SiteId: ToStr(s["id"]), Line: new DTOs.Dashboard.NetworkWanDto
             {
                 Site = ToStr(s["name"]),
+                SiteId = ToStr(s["id"]),
                 Label = ToStr(w!["label"]),
                 Isp = ToStr(w["isp"]),
                 Up = ToBool(w["up"]),

@@ -337,6 +337,8 @@ namespace WorkNest.Application.DTOs.Dashboard
     public sealed class NetworkWanDto
     {
         public string Site { get; set; } = "";
+        /// <summary>The UniFi site's id: passed as site to api/ceo/network/speedtest to test this line on its own gateway.</summary>
+        public string SiteId { get; set; } = "";
         /// <summary>WAN1, WAN2, ...</summary>
         public string Label { get; set; } = "";
         /// <summary>Internet provider as UniFi reports it ("" when unknown).</summary>
