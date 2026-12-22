@@ -25,8 +25,8 @@ namespace WorkNest.Application.Services.Transfers
         /// <summary>Offering type discount cap in percent (0 = unknown); a row above it only warns.</summary>
         public decimal DiscountCapPercent { get; set; }
         /// <summary>
-        /// TRF_03: row 1 is the whole month that holds the effective date: its days before the effective date at the old row's own
-        /// figures (old space), the rest at the new rent. Off for a room transfer: the old room keeps those days on its own months.
+        /// TRF_04: the month that holds the effective date is two rows: its days before the effective date at the old row's own
+        /// figures (old space), then the rest at the new rent. Off for a room transfer: the old room keeps those days on its own months.
         /// </summary>
         public bool FullFirstMonth { get; set; }
     }
@@ -123,6 +123,7 @@ namespace WorkNest.Application.Services.Transfers
             // rows
             var eff = input.EffectiveDate.Date;
             var rows = new List<BookingScheduleRow>();
+            var beforeTransfer = new HashSet<int>();   // TRF_04: rows of the old space (days before the effective date)
             int no = 0;
             foreach (var old in input.OldRows.OrderBy(r => r.RowNo))
             {
@@ -135,29 +136,19 @@ namespace WorkNest.Application.Services.Transfers
                 decimal fraction = Math.Round(old.MonthFraction * p, 6);
                 var (rent, sc) = BookingScheduleMath.BaseAmounts(newMonthly, input.SupportRate, input.NewSeats, fraction);
                 var type = BookingScheduleMath.NormalizeDiscountType(old.DiscountType) ?? BookingScheduleMath.Amount;
-                decimal discountValue = type == BookingScheduleMath.Percentage ? old.DiscountValue : R2(old.DiscountValue * p);
-                // TRF_03: the days before the effective date (old space, the old row's own figures) are part of row 1, so they are
-                // billed (month not invoiced yet) or count as paid (month invoiced on the old booking). The discount becomes one amount.
-                bool withDaysBefore = input.FullFirstMonth && start > old.PeriodStart.Date;
-                if (withDaysBefore)
+                // TRF_04: the days of this month before the effective date get their own row first (old space, the old row's own
+                // figures): billed when the month is not invoiced yet, settled (paid in full) when it is invoiced on the old booking.
+                if (input.FullFirstMonth && start > old.PeriodStart.Date)
                 {
-                    decimal q = 1m - p;
-                    decimal preRent = R2(old.MonthlyRent * q), preRad = R2(old.RentAfterDiscount * q);
-                    decimal postDiscount = type == BookingScheduleMath.Percentage ? R2(rent * Math.Min(old.DiscountValue, 100m) / 100m) : Math.Min(discountValue, rent);
-                    rent += preRent;
-                    sc += R2(old.ServiceCharge * q);
-                    if (sc > rent) sc = rent;
-                    type = BookingScheduleMath.Amount;
-                    discountValue = R2(Math.Max(0m, preRent - preRad) + postDiscount);
-                    start = old.PeriodStart.Date;
-                    fraction = old.MonthFraction;
-                    p = 1m;   // the old row's paid amounts count in full
+                    var pre = BeforeTransferRow(old, start, 1m - p, ++no, input.TaxPercent);
+                    rows.Add(pre);
+                    beforeTransfer.Add(pre.RowNo);
                 }
                 var row = new BookingScheduleRow
                 {
                     RowNo = ++no, PeriodStart = start, PeriodEnd = end, MonthFraction = fraction, IsShort = fraction < 1m,
                     MonthlyRent = rent, ServiceCharge = sc, DiscountType = type,
-                    DiscountValue = discountValue,
+                    DiscountValue = type == BookingScheduleMath.Percentage ? old.DiscountValue : R2(old.DiscountValue * p),
                     Label = BookingScheduleMath.Label(start, end)
                 };
                 BookingScheduleMath.Recompute(row, input.TaxPercent);
@@ -235,7 +226,8 @@ namespace WorkNest.Application.Services.Transfers
             // discount cap (warning only)
             if (input.DiscountCapPercent > 0)
                 foreach (var row in rows)
-                    if (row.MonthlyRent > 0 && row.DiscountAmount / row.MonthlyRent * 100m > input.DiscountCapPercent + 0.005m)
+                    if (!beforeTransfer.Contains(row.RowNo)   // TRF_04: the old space's days keep the old discount
+                        && row.MonthlyRent > 0 && row.DiscountAmount / row.MonthlyRent * 100m > input.DiscountCapPercent + 0.005m)
                         warnings.Add($"{row.Label}: the discount is above the {input.DiscountCapPercent:0.##}% cap of the offering type.");
 
             // credit, refund, settlement
@@ -281,6 +273,39 @@ namespace WorkNest.Application.Services.Transfers
             };
             res.Rows = rows;
             return res;
+        }
+
+        /// <summary>
+        /// TRF_04: the days of the old row before the effective date (share <paramref name="q"/> of it), at the old row's own figures. The old
+        /// row's offer is folded into an amount discount (the schedule JSON has no offer column). Invoiced on the old booking: paid in full.
+        /// </summary>
+        private static BookingScheduleRow BeforeTransferRow(BookingScheduleRow old, DateTime effective, decimal q, int rowNo, decimal taxPercent)
+        {
+            var start = old.PeriodStart.Date; var end = effective.AddDays(-1);
+            decimal rent = R2(old.MonthlyRent * q);
+            var type = BookingScheduleMath.NormalizeDiscountType(old.DiscountType) ?? BookingScheduleMath.Amount;
+            decimal value = type == BookingScheduleMath.Percentage ? old.DiscountValue : R2(old.DiscountValue * q);
+            if (old.OfferDiscount is > 0m)
+            {
+                type = BookingScheduleMath.Amount;
+                value = Math.Max(0m, rent - R2(old.RentAfterDiscount * q));
+            }
+            decimal fraction = Math.Round(old.MonthFraction * q, 6);
+            var row = new BookingScheduleRow
+            {
+                RowNo = rowNo, PeriodStart = start, PeriodEnd = end, MonthFraction = fraction, IsShort = fraction < 1m,
+                MonthlyRent = rent, ServiceCharge = Math.Min(rent, R2(old.ServiceCharge * q)), DiscountType = type, DiscountValue = value,
+                Label = BookingScheduleMath.Label(start, end)
+            };
+            BookingScheduleMath.Recompute(row, taxPercent);
+            if (old.Locked)
+            {
+                row.PaidRent = row.RentAfterDiscount;
+                row.PaidServiceCharge = row.ServiceCharge;
+                row.PaidTax = row.Tax;
+                row.InvoiceNumber = old.InvoiceNumber;
+            }
+            return row;
         }
 
         /// <summary>The @ScheduleJson array for WN_Booking_TransferSpace (camelCase, dates yyyy-MM-dd).</summary>
