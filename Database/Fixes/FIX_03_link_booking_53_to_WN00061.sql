@@ -21,7 +21,7 @@ SET XACT_ABORT ON;
 
 DECLARE @BookingIds   NVARCHAR(400) = N'53';        -- comma separated
 DECLARE @CustomerCode NVARCHAR(50)  = N'WN00061';
-DECLARE @Apply        BIT           = 0;           -- 0 = dry run (rolls back), 1 = save
+DECLARE @Apply        BIT           = 1;           -- 0 = dry run (rolls back), 1 = save  (dry run on live checked 22 Dec: 1 / 1 / 0 / 1)
 
 DECLARE @Bk TABLE (Id INT PRIMARY KEY);
 INSERT INTO @Bk SELECT DISTINCT TRY_CAST(LTRIM(RTRIM(value)) AS INT) FROM STRING_SPLIT(@BookingIds, N',')
