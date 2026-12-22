@@ -616,7 +616,8 @@ namespace WorkNest.Application.Services
                 discountType, discountValue,
                 null, request.FloorId, request.BillingPeriodMonths, securityDepositMonths, request.AdvanceRentMonths,
                 shiftType, capacity, perSeatBasePrice, request.SendWhtInvoice, request.SendWhtInvoice ? request.WhtRate : null,
-                runningOffer, Math.Max(1, spaceCapacity));
+                runningOffer, Math.Max(1, spaceCapacity),
+                customerCode: Str(bookingCustomer!, "Code"));   // the customer picked, not a guess from the login / email
 
             if (result.TryGetValue("ErrorMessage", out var err) && err is not null && !string.IsNullOrWhiteSpace(err.ToString()))
                 return ApiResponse.Fail(err.ToString() ?? "An error occurred");
