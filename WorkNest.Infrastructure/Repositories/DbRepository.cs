@@ -1341,7 +1341,8 @@ namespace WorkNest.Infrastructure.Repositories
             string? customerCnic = null, string? customerAddress = null, int? customerCityId = null, string? customerNotes = null,
             decimal discountPercentage = 0, string discountType = "Percentage", decimal discountValue = 0,
             decimal? securityDepositOverride = null, int? floorId = null, int? billingPeriodMonths = null, int? securityDepositMonths = null, int? advanceRentMonths = null,
-            string? shiftType = "24_7", int? capacity = null, decimal? perSeatBasePrice = null, bool sendWhtInvoice = false, decimal? whtRate = null, OfferDto? offer = null, int offerSeats = 1)
+            string? shiftType = "24_7", int? capacity = null, decimal? perSeatBasePrice = null, bool sendWhtInvoice = false, decimal? whtRate = null, OfferDto? offer = null, int offerSeats = 1,
+            string? customerCode = null)
         {
             await using var c = await Open();
             // The booking and the discount / deposit / offer written after it are one transaction: when a later step fails,
@@ -1350,6 +1351,10 @@ namespace WorkNest.Infrastructure.Repositories
             await using var cmd = SP("dbo.WN_Bookings_Insert", c);
             cmd.Transaction = tx;
             cmd.Parameters.AddWithValue("@UserId", userId);
+            // The customer the booking is for, when the caller knows it: WN_Bookings_Insert then uses it as is instead of guessing it from
+            // the login and emails (a guess that missed saved bookings with no customer code: no invoice email, hidden from sales in KYC).
+            if (!string.IsNullOrWhiteSpace(customerCode))
+                cmd.Parameters.AddWithValue("@CustomerCode", customerCode.Trim());
             cmd.Parameters.AddWithValue("@SpaceId", spaceId);
             cmd.Parameters.AddWithValue("@PricingId", pricingId);
             cmd.Parameters.AddWithValue("@StartOn", startOn);
