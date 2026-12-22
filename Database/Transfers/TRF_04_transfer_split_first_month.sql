@@ -1,19 +1,21 @@
 -- =====================================================================================================================
--- TRF_03 dbo.WN_Booking_TransferSpace: a space transfer after the 1st keeps the whole month in row 1 of the new booking's schedule.
+-- TRF_04 dbo.WN_Booking_TransferSpace: a space transfer after the 1st splits that month in two rows of the new booking's schedule.
+--   (TRF_03 is an earlier change of this procedure: WHT is not owed. This is the next one.)
 --   Before: row 1 started on the effective date (THROW 50116 otherwise), so the days before it (e.g. 1-14 Nov for a move on
 --   15 Nov) were on no row of the new booking. When that month was not invoiced on the old booking, the plan's next billing date
 --   was the effective date and the transfer was refused (THROW 50106).
---   Now (the API sends it, TransferPlanCalculator.FullFirstMonth): row 1 is the whole month: its days before the effective date at
---   the old row's figures, the rest at the new rent. Invoiced on the old booking: the whole old invoice counts as paid (settled as
---   before). Not invoiced: row 1 is billed on the new booking (next billing date = row 1's start; billing period left empty, as a
---   new booking's).
---   Changes, on the lines marked TRF_03: 50106 is checked against row 1's start when a schedule is sent; 50116 also allows row 1 to
---   start before the effective date (not before the old booking's start) when it runs past it; BillingPeriodStart / End of the
---   new booking are NULL when row 1 is still to bill. Nothing else is changed. A room transfer is not changed (other procedure).
--- Base: the SAC400 text of 22 December 2026 (= CMB_61), saved in Database/Transfers/_undo_20261222/WN_Booking_TransferSpace_before_TRF_03.txt.
+--   Now (the API sends it, TransferPlanCalculator.FullFirstMonth): row 1 = the days before the effective date at the old row's
+--   figures (old space), row 2 = the effective date to the month's end at the new rent. Month invoiced on the old booking: row 1
+--   is settled (paid in full) and row 2 settles as before. Not invoiced: both rows are billed on the new booking (next billing
+--   date = row 1's start; billing period left empty, as a new booking's).
+--   Changes, on the lines marked TRF_04: 50106 is checked against row 1's start when a schedule is sent; 50116 also allows row 1
+--   to start earlier in the effective date's month (not before the old booking's start) when a row starts on the effective date;
+--   BillingPeriodStart / End of the new booking are NULL when a row on or before the effective date is still to bill.
+--   Nothing else is changed. A room transfer is not changed (other procedure).
+-- Base: the SAC400 text of 22 December 2026 (= CMB_61), saved in Database/Transfers/_undo_20261222/WN_Booking_TransferSpace_before_TRF_04.txt.
 --   Before you run on live, compare that file with the live text
 --   (SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Booking_TransferSpace'))). If they differ, rebuild this script from the live text.
--- Run order: before the API that sends the whole month (an older API still sends row 1 from the effective date, which stays valid).
+-- Run order: before the API that sends the two rows (an older API still sends row 1 from the effective date, which stays valid).
 --
 -- BEFORE YOU RUN: test database (SAC400) first, then live. Run the whole file as ONE batch.
 --   Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON: SSMS and DBeaver do this by default; sqlcmd needs -I.
@@ -298,9 +300,9 @@ BEGIN
         END
         IF @NewDeposit IS NOT NULL AND @NewDeposit < 0 THROW 50104, N'Transfer: the new security deposit cannot be negative.', 1;
         IF @PerSeatPrice IS NOT NULL AND @PerSeatPrice <= 0 THROW 50105, N'Transfer: the price per seat must be more than 0.', 1;
-        -- TRF_03: with a schedule, row 1 can be the whole month that holds the effective date and still be billed, so the next
-        -- billing date can be on or before the effective date: it is checked against row 1's start once the schedule is read.
-        IF @NextBillingDate IS NOT NULL AND @NextBillingDate <= @EffectiveDate AND @ScheduleJson IS NULL   -- TRF_03
+        -- TRF_04: with a schedule, the days before the effective date can be a row still to bill, so the next billing date can be
+        -- on or before the effective date: it is checked against row 1's start once the schedule is read.
+        IF @NextBillingDate IS NOT NULL AND @NextBillingDate <= @EffectiveDate AND @ScheduleJson IS NULL   -- TRF_04
             THROW 50106, N'Transfer: the next billing date must be after the effective date.', 1;
 
         DECLARE @Sched TABLE (
@@ -340,13 +342,15 @@ BEGIN
                 THROW 50114, N'Transfer: the schedule has a repeated row number.', 1;
             IF EXISTS (SELECT 1 FROM @Sched WHERE PeriodEnd < PeriodStart)
                 THROW 50115, N'Transfer: a schedule row ends before it starts.', 1;
-            -- TRF_03: row 1 starts on the effective date, or it is the whole month that holds the effective date (it starts earlier,
-            -- not before the old booking's start, and runs past the effective date): the days before the transfer are on row 1.
-            IF NOT EXISTS (SELECT 1 FROM (SELECT TOP 1 PeriodStart, PeriodEnd FROM @Sched ORDER BY RowNo) f
+            -- TRF_04: row 1 starts on the effective date, or earlier in the month that holds it (the old space's days before the
+            -- transfer, not before the old booking's start); then a row starts on the effective date (the new space's first row).
+            IF NOT EXISTS (SELECT 1 FROM (SELECT TOP 1 PeriodStart FROM @Sched ORDER BY RowNo) f
                            WHERE f.PeriodStart = @EffectiveDate
-                              OR (f.PeriodStart < @EffectiveDate AND f.PeriodStart >= CAST(@OldStartOn AS DATE) AND f.PeriodEnd >= @EffectiveDate))
-                THROW 50116, N'Transfer: the schedule must start on the effective date or on the start of the month that holds it.', 1;
-            IF @NextBillingDate IS NOT NULL AND @NextBillingDate < (SELECT TOP 1 PeriodStart FROM @Sched ORDER BY RowNo)   -- TRF_03
+                              OR (f.PeriodStart < @EffectiveDate AND f.PeriodStart >= CAST(@OldStartOn AS DATE)
+                                  AND f.PeriodStart > DATEADD(MONTH, -1, @EffectiveDate)))
+               OR NOT EXISTS (SELECT 1 FROM @Sched WHERE PeriodStart = @EffectiveDate)
+                THROW 50116, N'Transfer: the schedule must start on the effective date, or on the start of its month with a row that starts on the effective date.', 1;
+            IF @NextBillingDate IS NOT NULL AND @NextBillingDate < (SELECT TOP 1 PeriodStart FROM @Sched ORDER BY RowNo)   -- TRF_04
                 THROW 50106, N'Transfer: the next billing date cannot be before the first month of the schedule.', 1;
             IF EXISTS (SELECT 1 FROM (SELECT PeriodStart, LAG(PeriodEnd) OVER (ORDER BY RowNo) AS PrevEnd FROM @Sched) x
                        WHERE x.PrevEnd IS NOT NULL AND x.PeriodStart <> DATEADD(DAY, 1, x.PrevEnd))
@@ -387,7 +391,7 @@ BEGIN
             @OldDiscountPct, @NewSubtotal, 0, @OldDiscountType, @OldDiscountAmt,
             @NewFloorId, 0, @OldSecMonths, ISNULL(@NewDeposit, @OldSecReq),
             @OldSecPaid, @BillingPeriodMonths, 1,
-            -- TRF_03: row 1 still to bill (next billing date on or before the effective date): no billing period yet, as a new booking
+            -- TRF_04: a row still to bill on or before the effective date: no billing period yet, as a new booking
             CASE WHEN @NextBillingDate <= @EffectiveDate THEN NULL ELSE @EffectiveDate END,
             CASE WHEN @NextBillingDate <= @EffectiveDate THEN NULL ELSE ISNULL(DATEADD(DAY, -1, @NextBillingDate), @PeriodEnd) END,
             ISNULL(@NextBillingDate, @PeriodEnd), @NewMonthlyRate,

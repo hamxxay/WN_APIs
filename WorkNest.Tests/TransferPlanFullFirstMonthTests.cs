@@ -10,9 +10,9 @@ using Xunit;
 namespace WorkNest.Tests;
 
 /// <summary>
-/// TRF_03: a space transfer on a day after the 1st keeps the whole month in row 1: the days before the effective date at the old row's
-/// own figures (old space), the rest at the new rent. Booking 55's figures: 3 seats at 35,000 (105,000, 35,000 off) moved on 15 Nov 2026
-/// to 7 seats at 35,000 (245,000).
+/// TRF_04: a space transfer on a day after the 1st splits that month in two rows: the days before the effective date at the old row's
+/// own figures (old space), then the rest at the new rent. Booking 55's figures: 3 seats at 35,000 (105,000, 35,000 off) moved on
+/// 15 Nov 2026 to 7 seats at 35,000 (245,000).
 /// </summary>
 public class TransferPlanFullFirstMonthTests
 {
@@ -36,66 +36,73 @@ public class TransferPlanFullFirstMonthTests
         BookingId = 55, NewSpaceId = 318, EffectiveDate = Eff, ContractEnd = new DateTime(2027, 9, 30),
         OldRows = Enumerable.Range(0, 12).Select(i => OldRow(i + 1, new DateTime(2026, 10, 1).AddMonths(i), i == 0 || (novInvoiced && i == 1))).ToList(),
         OldSeats = 3, OldPerSeatPrice = 35000m, OldDeposit = 70000m, NewSeats = 7, ListPerSeatPrice = 35000m,
-        TaxPercent = 16m, SupportRate = 2000m, FullFirstMonth = fullFirstMonth
+        TaxPercent = 16m, SupportRate = 2000m, DiscountCapPercent = 10m, FullFirstMonth = fullFirstMonth
     };
 
     private static readonly TransferPlanRequest Req = new() { PriceMode = "keep", DepositMode = "keep", PrepaidMode = "atonce" };
 
     [Fact]
-    public void Row1_is_the_whole_month_old_days_at_the_old_rent()
+    public void Month_not_invoiced_is_two_rows_old_days_then_new_days()
     {
         var res = TransferPlanCalculator.Calculate(Input(novInvoiced: false), Req);
-        var r1 = res.Rows[0];
+        var (pre, post) = (res.Rows[0], res.Rows[1]);
 
         Assert.Empty(res.Plan.Errors);
-        Assert.Equal(new DateTime(2026, 11, 1), r1.PeriodStart);
-        Assert.Equal(new DateTime(2026, 11, 30), r1.PeriodEnd);
-        Assert.Equal("Nov 2026", r1.Label);
-        Assert.Equal(1m, r1.MonthFraction);
-        // 1-14 Nov: 105,000 x 14/30 = 49,000; 15-30 Nov: 245,000 x 0.533333 = 130,666.59
-        Assert.Equal(179666.59m, r1.MonthlyRent);
-        // discount: 35,000 x 14/30 = 16,333.33 (old) + 35,000 x 16/30 = 18,666.67 (new part)
-        Assert.Equal(35000m, r1.DiscountAmount);
-        Assert.Equal(144666.59m, r1.RentAfterDiscount);
-        // service charge: 6,000 x 14/30 = 2,800 + 14,000 x 0.533333 = 7,466.66
-        Assert.Equal(10266.66m, r1.ServiceCharge);
-        Assert.Null(r1.PaidRent);
-        Assert.False(r1.TransferSettled);
-        // row 1 is billed on the new booking: the next billing date is its start
+        // row 1: 1-14 Nov, old space: 105,000 x 14/30 = 49,000, 35,000 x 14/30 = 16,333.33 off
+        Assert.Equal(new DateTime(2026, 11, 1), pre.PeriodStart);
+        Assert.Equal(new DateTime(2026, 11, 14), pre.PeriodEnd);
+        Assert.Equal("1 Nov - 14 Nov 2026", pre.Label);
+        Assert.Equal(49000m, pre.MonthlyRent);
+        Assert.Equal(16333.33m, pre.DiscountAmount);
+        Assert.Equal(32666.67m, pre.RentAfterDiscount);
+        Assert.Equal(2800m, pre.ServiceCharge);
+        Assert.Equal(448m, pre.Tax);
+        Assert.Null(pre.PaidRent);
+        Assert.False(pre.TransferSettled);
+        // row 2: 15-30 Nov, new space: 245,000 x 0.533333 = 130,666.59, 35,000 x 16/30 = 18,666.67 off
+        Assert.Equal(Eff, post.PeriodStart);
+        Assert.Equal(new DateTime(2026, 11, 30), post.PeriodEnd);
+        Assert.Equal(130666.59m, post.MonthlyRent);
+        Assert.Equal(18666.67m, post.DiscountAmount);
+        Assert.Equal(new DateTime(2026, 12, 1), res.Rows[2].PeriodStart);
+        // both are billed on the new booking, from row 1
         Assert.Equal(new DateTime(2026, 11, 1), res.NextBillingDate);
         Assert.Equal(0m, res.SettleRent);
-        Assert.Equal(new DateTime(2026, 12, 1), res.Rows[1].PeriodStart);
+        // the old space's days are not checked against the new space's discount cap
+        Assert.DoesNotContain(res.Plan.Warnings, w => w.StartsWith("1 Nov - 14 Nov"));
     }
 
     [Fact]
-    public void Invoiced_month_counts_the_whole_old_invoice_as_paid_and_settles_the_same_difference()
+    public void Month_invoiced_settles_the_old_days_and_the_same_difference_as_before()
     {
-        var full = TransferPlanCalculator.Calculate(Input(novInvoiced: true), Req);
+        var split = TransferPlanCalculator.Calculate(Input(novInvoiced: true), Req);
         var cut = TransferPlanCalculator.Calculate(Input(novInvoiced: true, fullFirstMonth: false), Req);
-        var r1 = full.Rows[0];
+        var pre = split.Rows[0];
 
-        Assert.Equal(new DateTime(2026, 11, 1), r1.PeriodStart);
-        Assert.Equal(70000m, r1.PaidRent);          // the whole old November invoice
-        Assert.Equal(6000m, r1.PaidServiceCharge);
-        Assert.Equal(960m, r1.PaidTax);
-        Assert.True(r1.TransferSettled);
-        Assert.Equal("INV-OLD", r1.InvoiceNumber);
-        // the days before the transfer are on both sides: the settlement is the 15-30 Nov difference, as before (cents of rounding)
-        Assert.InRange(full.SettleRent - cut.SettleRent, -0.02m, 0.02m);
-        Assert.InRange(full.SettleTax - cut.SettleTax, -0.02m, 0.02m);
-        Assert.Equal(new DateTime(2026, 12, 1), full.NextBillingDate);
+        Assert.Equal(32666.67m, pre.PaidRent);      // its share of the old November invoice
+        Assert.Equal(448m, pre.PaidTax);
+        Assert.True(pre.TransferSettled);
+        Assert.Equal("INV-OLD", pre.InvoiceNumber);
+        Assert.Equal(0m, BookingScheduleMath.Difference(pre));
+        // 15-30 Nov is the row it was before: the settlement does not change
+        Assert.Equal(cut.SettleRent, split.SettleRent);
+        Assert.Equal(cut.SettleServiceCharge, split.SettleServiceCharge);
+        Assert.Equal(cut.SettleTax, split.SettleTax);
+        Assert.Equal(cut.CreditAmount, split.CreditAmount);
+        Assert.Equal(cut.NextBillingDate, split.NextBillingDate);
+        Assert.Equal(cut.Rows.Count + 1, split.Rows.Count);
     }
 
     [Fact]
-    public void Transfer_on_the_1st_is_unchanged()
+    public void Transfer_on_the_1st_is_one_row()
     {
         var input = Input(novInvoiced: false);
         input.EffectiveDate = new DateTime(2026, 11, 1);
         var res = TransferPlanCalculator.Calculate(input, Req);
 
         Assert.Equal(new DateTime(2026, 11, 1), res.Rows[0].PeriodStart);
+        Assert.Equal(new DateTime(2026, 11, 30), res.Rows[0].PeriodEnd);
         Assert.Equal(245000m, res.Rows[0].MonthlyRent);
-        Assert.Equal(35000m, res.Rows[0].DiscountAmount);
     }
 
     [Fact]
@@ -107,15 +114,16 @@ public class TransferPlanFullFirstMonthTests
     }
 
     [Fact]
-    public void Row1_discount_edit_applies_to_the_whole_month()
+    public void Old_offer_is_kept_as_an_amount_discount()
     {
-        var req = new TransferPlanRequest
-        {
-            PriceMode = "keep", DepositMode = "keep", PrepaidMode = "atonce",
-            Rows = new List<TransferPlanRowEdit> { new() { RowNo = 1, DiscountType = "Amount", DiscountValue = 0m } }
-        };
-        var res = TransferPlanCalculator.Calculate(Input(novInvoiced: false), req);
-        Assert.Equal(0m, res.Rows[0].DiscountAmount);
-        Assert.Equal(179666.59m, res.Rows[0].RentAfterDiscount);
+        var input = Input(novInvoiced: false);
+        var nov = input.OldRows[1];
+        nov.OfferDiscount = 10000m;
+        BookingScheduleMath.Recompute(nov, 16m);   // 105,000 - 35,000 - 10,000 = 60,000
+        var pre = TransferPlanCalculator.Calculate(input, Req).Rows[0];
+
+        Assert.Equal(BookingScheduleMath.Amount, pre.DiscountType);
+        Assert.Null(pre.OfferDiscount);
+        Assert.Equal(28000m, pre.RentAfterDiscount);   // 60,000 x 14/30
     }
 }
