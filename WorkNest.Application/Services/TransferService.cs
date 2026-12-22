@@ -179,7 +179,8 @@ namespace WorkNest.Application.Services
                 OldDeposit = view.DefaultSecurityDeposit > 0 ? view.DefaultSecurityDeposit : booking.SecurityDeposit,
                 NewSeats = Math.Max(1, ts.Capacity), ListPerSeatPrice = ts.ListPerSeatPrice ?? 0m,
                 SecurityDepositMonths = months, TaxPercent = view.TaxPercent, SupportRate = view.SupportRate,
-                DiscountCapPercent = ts.OfferingTypeDiscountCap
+                DiscountCapPercent = ts.OfferingTypeDiscountCap,
+                FullFirstMonth = true   // TRF_03: the old booking ends, so row 1 carries the days before the effective date
             };
             var result = TransferPlanCalculator.Calculate(input, req);
             var plan = result.Plan;
