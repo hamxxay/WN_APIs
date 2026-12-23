@@ -78,6 +78,8 @@ namespace WorkNest.Application.DTOs.Dashboard
         public int? TopClientsRangeDays { get; set; }
         /// <summary>A short plain sentence when <see cref="TopClients"/> is null.</summary>
         public string? TopClientsMessage { get; set; }
+        /// <summary>Data through the gateways' internet lines over the dashboard period (today without one).</summary>
+        public NetworkDataUsedDto? DataUsed { get; set; }
         /// <summary>
         /// The Grandstream (GWN) network of the chosen location (F-7), or of every location the caller may see (All
         /// locations); null when no GWN network is linked to the location (I-8). Independent of the UniFi part above.
@@ -307,6 +309,37 @@ namespace WorkNest.Application.DTOs.Dashboard
         public int? Wired { get; set; }
         public int? Guest { get; set; }
         public int? Peak { get; set; }
+    }
+
+    /// <summary>
+    /// Data that went through the internet lines (every WAN of each gateway) over <see cref="Label"/>, from each
+    /// gateway's internet activity (the UniFi dashboard's own figures). One row per gateway in <see cref="Gateways"/>.
+    /// </summary>
+    public sealed class NetworkDataUsedDto
+    {
+        /// <summary>"today" without a dashboard period, else the period as the dashboard labels it ("December 2026").</summary>
+        public string Label { get; set; } = "today";
+        public double? DownBytes { get; set; }
+        public double? UpBytes { get; set; }
+        public double? TotalBytes { get; set; }
+        /// <summary>A gateway still being read after the wait (the dashboard reloads by itself).</summary>
+        public bool Pending { get; set; }
+        /// <summary>A short plain sentence when a gateway could not be read or is still loading.</summary>
+        public string? Message { get; set; }
+        public List<NetworkDataUsedGatewayDto> Gateways { get; set; } = new();
+    }
+
+    public sealed class NetworkDataUsedGatewayDto
+    {
+        /// <summary>The UniFi sites on this gateway, as named in the line list ("WorkNest", "F-7 2nd Floor").</summary>
+        public string Name { get; set; } = "";
+        public List<string> SiteIds { get; set; } = new();
+        /// <summary>Null while still loading or when it could not be read.</summary>
+        public double? DownBytes { get; set; }
+        public double? UpBytes { get; set; }
+        public double? TotalBytes { get; set; }
+        /// <summary>UTC: this gateway's records start after the period does (new gateway), so its total begins here.</summary>
+        public string? DataFrom { get; set; }
     }
 
     /// <summary>Internet lines (WAN) and their health, from the UniFi cloud (ISP metrics: 5-minute values, last 24 hours).</summary>

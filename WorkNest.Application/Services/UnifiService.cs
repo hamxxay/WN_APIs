@@ -1258,6 +1258,58 @@ namespace WorkNest.Application.Services
             return new JsonObject { ["kind"] = "gw", ["points"] = new JsonArray() };
         }
 
+        /// <summary>Midnight in Pakistan (the dashboards' day) for this UTC time, as Unix milliseconds.</summary>
+        public static long PakistanDayStartMs(DateTime utcNow)
+        {
+            var offset = DTOs.Dashboard.NetworkUsageRange.PakistanUtcOffsetHours;
+            var day = utcNow.AddHours(offset).Date;
+            return new DateTimeOffset(DateTime.SpecifyKind(day.AddHours(-offset), DateTimeKind.Utc)).ToUnixTimeMilliseconds();
+        }
+
+        /// <summary>A gateway's data over a range. Failed = it could not be read; FirstMs = its records start after the range does.</summary>
+        public sealed record GatewayData(double Down, double Up, bool Failed, double? FirstMs);
+
+        /// <summary>
+        /// A gateway's data from its dashboard's internet activity (/v2 aggregated-dashboard, wan_activity): the summary is
+        /// every line's bytes over the window, rx = downloaded. The gateway report rows (stat/report/*.gw) are empty on
+        /// UniFi OS 6 consoles, so this is the only per-gateway total. No activity section = no records in the window (0).
+        /// FirstMs: the first record with traffic, when it is more than a day after the window starts (a new gateway).
+        /// </summary>
+        public static GatewayData WanActivityData(JsonElement dashboard, long startMs)
+        {
+            var total = P(P(dashboard, "wan_activity"), "total_activity");
+            if (total == null) return new GatewayData(0, 0, false, null);
+            var summary = P(total, "summary");
+            double? firstMs = null;
+            foreach (var h in Arr(P(total, "history")))
+            {
+                if ((D(P(h, "avg_rx_rate_bps")) ?? 0) + (D(P(h, "avg_tx_rate_bps")) ?? 0) <= 0) continue;
+                firstMs = D(P(h, "timestamp"));
+                break;
+            }
+            return new GatewayData(D(P(summary, "rx_bytes")) ?? 0, D(P(summary, "tx_bytes")) ?? 0, false,
+                firstMs is double f && f >= startMs + DayMs ? f : null);
+        }
+
+        /// <summary>
+        /// Data through this console's gateway (every line) from startMs to endMs. A range that reaches now is cached for
+        /// 2 minutes (it grows); a past range for 6 hours (its records no longer change).
+        /// </summary>
+        private Task<GatewayData> GatewayDataAsync(long startMs, long endMs)
+        {
+            var live = endMs >= (long)NowMs() - 10 * 60_000;
+            var key = live ? $"wan-activity-{startMs}" : $"wan-activity-{startMs}-{endMs}";
+            return Cached(key, live ? TimeSpan.FromMinutes(2) : TimeSpan.FromHours(6), async () =>
+            {
+                try { return WanActivityData(await Net($"/v2/api/site/default/aggregated-dashboard?start={startMs}&end={endMs}"), startMs); }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning("[unifi] internet activity could not be read: {Error}", ex.Message);
+                    return new GatewayData(0, 0, true, null);
+                }
+            });
+        }
+
         // Live speed, link, latency, last speed test and 24h traffic for each WAN port on the gateway.
         public async Task<JsonObject> GetWansAsync()
         {
@@ -2426,15 +2478,29 @@ namespace WorkNest.Application.Services
             var topTask = !consoleVisible ? null
                 : usage == null ? TopUsageAsync(TopClientsDays, 5, withDevices: true)
                 : TopUsageRangeAsync(usage.StartMs, Math.Min(usage.EndMs, (long)NowMs()), usage.Key, usage.WithinHours, 5, withDevices: true);
-            if (clientsTask != null && wansTask != null && topTask != null)
+            // Data used: every gateway in view, each read on its own console (UseSite only changes this read's flow).
+            var nowMs = (long)NowMs();
+            var (dataStart, dataEnd) = usage == null ? (PakistanDayStartMs(now), nowMs) : (usage.StartMs, Math.Min(usage.EndMs, nowMs));
+            var gateways = sites.GroupBy(s => ToStr(s["hostId"])).Where(g => g.Key != "")
+                .Select(g => (Ids: g.Select(s => ToStr(s["id"])).ToList(), Name: string.Join(" / ", g.Select(s => ToStr(s["name"])))))
+                .ToList();
+            var dataTasks = gateways.Select(g => Task.Run(async () =>
             {
-                var all = Task.WhenAll(clientsTask, wansTask, topTask);
+                UseSite(g.Ids[0]);
+                return await GatewayDataAsync(dataStart, dataEnd);
+            })).ToList();
+            var waits = new List<Task>(dataTasks);
+            if (clientsTask != null && wansTask != null && topTask != null) waits.AddRange(new Task[] { clientsTask, wansTask, topTask });
+            if (waits.Count > 0)
+            {
+                var all = Task.WhenAll(waits);
                 await Task.WhenAny(all, Task.Delay(clientsWait));
                 _ = all.ContinueWith(x => _ = x.Exception, TaskContinuationOptions.OnlyOnFaulted);
                 // A read still running after the wait is not reported below: log it if it fails later, instead of losing it.
-                foreach (var (what, t) in new (string, Task)[] { ("line speeds", wansTask), ("client list", clientsTask), ("top data users", topTask) })
+                foreach (var (what, t) in new (string, Task?)[] { ("line speeds", wansTask), ("client list", clientsTask), ("top data users", topTask) }
+                             .Concat(dataTasks.Select(t => ("data used", (Task?)t))))
                 {
-                    if (t.IsCompleted) continue;
+                    if (t == null || t.IsCompleted) continue;
                     _ = t.ContinueWith(x => _logger.LogWarning("[unifi dashboard] {What} failed after the wait: {Error}", what, x.Exception?.GetBaseException().Message),
                         TaskContinuationOptions.OnlyOnFaulted);
                 }
@@ -2639,8 +2705,42 @@ namespace WorkNest.Application.Services
             else
                 top = topTask.Result.Select((r, i) => TopClientDto(r, i + 1)).ToList();
 
+            // ---- data used over the period (today without one) ----
+            var dataUsed = new DTOs.Dashboard.NetworkDataUsedDto { Label = usage?.Label ?? "today" };
+            var unread = false;
+            for (var i = 0; i < gateways.Count; i++)
+            {
+                var t = dataTasks[i];
+                var row = new DTOs.Dashboard.NetworkDataUsedGatewayDto { Name = gateways[i].Name, SiteIds = gateways[i].Ids };
+                if (!t.IsCompleted) dataUsed.Pending = true;
+                else if (!t.IsCompletedSuccessfully || t.Result.Failed)
+                {
+                    if (!t.IsCompletedSuccessfully)
+                        _logger.LogWarning("[unifi dashboard] data used unavailable for {Name}: {Error}", row.Name, t.Exception?.GetBaseException().Message);
+                    unread = true;
+                }
+                else
+                {
+                    var g = t.Result;
+                    (row.DownBytes, row.UpBytes, row.TotalBytes) = (Math.Round(g.Down), Math.Round(g.Up), Math.Round(g.Down + g.Up));
+                    if (g.FirstMs is double f) row.DataFrom = Iso(DateTimeOffset.FromUnixTimeMilliseconds((long)f).UtcDateTime);
+                }
+                dataUsed.Gateways.Add(row);
+            }
+            var counted = dataUsed.Gateways.Where(g => g.TotalBytes != null).ToList();
+            if (counted.Count > 0)
+            {
+                dataUsed.DownBytes = counted.Sum(g => g.DownBytes);
+                dataUsed.UpBytes = counted.Sum(g => g.UpBytes);
+                dataUsed.TotalBytes = counted.Sum(g => g.TotalBytes);
+            }
+            dataUsed.Message = dataUsed.Pending ? DataUsedLoadingMessage
+                : unread ? (counted.Count > 0 ? "Some gateways' data could not be read right now." : "Data used could not be read right now.")
+                : null;
+
             return new DTOs.Dashboard.NetworkDashboardDto
             {
+                DataUsed = gateways.Count > 0 ? dataUsed : null,
                 Clients = clients,
                 Devices = devicesDto,
                 ClientTypes = types,
@@ -2666,6 +2766,7 @@ namespace WorkNest.Application.Services
         internal const string SpeedsLoadingMessage = "Line speeds are loading from the network and appear within a minute.";
         internal const string ClientTypesLoadingMessage = "Client types are loading from the network and appear within a minute.";
         internal const string TopClientsLoadingMessage = "Top data users are loading from the network and appear within a minute.";
+        internal const string DataUsedLoadingMessage = "Data used is loading from the network and appears within a minute.";
 
         private static DTOs.Dashboard.NetworkTopClientDto TopClientDto(TopUsageRow r, int rank)
         {
