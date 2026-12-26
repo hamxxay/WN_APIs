@@ -21,5 +21,11 @@ namespace WorkNest.Application.Interfaces
 
         /// <summary>Completes every due scheduled end (doors and Ended status). Safe to run twice. Returns how many were completed.</summary>
         Task<int> CompleteDueAsync();
+
+        /// <summary>
+        /// Ends, on their exit date, the active bookings whose issued (or settled) notice period has passed that date: as End Booking with the
+        /// exit date (billing stopped, invoices after it handled, status Ended, doors removed). Run by the end-booking job. Returns how many ended.
+        /// </summary>
+        Task<int> EndAfterNoticesAsync() => Task.FromResult(0);
     }
 }

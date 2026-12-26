@@ -29,12 +29,14 @@ namespace WorkNest.Application.Services.BookingEnds
         private readonly IDbRepository _db;
         private readonly IBusinessClock _clock;
         private readonly ILogger<BookingEndService> _log;
+        private readonly INoticePeriodRepository? _notices;
 
         public BookingEndService(IBookingEndRepository repo, IHikEnrollmentService hik, IRentScheduleBookingRepository schedule, IRecurringInvoicer invoicer,
-            IDbRepository db, IBusinessClock clock, ILogger<BookingEndService>? log = null)
+            IDbRepository db, IBusinessClock clock, ILogger<BookingEndService>? log = null, INoticePeriodRepository? notices = null)
         {
             _repo = repo; _hik = hik; _schedule = schedule; _invoicer = invoicer; _db = db; _clock = clock;
             _log = log ?? NullLogger<BookingEndService>.Instance;
+            _notices = notices;
         }
 
         /// <summary>A cancelled end would hold a space that another booking has taken since.</summary>
@@ -78,12 +80,50 @@ namespace WorkNest.Application.Services.BookingEnds
 
         // ---- end ----------------------------------------------------------------------------------------------------------------
 
-        public async Task<BookingEndResult> EndAsync(int bookingId, DateTime endDate, string? reason, int? userId, string? email)
+        public Task<BookingEndResult> EndAsync(int bookingId, DateTime endDate, string? reason, int? userId, string? email) =>
+            EndCoreAsync(bookingId, endDate, reason, userId, email, afterNotice: false);
+
+        // ---- end after a notice period ------------------------------------------------------------------------------------------
+
+        public const string NoticeEndReason = "Notice period ended";
+
+        public async Task<int> EndAfterNoticesAsync()
+        {
+            if (_notices == null) return 0;
+            var today = _clock.Today.Date;
+            var due = (await _notices.GetStaffNoticesDbAsync(null, null, null))
+                .Where(n => BookingEndRules.NoticeEnds(n.Status, n.ExitDate, today))
+                .GroupBy(n => n.BookingId)
+                .Select(g => (BookingId: g.Key, Exit: g.Min(n => n.ExitDate!.Value.Date)))
+                .ToList();
+            int count = 0;
+            foreach (var (bookingId, exit) in due)
+            {
+                try
+                {
+                    var target = await _repo.GetTargetAsync(bookingId);
+                    if (target == null || !BookingEndRules.IsActive(target.StatusId)) continue;          // ended, cancelled or transferred already
+                    if (await _repo.GetOpenEndAsync(bookingId) != null) continue;                         // staff scheduled an end: that one stands
+                    var end = target.EndOn is DateTime endOn && endOn.Date < exit ? endOn.Date : exit;
+                    var r = await EndCoreAsync(bookingId, end, $"{NoticeEndReason} (exit date {exit:d MMM yyyy}).", null, null, afterNotice: true);
+                    _log.LogInformation("Booking {BookingId} ended automatically on its notice exit date {Exit:yyyy-MM-dd} (end {EndId}, {State}).", bookingId, end, r.EndId, r.State);
+                    count++;
+                }
+                catch (Exception ex) { _log.LogError(ex, "Booking {BookingId}: ending after its notice period failed; retried on the next run.", bookingId); }
+            }
+            return count;
+        }
+
+        /// <summary>
+        /// End Booking. <paramref name="afterNotice"/>: the automatic end on a passed notice exit date, which may lie in the past and may equal the
+        /// booking's current end; it is carried out (doors, Ended) at once.
+        /// </summary>
+        private async Task<BookingEndResult> EndCoreAsync(int bookingId, DateTime endDate, string? reason, int? userId, string? email, bool afterNotice)
         {
             var end = endDate.Date;
             var today = _clock.Today.Date;
             var target = await TargetAsync(bookingId);
-            var error = BookingEndRules.Validate(target, end, today);
+            var error = afterNotice ? BookingEndRules.ValidateAfterNotice(target, end) : BookingEndRules.Validate(target, end, today);
             if (error != null) throw new BookingEndException(error);
             if (await _repo.GetOpenEndAsync(bookingId) != null) throw new BookingEndException(AlreadyScheduled);
 
@@ -146,10 +186,10 @@ namespace WorkNest.Application.Services.BookingEnds
             try { await _repo.SaveInvoiceResultAsync(endId, JsonSerializer.Serialize(invoiceResult, WebJson)); }
             catch (Exception ex) { errors.Add($"Could not save the invoice result: {ex.Message}"); _log.LogWarning(ex, "End booking {BookingId}: invoice result not saved.", bookingId); }
 
-            // 4. Ending today: doors and Ended status now. A failure leaves it Scheduled for the daily job.
+            // 4. Ending today (or, after a notice, on a past exit date): doors and Ended status now. A failure leaves it Scheduled for the daily job.
             string state = Scheduled;
             BookingEndDoorResult? doors = null;
-            if (end == today)
+            if (end == today || (afterNotice && end < today))
             {
                 try
                 {

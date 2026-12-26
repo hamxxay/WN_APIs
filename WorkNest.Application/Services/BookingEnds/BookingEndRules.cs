@@ -29,6 +29,24 @@ namespace WorkNest.Application.Services.BookingEnds
             return null;
         }
 
+        /// <summary>The automatic end on a notice exit date: the booking is active, not a day pass, and the date is not before it starts.
+        /// Unlike End Booking the date may be in the past and may equal the booking's current end.</summary>
+        public static string? ValidateAfterNotice(BookingEndTarget b, DateTime endDate)
+        {
+            if (!ActiveStatuses.Contains(b.StatusId)) return "This booking is not active.";
+            if (string.Equals(b.BookingKind, "DayPass", StringComparison.OrdinalIgnoreCase)) return "A day pass ends by itself.";
+            if (b.StartOn is DateTime start && endDate.Date < start.Date)
+                return $"The end date can't be before the booking starts ({start.ToString("d MMM yyyy", CultureInfo.InvariantCulture)}).";
+            if (b.EndOn is DateTime current && endDate.Date > current.Date)
+                return $"The end date can't be after the booking's current end ({current.ToString("d MMM yyyy", CultureInfo.InvariantCulture)}).";
+            return null;
+        }
+
+        /// <summary>A notice that ends its booking now: issued (or settled already) and its exit date, the last day, has passed.</summary>
+        public static bool NoticeEnds(string? status, DateTime? exitDate, DateTime today) =>
+            exitDate is DateTime exit && exit.Date < today.Date
+            && (string.Equals(status, "Issued", StringComparison.OrdinalIgnoreCase) || string.Equals(status, "Completed", StringComparison.OrdinalIgnoreCase));
+
         private static bool Counts(BookingEndInvoice i) => i.StatusId is not (5 or 40 or 86);
 
         /// <summary>Which invoices to delete (pending approval), cancel (approved, unpaid), leave for a person (paid / part-paid) and which one to re-bill up to the end date.</summary>

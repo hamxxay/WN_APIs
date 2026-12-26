@@ -42,6 +42,10 @@ namespace WorkNest.API.Services
                         try
                         {
                             var ends = scope.ServiceProvider.GetRequiredService<IBookingEndService>();
+                            // Bookings whose notice exit date has passed: ended on that date (status Ended, doors removed).
+                            var afterNotice = await ends.EndAfterNoticesAsync();
+                            if (afterNotice > 0)
+                                _logger.LogInformation("Notice periods: {Count} booking(s) ended on their exit date.", afterNotice);
                             var completed = await ends.CompleteDueAsync();
                             if (completed > 0)
                                 _logger.LogInformation("End booking completion: {Count} booking end(s) completed.", completed);
