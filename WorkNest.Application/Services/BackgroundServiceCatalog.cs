@@ -126,7 +126,7 @@ namespace WorkNest.Application.Services
                 "Every hour from 09:00 to 20:00 Pakistan time: reminds a sales manager, in the app and by e-mail, of each quotation discount that has waited 24 hours for their approval (then once a day). Never approves or sends anything.",
                 "QuotationApprovalReminders:Enabled", true, c => NotFalse(c["QuotationApprovalReminders:Enabled"])),
             new BackgroundServiceInfo(BookingEndCompletion, "End booking completion",
-                "Completes booking ends whose end date has passed: door removal and Ended status.",
+                "Completes booking ends whose end date has passed, and ends bookings whose notice exit date has passed: door removal and Ended status.",
                 null, true, _ => true),
         };
 
