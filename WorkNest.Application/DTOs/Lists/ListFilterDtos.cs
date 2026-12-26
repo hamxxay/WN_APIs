@@ -9,6 +9,8 @@ namespace WorkNest.Application.DTOs.Lists
     public sealed class ListFilter
     {
         public string? Status { get; init; }
+        /// <summary>Payments only (PAY_03): WN_PaymentMethods.Code, e.g. "OneBill"; null = every method.</summary>
+        public string? Method { get; init; }
         public DateTime? From { get; init; }
         public DateTime? To { get; init; }
         /// <summary>Invoices: From / To are rent-period dates (the invoice's billing period start, as the dashboards' "Invoiced this

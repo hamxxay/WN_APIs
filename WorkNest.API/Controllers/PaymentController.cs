@@ -89,12 +89,13 @@ namespace WorkNest.API.Controllers
             [FromQuery] int? locationId = null,
             [FromQuery] string? status = null,
             [FromQuery] DateTime? from = null,
-            [FromQuery] DateTime? to = null)
+            [FromQuery] DateTime? to = null,
+            [FromQuery] string? method = null)
         {
             page = Math.Max(1, page);
             limit = Math.Clamp(limit, 1, 100);
-            var filter = new ListFilter { Status = status, From = from, To = to };
-            if (filter.HasStatusOrDates || locationId is > 0)
+            var filter = new ListFilter { Status = status, From = from, To = to, Method = string.IsNullOrWhiteSpace(method) ? null : method.Trim() };
+            if (filter.HasStatusOrDates || locationId is > 0 || filter.Method != null)
                 return await ListFilterResults.RunAsync(async () =>
                 {
                     var (rows, count) = await lists.GetPaymentsAsync(page, limit, search, User.ScopedLocationIds(locationId), filter);
@@ -111,6 +112,11 @@ namespace WorkNest.API.Controllers
             var mine = all.Where(r => r is IDictionary<string, object?> d && d.TryGetValue("Id", out var id) && id != null && allowed.Contains(Convert.ToInt32(id))).ToList();
             return Ok(new PaginatedResponse<object> { Data = mine.Skip((page - 1) * limit).Take(limit), Total = mine.Count });
         }
+
+        /// <summary>Choices of the Payments list Method filter, [{ value: code, label }] (empty before PAY_03).</summary>
+        [HttpGet("api/payment/methods")]
+        [Authorize(Roles = StaffRoles)]
+        public async Task<IActionResult> ListMethods([FromServices] IListFilterService lists) => Ok(ApiResponse.Ok(await lists.GetPaymentMethodOptionsAsync()));
 
         /// <summary>Choices of the Payments list Status filter (the statuses the payments have), [{ value, label }].</summary>
         [HttpGet("api/payment/statuses")]

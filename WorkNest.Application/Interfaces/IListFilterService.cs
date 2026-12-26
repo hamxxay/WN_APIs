@@ -14,7 +14,9 @@ namespace WorkNest.Application.Interfaces
         Task<(List<IDictionary<string, object?>> Rows, int Total)> GetBookingsAsync(int page, int limit, string? search, int? locationId, string? statusIds, ListDateRange startDate);
         Task<(List<IDictionary<string, object?>> Rows, int Total)> GetQuotationsAsync(int page, int limit, string? search, int? locationId, string? status, ListDateRange quotationDate);
         Task<(List<IDictionary<string, object?>> Rows, int Total)> GetInvoicesAsync(int page, int limit, string? search, int? typeId, int? locationId, string? status, DateTime today, ListDateRange issueDate, bool byRentPeriod = false);
-        Task<(List<IDictionary<string, object?>> Rows, int Total)> GetPaymentsAsync(int page, int limit, string? search, string? locationIds, int? statusId, ListDateRange paymentDateUtc);
+        Task<(List<IDictionary<string, object?>> Rows, int Total)> GetPaymentsAsync(int page, int limit, string? search, string? locationIds, int? statusId, ListDateRange paymentDateUtc, string? methodCode = null);
+        /// <summary>PAY_03: the Payments Method filter's choices (value = WN_PaymentMethods.Code); empty before PAY_03.</summary>
+        Task<List<ListStatusOption>> GetPaymentMethodOptionsAsync();
         Task<(List<IDictionary<string, object?>> Rows, int Total)> GetCustomersAsync(int page, int limit, string? search, string? locationIds, bool? isActive, ListDateRange createdUtc);
         Task<List<ListStatusOption>> GetStatusOptionsAsync(string list, DateTime today);
 
@@ -48,6 +50,7 @@ namespace WorkNest.Application.Interfaces
         Task<(IEnumerable<IDictionary<string, object?>> Items, int Total)> GetInvoicesAsync(int page, int limit, string? search, int? typeId, int? locationId, ListFilter filter);
         /// <summary><paramref name="locationIds"/>: null = every location.</summary>
         Task<(IEnumerable<object> Items, int Total)> GetPaymentsAsync(int page, int limit, string? search, IReadOnlyCollection<int>? locationIds, ListFilter filter);
+        Task<List<ListStatusOption>> GetPaymentMethodOptionsAsync();
         /// <summary><paramref name="locationIds"/>: null = every customer.</summary>
         Task<(IEnumerable<object> Items, int Total)> GetCustomersAsync(int page, int limit, string? search, IReadOnlyCollection<int>? locationIds, ListFilter filter);
         /// <summary>Total of the unfiltered customers list (its pager needs it; dbo.WN_Customers_GetList returns no count).</summary>

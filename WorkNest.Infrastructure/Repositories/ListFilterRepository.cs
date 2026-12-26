@@ -59,7 +59,7 @@ namespace WorkNest.Infrastructure.Repositories
                 if (byRentPeriod) p.Add("@DateBasis", SqlDbType.VarChar, 10).Value = "period";   // LST_03 only (checked by the caller)
             });
 
-        public Task<(List<IDictionary<string, object?>> Rows, int Total)> GetPaymentsAsync(int page, int limit, string? search, string? locationIds, int? statusId, ListDateRange paymentDateUtc) =>
+        public Task<(List<IDictionary<string, object?>> Rows, int Total)> GetPaymentsAsync(int page, int limit, string? search, string? locationIds, int? statusId, ListDateRange paymentDateUtc, string? methodCode = null) =>
             ReadPageAsync("dbo.WN_Payments_GetListFiltered", p =>
             {
                 Paging(p, page, limit);
@@ -67,7 +67,26 @@ namespace WorkNest.Infrastructure.Repositories
                 p.Add("@LocationIds", SqlDbType.NVarChar, -1).Value = (object?)locationIds ?? DBNull.Value;
                 p.Add("@StatusId", SqlDbType.Int).Value = (object?)statusId ?? DBNull.Value;
                 Dates(p, paymentDateUtc);
+                // PAY_03: sent only when a method is picked, so the list works before PAY_03 has run.
+                if (!string.IsNullOrWhiteSpace(methodCode)) p.Add("@PaymentMethodCode", SqlDbType.NVarChar, 60).Value = methodCode.Trim();
             });
+
+        public async Task<List<ListStatusOption>> GetPaymentMethodOptionsAsync()
+        {
+            try
+            {
+                var (rows, _) = await ReadPageAsync("dbo.WN_PaymentMethods_GetList", _ => { });
+                return rows
+                    .Select(r => new ListStatusOption
+                    {
+                        Value = Convert.ToString(r.TryGetValue("Code", out var v) ? v : null)?.Trim() ?? "",
+                        Label = Convert.ToString(r.TryGetValue("Label", out var l) ? l : null)?.Trim() ?? ""
+                    })
+                    .Where(o => o.Value.Length > 0 && o.Label.Length > 0)
+                    .ToList();
+            }
+            catch (Exception) { return new List<ListStatusOption>(); }   // before PAY_03: no Method filter
+        }
 
         public Task<(List<IDictionary<string, object?>> Rows, int Total)> GetCustomersAsync(int page, int limit, string? search, string? locationIds, bool? isActive, ListDateRange createdUtc) =>
             ReadPageAsync("dbo.WN_Customers_GetListFiltered", p =>

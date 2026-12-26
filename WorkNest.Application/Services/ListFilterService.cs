@@ -113,9 +113,11 @@ namespace WorkNest.Application.Services
         public async Task<(IEnumerable<object> Items, int Total)> GetPaymentsAsync(int page, int limit, string? search, IReadOnlyCollection<int>? locationIds, ListFilter filter)
         {
             var (rows, total) = await _repo.GetPaymentsAsync(page, limit, search, ListFilterRules.LocationCsv(locationIds),
-                ListFilterRules.PaymentStatusId(filter.Status), Dates(filter, "PaidOn"));
+                ListFilterRules.PaymentStatusId(filter.Status), Dates(filter, "PaidOn"), filter.Method);
             return (rows.Cast<object>(), total);
         }
+
+        public Task<List<ListStatusOption>> GetPaymentMethodOptionsAsync() => _repo.GetPaymentMethodOptionsAsync();
 
         public async Task<(IEnumerable<object> Items, int Total)> GetCustomersAsync(int page, int limit, string? search, IReadOnlyCollection<int>? locationIds, ListFilter filter)
         {
