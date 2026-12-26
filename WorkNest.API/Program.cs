@@ -134,7 +134,7 @@ try
 
     builder.Services.AddAuthorization(options =>
     {
-        // Allowed roles: super_admin, admin, sales_executive
+        // Allowed roles: super_admin, admin, sales_executive, sales_manager
         options.AddPolicy("KycAccessPolicy", policy =>
             policy.RequireAssertion(ctx =>
             {
@@ -146,15 +146,18 @@ try
                 return role == Roles.SuperAdmin ||
                        role == Roles.Admin ||
                        role == Roles.SalesExecutive ||
+                       role == Roles.SalesManager ||
                        role == "superadmin" ||
                        role == "administrator" ||
                        role == "salesexecutive" ||
+                       role == "salesmanager" ||
                        role == "1" ||
                        role == "2" ||
-                       role == "16";
+                       role == "16" ||
+                       role == "18";
             }));
 
-        // Verify and Reject: admin and super_admin only
+        // Verify and Reject: admin and super_admin, and a sales manager (KycService lets them decide only their own executives' uploads)
         options.AddPolicy("KycVerifyPolicy", policy =>
             policy.RequireAssertion(ctx =>
             {
@@ -165,10 +168,13 @@ try
                 var role = roleClaim.Trim().ToLowerInvariant();
                 return role == Roles.SuperAdmin ||
                        role == Roles.Admin ||
+                       role == Roles.SalesManager ||
                        role == "superadmin" ||
                        role == "administrator" ||
+                       role == "salesmanager" ||
                        role == "1" ||
-                       role == "2";
+                       role == "2" ||
+                       role == "18";
             }));
 
         // Custom invoices (api/custom-invoices/*): a super admin, or an admin a super admin gave the CustomInvoice

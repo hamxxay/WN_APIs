@@ -44,7 +44,6 @@ namespace WorkNest.API.Controllers
         // One customer is reachable with the same rule as GET customer/{id} ([RecordScope]): customers of the caller's
         // locations and customers with no location yet; customers tied only to other locations are refused.
         private IReadOnlyCollection<int>? Scope() => User.IsLocationBoundRole() ? User.GetLocationIds() : null;
-        private bool CanVerify() => Roles.IsAdminRole(GetCurrentUserRole());
 
         /// <summary>
         /// KYC Portal - Customer List Page
@@ -53,9 +52,10 @@ namespace WorkNest.API.Controllers
         public async Task<IActionResult> Index(
             [FromQuery] int page = 1,
             [FromQuery] int limit = 20,
-            [FromQuery] string? search = null)
+            [FromQuery] string? search = null,
+            [FromQuery] string? status = null)
         {
-            var (items, total) = await _kycService.GetCustomerKycListAsync(page, limit, search, Scope());
+            var (items, total) = await _kycService.GetCustomerKycListAsync(page, limit, search, Scope(), status);
             return Ok(new { items, total, page, limit });
         }
 
@@ -65,7 +65,7 @@ namespace WorkNest.API.Controllers
         [HttpGet("{id}")]
         public async Task<IActionResult> CustomerKyc(string id)
         {
-            var model = await _kycService.GetCustomerKycPortalAsync(id, Scope(), CanVerify());
+            var model = await _kycService.GetCustomerKycPortalAsync(id, Scope(), GetCurrentUserRole(), await CurrentUserIdAsync());
             if (model == null)
             {
                 return NotFound(new { message = "Customer not found or access is unauthorized for your location." });
@@ -106,7 +106,7 @@ namespace WorkNest.API.Controllers
         }
 
         /// <summary>
-        /// Verify KYC Document (SuperAdmin and Admin Only)
+        /// Verify KYC Document (admins, or the uploading sales executive's sales manager)
         /// </summary>
         [HttpPost("verify")]
         [Authorize(Policy = "KycVerifyPolicy")]
@@ -131,7 +131,7 @@ namespace WorkNest.API.Controllers
         }
 
         /// <summary>
-        /// Reject KYC Document (SuperAdmin and Admin Only)
+        /// Reject KYC Document (admins, or the uploading sales executive's sales manager)
         /// </summary>
         [HttpPost("reject")]
         [Authorize(Policy = "KycVerifyPolicy")]

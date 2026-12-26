@@ -14,10 +14,10 @@ namespace WorkNest.Application.Interfaces
         /// <paramref name="locationIds"/> on every method: the caller's locations (main + extra) when they are location-bound,
         /// null for everyone else. Location-bound callers reach only customers of those locations; an empty list reaches nobody.
         /// </summary>
-        Task<(IEnumerable<KycCustomerListItemViewModel> Items, int Total)> GetCustomerKycListAsync(int page, int limit, string? search, IReadOnlyCollection<int>? locationIds);
+        Task<(IEnumerable<KycCustomerListItemViewModel> Items, int Total)> GetCustomerKycListAsync(int page, int limit, string? search, IReadOnlyCollection<int>? locationIds, string? status = null);
         
         /// <summary>Null when there is no such customer or the caller's locations don't reach them.</summary>
-        Task<CustomerKycPageViewModel?> GetCustomerKycPortalAsync(string customerIdOrGuid, IReadOnlyCollection<int>? locationIds, bool canVerifyAndReject);
+        Task<CustomerKycPageViewModel?> GetCustomerKycPortalAsync(string customerIdOrGuid, IReadOnlyCollection<int>? locationIds, string? callerRole, int? callerUserId);
         
         Task<(bool Success, string Message, int? DocumentId)> UploadOrReplaceDocumentAsync(
             int customerId,

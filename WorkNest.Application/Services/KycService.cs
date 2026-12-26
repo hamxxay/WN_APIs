@@ -5,8 +5,11 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
+using System.Net;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Options;
+using WorkNest.Application.DTOs.Announcement;
 using WorkNest.Application.DTOs.Kyc;
 using WorkNest.Application.Interfaces;
 using WorkNest.Common.Configurations;
@@ -21,31 +24,56 @@ namespace WorkNest.Application.Services
         private readonly IKycFileStorage _fileStorage;
         private readonly KycStorageSettings _settings;
         private readonly IRecordScopeRepository _scope;
+        private readonly IAnnouncementService? _announcements;
+        private readonly IEmailService? _email;
+        private readonly IConfiguration? _config;
 
         public KycService(
             IDbRepository db,
             IKycFileStorage fileStorage,
             IOptions<KycStorageSettings> settings,
-            IRecordScopeRepository scope)
+            IRecordScopeRepository scope,
+            IAnnouncementService? announcements = null,
+            IEmailService? email = null,
+            IConfiguration? config = null)
         {
             _db = db;
             _fileStorage = fileStorage;
             _settings = settings.Value;
             _scope = scope;
+            _announcements = announcements;
+            _email = email;
+            _config = config;
         }
 
         public async Task<(IEnumerable<KycCustomerListItemViewModel> Items, int Total)> GetCustomerKycListAsync(
             int page,
             int limit,
             string? search,
-            IReadOnlyCollection<int>? locationIds)
+            IReadOnlyCollection<int>? locationIds,
+            string? status = null)
         {
             // A location-bound caller with no location assigned sees nobody (it used to mean "every location").
             if (locationIds is { Count: 0 }) return (Enumerable.Empty<KycCustomerListItemViewModel>(), 0);
 
             IEnumerable<KycCustomerListItemViewModel> rows;
             int total;
-            if (locationIds == null || locationIds.Count == 1)
+            string? statusFilter = KycApprovalRules.NormaliseStatus(status);
+            if (statusFilter != null)
+            {
+                // The KYC Status is worked out from each row's document counts, after the procedure: read every customer of the
+                // caller's locations, keep the ones with that status and page here, newest first like the procedure.
+                var all = new Dictionary<int, KycCustomerListItemViewModel>();
+                foreach (var locationId in locationIds == null ? new int?[] { null } : locationIds.Distinct().Select(l => (int?)l))
+                    foreach (var row in (await _db.GetCustomersKycListDbAsync(1, int.MaxValue, search, locationId)).Rows)
+                        all.TryAdd(row.Id, row);
+                var matching = all.Values.Where(c => string.Equals(c.OverallStatus, statusFilter, StringComparison.OrdinalIgnoreCase))
+                                         .OrderByDescending(c => c.Id).ToList();
+                int pageSize = limit < 1 ? 20 : limit;
+                total = matching.Count;
+                rows = matching.Skip((Math.Max(page, 1) - 1) * pageSize).Take(pageSize).ToList();
+            }
+            else if (locationIds == null || locationIds.Count == 1)
             {
                 (rows, total) = await _db.GetCustomersKycListDbAsync(page, limit, search, locationIds?.First());
             }
@@ -69,9 +97,9 @@ namespace WorkNest.Application.Services
             foreach (var customer in rows)
             {
                 var docs = (await _db.GetCustomerKycDocumentsDbAsync(customer.Id, includeInactive: false)).ToList();
-                var (percent, status) = EvaluateCustomerCompleteness(customer.Category, activeTypes, docs);
+                var (percent, completeness) = EvaluateCustomerCompleteness(customer.Category, activeTypes, docs);
                 customer.CompletenessPercentage = percent;
-                customer.CompletenessStatus = status;
+                customer.CompletenessStatus = completeness;
                 resultList.Add(customer);
             }
 
@@ -81,7 +109,8 @@ namespace WorkNest.Application.Services
         public async Task<CustomerKycPageViewModel?> GetCustomerKycPortalAsync(
             string customerIdOrGuid,
             IReadOnlyCollection<int>? locationIds,
-            bool canVerifyAndReject)
+            string? callerRole,
+            int? callerUserId)
         {
             var customer = await _db.GetCustomerByIdOrGuidDbAsync(customerIdOrGuid);
             if (customer == null) return null;
@@ -117,6 +146,10 @@ namespace WorkNest.Application.Services
 
             // Evaluate Overall Completeness
             var (completenessPercent, _) = EvaluateCustomerCompleteness(category, activeDocTypes, uploadedDocs);
+
+            // The documents this caller may verify or reject: all for an admin, their own executives' uploads for a sales manager.
+            var verifiableIds = await VerifiableDocumentIdsAsync(uploadedDocs, callerRole, callerUserId);
+            bool canVerifyAndReject = Roles.IsAdminRole(callerRole ?? "") || verifiableIds.Count > 0;
 
             // Overall Status
             string overallStatus = "Pending Upload";
@@ -162,6 +195,7 @@ namespace WorkNest.Application.Services
                 WarningMessage = warningMessage,
                 FolderName = folderName,
                 CanVerifyAndReject = canVerifyAndReject,
+                VerifiableDocumentIds = verifiableIds,
                 CompletenessPercentage = completenessPercent,
                 OverallStatus = overallStatus,
                 OverallBadgeClass = overallBadgeClass,
@@ -284,6 +318,7 @@ namespace WorkNest.Application.Services
                     uploadedByUserId
                 );
 
+                await NotifyManagerOfUploadAsync(uploadedByUserId, customer, docType.Name, holderName);
                 return (true, "Document uploaded successfully.", newDocId);
             }
             catch (Exception ex)
@@ -305,10 +340,10 @@ namespace WorkNest.Application.Services
             string userRole,
             IReadOnlyCollection<int>? locationIds)
         {
-            // Strict role-based enforcement in service layer: Admin or SuperAdmin ONLY
-            if (!Roles.IsAdminRole(userRole))
+            // Admins and super admins decide any document; a sales manager only their own executives' uploads (below).
+            if (!Roles.IsAdminRole(userRole) && !Roles.IsSalesManager(userRole))
             {
-                return (false, "Access denied: Only Admins and SuperAdmins can verify or reject KYC documents.");
+                return (false, KycApprovalRules.NotYourExecutive);
             }
 
             if (status == KycDocumentStatus.Rejected && string.IsNullOrWhiteSpace(remarks))
@@ -326,6 +361,14 @@ namespace WorkNest.Application.Services
             if (!await ReachesCustomerAsync(doc.CustomerId, locationIds))
             {
                 return (false, "Access denied: Document belongs to a customer outside your assigned location.");
+            }
+
+            if (!Roles.IsAdminRole(userRole))
+            {
+                var map = await _db.GetUserManagerMapAsync(new[] { doc.UploadedBy });
+                int? managerId = map != null && map.TryGetValue(doc.UploadedBy, out var m) ? m.ManagerId : null;
+                if (!KycApprovalRules.CanDecide(userRole, verifiedByUserId, managerId))
+                    return (false, KycApprovalRules.NotYourExecutive);
             }
 
             await _db.SetCustomerKycDocumentStatusDbAsync(documentId, status, remarks?.Trim(), verifiedByUserId);
@@ -699,6 +742,80 @@ namespace WorkNest.Application.Services
 
             return checklist;
         }
+
+        private async Task<List<int>> VerifiableDocumentIdsAsync(List<CustomerKYCDocument> docs, string? callerRole, int? callerUserId)
+        {
+            if (Roles.IsAdminRole(callerRole ?? "")) return docs.Select(d => d.Id).ToList();
+            if (!Roles.IsSalesManager(callerRole) || callerUserId is not > 0 || docs.Count == 0) return new List<int>();
+            var map = await _db.GetUserManagerMapAsync(docs.Select(d => d.UploadedBy).Distinct().ToList())
+                      ?? new Dictionary<int, (int? ManagerId, string? ManagerName)>();
+            return docs.Where(d => KycApprovalRules.CanDecide(callerRole, callerUserId,
+                                       map.TryGetValue(d.UploadedBy, out var m) ? m.ManagerId : null))
+                       .Select(d => d.Id).ToList();
+        }
+
+        /// <summary>
+        /// Tells the uploader's sales manager (in the app and by e-mail) that a KYC document waits for their approval. Nothing when
+        /// the uploader has no manager (admins, customers). Never fails the upload.
+        /// </summary>
+        private async Task NotifyManagerOfUploadAsync(int uploaderId, IDictionary<string, object?> customer, string docName, string? holderName)
+        {
+            try
+            {
+                var map = await _db.GetUserManagerMapAsync(new[] { uploaderId });
+                if (map == null || !map.TryGetValue(uploaderId, out var mgr) || mgr.ManagerId is not > 0) return;
+                int managerId = mgr.ManagerId.Value;
+
+                var uploader = await _db.GetUserByIdAsync(uploaderId);
+                string exec = NameOf(uploader) ?? "A sales executive";
+                string custName = customer.TryGetValue("FullName", out var fn) && fn != null ? fn.ToString()! : "a customer";
+                string custCode = customer.TryGetValue("Code", out var cc) && cc != null ? cc.ToString()! : "";
+                string custRef = customer.TryGetValue("IdGUID", out var g) && g != null ? g.ToString()!
+                               : customer.TryGetValue("Id", out var id) ? id?.ToString() ?? "" : "";
+                string doc = string.IsNullOrWhiteSpace(holderName) ? docName : $"{docName} ({holderName.Trim()})";
+                string title = $"KYC document for {custName} needs your approval";
+                string body = $"{exec} uploaded {doc} for {custName}{(custCode.Length > 0 ? " (" + custCode + ")" : "")}. Open the KYC Portal to verify or reject it.";
+                string link = ApprovalEmail.BaseUrl(_config?["Approvals:CmsBaseUrl"]) + "/admin/kyc/" + Uri.EscapeDataString(custRef);
+
+                if (_announcements != null)
+                {
+                    try
+                    {
+                        await _announcements.CreateAnnouncementAsync(new CreateAnnouncementRequest
+                        {
+                            Title = title, Body = body, Type = "Alert", TargetScope = "CustomList", CustomUserIds = new List<int> { managerId }
+                        }, uploaderId);
+                    }
+                    catch (Exception) { /* the in-app alert is best effort */ }
+                }
+
+                if (_email != null)
+                {
+                    var manager = await _db.GetUserByIdAsync(managerId);
+                    var to = manager != null && manager.TryGetValue("Email", out var em) ? em?.ToString() : null;
+                    if (!string.IsNullOrWhiteSpace(to))
+                    {
+                        string html = $"<div style='font-family:Arial,sans-serif;max-width:600px'><h2>{E(title)}</h2><p>{E(body)}</p>" +
+                                      $"<p><a href='{E(link)}'>Open the customer's KYC</a></p></div>";
+                        await _email.SendTypedEmailAsync(EmailTypes.KycApproval, to, $"[WorkNest] {title}", html, "WorkNest");
+                    }
+                }
+            }
+            catch (Exception) { /* notifications never fail the upload */ }
+        }
+
+        private static string? NameOf(IDictionary<string, object?>? user)
+        {
+            if (user == null) return null;
+            foreach (var key in new[] { "FullName", "Name" })
+                if (user.TryGetValue(key, out var v) && !string.IsNullOrWhiteSpace(v?.ToString())) return v!.ToString();
+            var first = user.TryGetValue("FirstName", out var f) ? f?.ToString() : null;
+            var last = user.TryGetValue("LastName", out var l) ? l?.ToString() : null;
+            var both = $"{first} {last}".Trim();
+            return both.Length > 0 ? both : null;
+        }
+
+        private static string E(string? s) => WebUtility.HtmlEncode(s ?? "");
 
         private static (int Percentage, string Status) EvaluateCustomerCompleteness(
             string category,

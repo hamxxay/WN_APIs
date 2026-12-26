@@ -122,6 +122,8 @@ namespace WorkNest.Application.DTOs.Kyc
         public string? WarningMessage { get; set; }
         public string FolderName { get; set; } = string.Empty;
         public bool CanVerifyAndReject { get; set; }
+        /// <summary>The documents the caller may verify or reject: every one for an admin, their own executives' uploads for a sales manager.</summary>
+        public List<int> VerifiableDocumentIds { get; set; } = new();
         public int CompletenessPercentage { get; set; }
         public string OverallStatus { get; set; } = "Pending";
         public string OverallBadgeClass { get; set; } = "badge-secondary";
