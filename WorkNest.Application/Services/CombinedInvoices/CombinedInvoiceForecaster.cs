@@ -30,7 +30,7 @@ namespace WorkNest.Application.Services.CombinedInvoices
         {
             if (bookingId <= 0 || !await _repo.IsSetUpAsync(ct)) return null;
             var today = _clock.Today.Date;
-            var candidates = await _repo.GetCandidatesAsync(bookingId, today, ct);
+            var candidates = await ProjectedRentSchedules.FillAsync(await _repo.GetCandidatesAsync(bookingId, today, ct), _schedule, today, ct);
             var me = candidates.FirstOrDefault(c => c.BookingId == bookingId);
             if (me == null) return null;
             var settings = await _repo.GetSettingsAsync(me.CustomerCode, ct);

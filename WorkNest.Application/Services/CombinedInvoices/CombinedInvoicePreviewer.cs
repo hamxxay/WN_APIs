@@ -31,6 +31,9 @@ namespace WorkNest.Application.Services.CombinedInvoices
             bool setUp = await _repo.IsSetUpAsync(ct);
             bool switchOn = await _repo.IsSwitchOnAsync(ct);
             var rows = await _repo.GetPreviewRowsAsync(today, ct);
+            // Old bookings: their projected rent schedule counts (read only).
+            var filled = (await ProjectedRentSchedules.FillAsync(rows.Select(r => r.Candidate).ToList(), _schedule, today, ct)).ToDictionary(c => c.BookingId);
+            rows = rows.Select(r => r with { Candidate = filled.TryGetValue(r.Candidate.BookingId, out var f) ? f : r.Candidate }).ToList();
 
             // A booking before its first invoice is judged by the month its monthly bills start, as on its booking page (3.1).
             var after = new Dictionary<int, DateTime?>();

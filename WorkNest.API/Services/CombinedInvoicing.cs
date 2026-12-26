@@ -220,6 +220,14 @@ namespace WorkNest.API.Services
             var anchor = candidates.FirstOrDefault(c => c.BookingId == bookingId);
             if (anchor == null) return (null, null);
             var settings = await _repo.GetSettingsAsync(anchor.CustomerCode, ct);
+            // Old bookings without a stored rent schedule: store the projected one (as Create Booking does) so they can combine.
+            if (settings.SwitchOn && !settings.CustomerKeepsSeparate && candidates.Count > 1
+                && await ProjectedRentSchedules.StoreAsync(candidates, _schedule, today, ct))
+            {
+                candidates = await _repo.GetCandidatesAsync(bookingId, today, ct);
+                anchor = candidates.FirstOrDefault(c => c.BookingId == bookingId);
+                if (anchor == null) return (null, null);
+            }
             return (CombinedInvoiceRules.Decide(bookingId, candidates, settings, today), anchor);
         }
 
