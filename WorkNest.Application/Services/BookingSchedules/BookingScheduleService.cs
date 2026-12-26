@@ -27,8 +27,11 @@ namespace WorkNest.Application.Services.BookingSchedules
 
         private readonly IMultiRoomInvoiceRepository? _roomInvoices;   // room rows and room invoice lines (MRQ_41, MRQ_42)
 
-        public BookingScheduleService(IRentScheduleBookingRepository repo, IRentScheduleGate? gate = null, IBookingRoomsRepository? rooms = null, IMultiRoomInvoiceRepository? roomInvoices = null)
-        { _repo = repo; _gate = gate; _rooms = rooms; _roomInvoices = roomInvoices; }
+        private readonly IManagerAlerts? _alerts;
+
+        public BookingScheduleService(IRentScheduleBookingRepository repo, IRentScheduleGate? gate = null, IBookingRoomsRepository? rooms = null, IMultiRoomInvoiceRepository? roomInvoices = null,
+            IManagerAlerts? alerts = null)
+        { _repo = repo; _gate = gate; _rooms = rooms; _roomInvoices = roomInvoices; _alerts = alerts; }
 
         /// <summary>A several-room booking keeps its rent table (combined rows) until stage 4: refuse before anything is saved.</summary>
         private async Task EnsureSingleRoomAsync(int bookingId, CancellationToken ct)
@@ -174,6 +177,14 @@ namespace WorkNest.Application.Services.BookingSchedules
             }), Json);
             var id = await _repo.InsertChangeAsync(bookingId, caller.UserId, json, ct);
             if (id == null) throw new BookingScheduleConflictException(AlreadyPendingMessage);
+            if (_alerts != null)
+            {
+                string exec = await _alerts.NameOfAsync(caller.UserId) ?? "A sales executive";
+                string what = string.Join(", ", new[] { l.Info.CustomerName, l.Info.SpaceName, l.Info.LocationName }.Where(x => !string.IsNullOrWhiteSpace(x)));
+                await _alerts.NotifyManagerAsync(caller.UserId, "Rent schedule change needs your approval",
+                    $"{exec} asked to change the rent schedule of booking #{bookingId}{(what.Length > 0 ? " (" + what + ")" : "")}.",
+                    "/admin/rent-schedule-changes");
+            }
             return new SaveBookingScheduleResult { PendingApproval = true, ChangeId = id };
         }
 

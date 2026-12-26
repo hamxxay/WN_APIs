@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using WorkNest.API.Extensions;
+using WorkNest.API.Filters;
 using WorkNest.Application.DTOs.Kyc;
 using WorkNest.Application.Interfaces;
 using WorkNest.Common.Constants;
@@ -14,6 +15,7 @@ namespace WorkNest.API.Controllers
 {
     [ApiController]
     [Authorize(Policy = "KycAccessPolicy")]
+    [SalesManagerAllowed] // the sales manager verifies their executives' KYC uploads (KycService checks which)
     [Route("api/kyc")]
     public class KycController : ControllerBase
     {

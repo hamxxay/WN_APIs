@@ -364,6 +364,7 @@ try
     builder.Services.AddScoped<IHikAccessService, HikAccessService>();
     builder.Services.AddScoped<IRoomReportService, RoomReportService>();
     builder.Services.AddScoped<IKycService, KycService>();
+    builder.Services.AddScoped<WorkNest.Application.Services.IManagerAlerts, WorkNest.Application.Services.ManagerAlerts>();
     builder.Services.AddScoped<ISecurityDepositReportService, SecurityDepositReportService>();
     builder.Services.AddSingleton<IUnifiService, UnifiService>();
     // Network (UniFi) section of the CEO / Sales Manager dashboards (api/ceo/network, api/sales-manager/network) and the

@@ -56,6 +56,7 @@ namespace WorkNest.Application.Services
         public const string Announcement = "announcement";
         public const string OnlinePayment = "online_payment";
         public const string KycApproval = "kyc_approval";
+        public const string ManagerApproval = "manager_approval";
 
         public static readonly IReadOnlyList<EmailTypeInfo> All = new List<EmailTypeInfo>
         {
@@ -79,6 +80,7 @@ namespace WorkNest.Application.Services
             new(Announcement, "Announcements", "Customers", GroupNotifications, EmailMailboxes.Notifications),
             new(OnlinePayment, "Online payment received (EzPay / bank)", "Payment alert recipients", GroupNotifications, EmailMailboxes.Notifications),
             new(KycApproval, "KYC document waiting for approval", "Sales manager", GroupNotifications, EmailMailboxes.Notifications),
+            new(ManagerApproval, "Rent schedule change / customer change waiting for approval", "Sales manager", GroupNotifications, EmailMailboxes.Notifications),
         };
 
         public static EmailTypeInfo? Find(string? key) => All.FirstOrDefault(t => string.Equals(t.Key, key, StringComparison.OrdinalIgnoreCase));

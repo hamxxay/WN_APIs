@@ -59,10 +59,13 @@ namespace WorkNest.Application.Services.BookingCustomerChanges
         private readonly IBookingCustomerChangeRepository _repo;
         private readonly IHikSyncService? _doors;
 
-        public BookingCustomerChangeService(IBookingCustomerChangeRepository repo, IHikSyncService? doors = null)
+        private readonly IManagerAlerts? _alerts;
+
+        public BookingCustomerChangeService(IBookingCustomerChangeRepository repo, IHikSyncService? doors = null, IManagerAlerts? alerts = null)
         {
             _repo = repo;
             _doors = doors;
+            _alerts = alerts;
         }
 
         private static async Task<CustomerChangeResponse> Guard(Func<Task<CustomerChangeResponse>> run)
@@ -112,6 +115,14 @@ namespace WorkNest.Application.Services.BookingCustomerChanges
             {
                 var id = await _repo.CreateRequestAsync(request.BookingId, request.NewCustomerId, m, p.EffectiveDate, reason,
                     p.OldCustomerId, p.LocationId, actorId);
+                if (_alerts != null)
+                {
+                    string exec = await _alerts.NameOfAsync(actorId) ?? "A sales executive";
+                    await _alerts.NotifyManagerAsync(actorId, "Customer change needs your approval",
+                        $"{exec} asked to change the customer of booking #{request.BookingId}{(string.IsNullOrWhiteSpace(p.SpaceName) ? "" : " (" + p.SpaceName + ")")} " +
+                        $"from {p.OldCustomerName ?? "the current customer"} to {p.NewCustomerName ?? "a new customer"}. Reason: {reason}",
+                        "/admin/customer-change-approvals");
+                }
                 return CustomerChangeResponse.Ok(new CustomerChangeSubmitResult { Status = "Pending", ChangeId = id },
                     "Sent to the sales manager for approval.");
             }

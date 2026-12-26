@@ -52,6 +52,11 @@ namespace WorkNest.API.Controllers
             return null;
         }
 
+        [ReceptionistAllowed]
+        [CeoAllowed]
+        [SalesManagerAllowed]
+        [AccessOfficerAllowed]
+        [NetworkEngineerAllowed] // every signed-in staff role reads its own alerts (app and CMS bell)
         [HttpGet("api/mobile/announcements")]
         public async Task<IActionResult> GetAnnouncements(
             [FromQuery] int page = 1,
@@ -65,6 +70,11 @@ namespace WorkNest.API.Controllers
             return Ok(result);
         }
 
+        [ReceptionistAllowed]
+        [CeoAllowed]
+        [SalesManagerAllowed]
+        [AccessOfficerAllowed]
+        [NetworkEngineerAllowed] // every signed-in staff role reads its own alerts (app and CMS bell)
         [HttpPost("api/mobile/announcements/{id:guid}/read")]
         public async Task<IActionResult> MarkAsRead(
             Guid id)
