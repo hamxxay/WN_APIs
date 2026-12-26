@@ -115,7 +115,7 @@ namespace WorkNest.Application.Services
             if (!Cnic.IsValid(request?.Cnic)) return new HikStaffResultDto { Error = Cnic.ErrorMessage };
             if (!TryValidUntil(request!.ValidUntil, out var validEnd)) return new HikStaffResultDto { Error = "Access-until date is not valid." };
 
-            var targets = await StaffTargetDevicesAsync(request.RoomDeviceIds, request.CallerLocationIds);
+            var targets = await StaffTargetDevicesAsync(request.RoomDeviceIds, request.CallerLocationIds, request.LocationId);
             if (targets.Count == 0) return new HikStaffResultDto { Error = "No Entrance machines are registered." };
 
             var emp = await _db.CreateHikStaffDbAsync(name, cnic, request.TagId, await MachineIdFloorAsync());
@@ -282,13 +282,16 @@ namespace WorkNest.Application.Services
         /// The selected room machines + the Entrance machines of the same location(s). The location comes from
         /// the selected machines, else from the caller (location-bound admins); with neither, every Entrance.
         /// Machines without a location yet count everywhere. A location-bound caller's selection is limited to
-        /// their locations' machines (the API already refuses others).
+        /// their locations' machines (the API already refuses others). A chosen location (Add Staff) wins:
+        /// only its machines, and machines without a location, are used.
         /// </summary>
-        private async Task<List<HikDeviceConnection>> StaffTargetDevicesAsync(IEnumerable<int>? roomDeviceIds, IReadOnlyCollection<int>? callerLocationIds = null)
+        private async Task<List<HikDeviceConnection>> StaffTargetDevicesAsync(IEnumerable<int>? roomDeviceIds, IReadOnlyCollection<int>? callerLocationIds = null, int? locationId = null)
         {
             var all = (await _db.GetHikDevicesAsync(null, callerLocationIds)).ToList();
+            if (locationId != null) all = all.Where(d => d.LocationId == null || d.LocationId == locationId).ToList();
             var requested = (roomDeviceIds ?? Enumerable.Empty<int>()).ToHashSet();
             var locations = all.Where(d => requested.Contains(d.Id) && d.LocationId != null).Select(d => d.LocationId!.Value).ToHashSet();
+            if (locationId != null) locations = new HashSet<int> { locationId.Value };
             if (locations.Count == 0 && callerLocationIds is { Count: > 0 }) locations = callerLocationIds.ToHashSet();
             bool EntranceHere(HikDeviceDto d) => IsEntrance(d.Grp) && (locations.Count == 0 || d.LocationId == null || locations.Contains(d.LocationId.Value));
             var ids = all.Where(d => EntranceHere(d) || requested.Contains(d.Id)).Select(d => d.Id);

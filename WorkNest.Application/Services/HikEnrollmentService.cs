@@ -778,6 +778,9 @@ namespace WorkNest.Application.Services
             if (code.Length == 0) return false;
             if (string.Equals(code, (spaceCode ?? "").Trim(), StringComparison.OrdinalIgnoreCase)) return true;
 
+            // A shared space has no room machine of its own: "Shared Space 2" must not match the machine with Code "2" (Conference Room).
+            if (IsSharedName(spaceCode) || IsSharedName(spaceName)) return false;
+
             var codeNumber = System.Text.RegularExpressions.Regex.Match(code, @"\d+").Value.TrimStart('0');
             if (codeNumber.Length == 0) return false;
             foreach (var source in new[] { spaceCode, spaceName })
@@ -787,6 +790,8 @@ namespace WorkNest.Application.Services
             }
             return false;
         }
+
+        private static bool IsSharedName(string? s) => (s ?? "").Contains("Shared", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// Terminal validity follows the booking: start → end (end-of-day when the end has no time part).

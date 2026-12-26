@@ -52,6 +52,8 @@ namespace WorkNest.Application.DTOs.HikDevice
         /// <summary>13-digit CNIC (dashes allowed).</summary>
         public string Cnic { get; set; } = string.Empty;
         public int? TagId { get; set; }
+        /// <summary>Location the staff member works at: only its Entrance and room machines are used. Empty = taken from the selected rooms.</summary>
+        public int? LocationId { get; set; }
         /// <summary>Extra (non-Entrance) machines; every Entrance machine is always included.</summary>
         public List<int> RoomDeviceIds { get; set; } = new();
         /// <summary>Last day of access (yyyy-MM-dd); empty = no end date.</summary>
