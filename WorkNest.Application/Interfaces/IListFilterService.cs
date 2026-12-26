@@ -14,7 +14,7 @@ namespace WorkNest.Application.Interfaces
         Task<(List<IDictionary<string, object?>> Rows, int Total)> GetBookingsAsync(int page, int limit, string? search, int? locationId, string? statusIds, ListDateRange startDate);
         Task<(List<IDictionary<string, object?>> Rows, int Total)> GetQuotationsAsync(int page, int limit, string? search, int? locationId, string? status, ListDateRange quotationDate);
         Task<(List<IDictionary<string, object?>> Rows, int Total)> GetInvoicesAsync(int page, int limit, string? search, int? typeId, int? locationId, string? status, DateTime today, ListDateRange issueDate, bool byRentPeriod = false);
-        Task<(List<IDictionary<string, object?>> Rows, int Total)> GetPaymentsAsync(int page, int limit, string? search, string? locationIds, int? statusId, ListDateRange paymentDateUtc, string? methodCode = null);
+        Task<(List<IDictionary<string, object?>> Rows, int Total)> GetPaymentsAsync(int page, int limit, string? search, string? locationIds, int? statusId, ListDateRange paymentDateUtc, string? methodCode = null, bool includeReceipts = false);
         /// <summary>PAY_03: the Payments Method filter's choices (value = WN_PaymentMethods.Code); empty before PAY_03.</summary>
         Task<List<ListStatusOption>> GetPaymentMethodOptionsAsync();
         Task<(List<IDictionary<string, object?>> Rows, int Total)> GetCustomersAsync(int page, int limit, string? search, string? locationIds, bool? isActive, ListDateRange createdUtc);
@@ -30,6 +30,8 @@ namespace WorkNest.Application.Interfaces
         Task<bool> InvoiceListKnowsOutstandingAsync();
         /// <summary>LST_03 is installed: dbo.WN_GetInvoicesListFiltered takes @DateBasis ('period' = filter by rent period).</summary>
         Task<bool> InvoiceListKnowsDateBasisAsync();
+        /// <summary>True once PAY_04 is installed: the filtered Payments list can also return the receipts of Finance → Receipts.</summary>
+        Task<bool> PaymentListKnowsReceiptsAsync();
         /// <summary>Number of customers the unfiltered list (dbo.WN_Customers_GetList) pages through, with the same search.</summary>
         Task<int> CountAllCustomersAsync(string? search);
         /// <summary>
@@ -51,6 +53,8 @@ namespace WorkNest.Application.Interfaces
         /// <summary><paramref name="locationIds"/>: null = every location.</summary>
         Task<(IEnumerable<object> Items, int Total)> GetPaymentsAsync(int page, int limit, string? search, IReadOnlyCollection<int>? locationIds, ListFilter filter);
         Task<List<ListStatusOption>> GetPaymentMethodOptionsAsync();
+        /// <summary>True once PAY_04 is installed (receipts are listed with the payments).</summary>
+        Task<bool> PaymentListKnowsReceiptsAsync();
         /// <summary><paramref name="locationIds"/>: null = every customer.</summary>
         Task<(IEnumerable<object> Items, int Total)> GetCustomersAsync(int page, int limit, string? search, IReadOnlyCollection<int>? locationIds, ListFilter filter);
         /// <summary>Total of the unfiltered customers list (its pager needs it; dbo.WN_Customers_GetList returns no count).</summary>

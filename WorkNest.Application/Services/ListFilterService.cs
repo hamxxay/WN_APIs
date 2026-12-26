@@ -112,12 +112,22 @@ namespace WorkNest.Application.Services
 
         public async Task<(IEnumerable<object> Items, int Total)> GetPaymentsAsync(int page, int limit, string? search, IReadOnlyCollection<int>? locationIds, ListFilter filter)
         {
+            var receipts = await _repo.PaymentListKnowsReceiptsAsync();
             var (rows, total) = await _repo.GetPaymentsAsync(page, limit, search, ListFilterRules.LocationCsv(locationIds),
-                ListFilterRules.PaymentStatusId(filter.Status), Dates(filter, "PaidOn"), filter.Method);
+                ListFilterRules.PaymentStatusId(filter.Status), Dates(filter, "PaidOn"), filter.Method, receipts);
             return (rows.Cast<object>(), total);
         }
 
-        public Task<List<ListStatusOption>> GetPaymentMethodOptionsAsync() => _repo.GetPaymentMethodOptionsAsync();
+        /// <summary>The payment methods, then "Receipt" (Finance → Receipts) once PAY_04 is installed.</summary>
+        public async Task<List<ListStatusOption>> GetPaymentMethodOptionsAsync()
+        {
+            var options = await _repo.GetPaymentMethodOptionsAsync();
+            if (options.Count > 0 && await _repo.PaymentListKnowsReceiptsAsync())
+                options.Add(new ListStatusOption { Value = ListFilterRules.ReceiptMethodCode, Label = "Receipt (Finance)" });
+            return options;
+        }
+
+        public Task<bool> PaymentListKnowsReceiptsAsync() => _repo.PaymentListKnowsReceiptsAsync();
 
         public async Task<(IEnumerable<object> Items, int Total)> GetCustomersAsync(int page, int limit, string? search, IReadOnlyCollection<int>? locationIds, ListFilter filter)
         {

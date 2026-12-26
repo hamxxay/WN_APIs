@@ -11,6 +11,8 @@ namespace WorkNest.Application.Helpers
     {
         /// <summary>The list names used by GET api/{list}/statuses and dbo.WN_ListStatusOptions_Get.</summary>
         public const string Bookings = "bookings", Quotations = "quotations", Invoices = "invoices", Payments = "payments", Customers = "customers";
+        /// <summary>Method code of the receipts (Finance → Receipts) on the Payments list (PAY_04).</summary>
+        public const string ReceiptMethodCode = "Receipt";
 
         /// <summary>The older "pending" booking status still written on new bookings (it has no WN_BookingStatuses row).</summary>
         public const int LegacyPendingBookingStatusId = 1;

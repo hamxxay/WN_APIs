@@ -59,7 +59,7 @@ namespace WorkNest.Infrastructure.Repositories
                 if (byRentPeriod) p.Add("@DateBasis", SqlDbType.VarChar, 10).Value = "period";   // LST_03 only (checked by the caller)
             });
 
-        public Task<(List<IDictionary<string, object?>> Rows, int Total)> GetPaymentsAsync(int page, int limit, string? search, string? locationIds, int? statusId, ListDateRange paymentDateUtc, string? methodCode = null) =>
+        public Task<(List<IDictionary<string, object?>> Rows, int Total)> GetPaymentsAsync(int page, int limit, string? search, string? locationIds, int? statusId, ListDateRange paymentDateUtc, string? methodCode = null, bool includeReceipts = false) =>
             ReadPageAsync("dbo.WN_Payments_GetListFiltered", p =>
             {
                 Paging(p, page, limit);
@@ -69,6 +69,8 @@ namespace WorkNest.Infrastructure.Repositories
                 Dates(p, paymentDateUtc);
                 // PAY_03: sent only when a method is picked, so the list works before PAY_03 has run.
                 if (!string.IsNullOrWhiteSpace(methodCode)) p.Add("@PaymentMethodCode", SqlDbType.NVarChar, 60).Value = methodCode.Trim();
+                // PAY_04: sent only once it is installed (the caller checks), so the list works before PAY_04 has run.
+                if (includeReceipts) p.Add("@IncludeReceipts", SqlDbType.Bit).Value = true;
             });
 
         public async Task<List<ListStatusOption>> GetPaymentMethodOptionsAsync()
@@ -119,6 +121,25 @@ namespace WorkNest.Infrastructure.Repositories
         private static volatile bool _invoiceListKnowsOutstanding;
 
         private bool _invoiceListKnowsDateBasis;
+
+        /// <summary>Once PAY_04 is seen it stays, so the check runs until then only.</summary>
+        private static volatile bool _paymentListKnowsReceipts;
+
+        public async Task<bool> PaymentListKnowsReceiptsAsync()
+        {
+            if (_paymentListKnowsReceipts) return true;
+            try
+            {
+                await using var c = new SqlConnection(_connectionString);
+                await c.OpenAsync();
+                await using var cmd = new SqlCommand(
+                    "SELECT CASE WHEN OBJECT_DEFINITION(OBJECT_ID(N'dbo.WN_Payments_GetListFiltered')) LIKE N'%@IncludeReceipts%' THEN 1 ELSE 0 END", c);
+                var known = Convert.ToInt32(await cmd.ExecuteScalarAsync()) == 1;
+                if (known) _paymentListKnowsReceipts = true;
+                return known;
+            }
+            catch (Exception) { return false; }
+        }
 
         public async Task<bool> InvoiceListKnowsDateBasisAsync()
         {

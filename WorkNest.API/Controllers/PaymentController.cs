@@ -95,7 +95,8 @@ namespace WorkNest.API.Controllers
             page = Math.Max(1, page);
             limit = Math.Clamp(limit, 1, 100);
             var filter = new ListFilter { Status = status, From = from, To = to, Method = string.IsNullOrWhiteSpace(method) ? null : method.Trim() };
-            if (filter.HasStatusOrDates || locationId is > 0 || filter.Method != null)
+            // PAY_04: once receipts can be listed, every list goes through the filtered procedure (it scopes locations itself).
+            if (filter.HasStatusOrDates || locationId is > 0 || filter.Method != null || await lists.PaymentListKnowsReceiptsAsync())
                 return await ListFilterResults.RunAsync(async () =>
                 {
                     var (rows, count) = await lists.GetPaymentsAsync(page, limit, search, User.ScopedLocationIds(locationId), filter);
