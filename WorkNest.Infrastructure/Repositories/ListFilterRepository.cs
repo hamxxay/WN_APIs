@@ -90,6 +90,25 @@ namespace WorkNest.Infrastructure.Repositories
             catch (Exception) { return new List<ListStatusOption>(); }   // before PAY_03: no Method filter
         }
 
+        public async Task<List<ListStatusOption>> GetPaymentMethodFormOptionsAsync()
+        {
+            try
+            {
+                var (rows, _) = await ReadPageAsync("dbo.WN_PaymentMethods_GetList", _ => { });
+                return rows
+                    .Where(r => !r.TryGetValue("IsActive", out var a) || a == null || a is DBNull || Convert.ToBoolean(a))
+                    .Select(r => new ListStatusOption
+                    {
+                        Value = Convert.ToString(r.TryGetValue("Code", out var v) ? v : null)?.Trim() ?? "",
+                        Label = Convert.ToString(r.TryGetValue("Label", out var l) ? l : null)?.Trim() ?? ""
+                    })
+                    // 1Bill payments arrive from the 1Bill feed only; nobody records them by hand.
+                    .Where(o => o.Value.Length > 0 && o.Label.Length > 0 && !string.Equals(o.Value, "OneBill", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+            }
+            catch (Exception) { return new List<ListStatusOption>(); }   // before PAY_03: the forms keep their own list
+        }
+
         public Task<(List<IDictionary<string, object?>> Rows, int Total)> GetCustomersAsync(int page, int limit, string? search, string? locationIds, bool? isActive, ListDateRange createdUtc) =>
             ReadPageAsync("dbo.WN_Customers_GetListFiltered", p =>
             {

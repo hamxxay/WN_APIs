@@ -129,6 +129,8 @@ namespace WorkNest.Application.Services
 
         public Task<bool> PaymentListKnowsReceiptsAsync() => _repo.PaymentListKnowsReceiptsAsync();
 
+        public Task<List<ListStatusOption>> GetPaymentMethodFormOptionsAsync() => _repo.GetPaymentMethodFormOptionsAsync();
+
         public async Task<(IEnumerable<object> Items, int Total)> GetCustomersAsync(int page, int limit, string? search, IReadOnlyCollection<int>? locationIds, ListFilter filter)
         {
             var (rows, total) = await _repo.GetCustomersAsync(page, limit, search, ListFilterRules.LocationCsv(locationIds),

@@ -17,6 +17,8 @@ namespace WorkNest.Application.Interfaces
         Task<(List<IDictionary<string, object?>> Rows, int Total)> GetPaymentsAsync(int page, int limit, string? search, string? locationIds, int? statusId, ListDateRange paymentDateUtc, string? methodCode = null, bool includeReceipts = false);
         /// <summary>PAY_03: the Payments Method filter's choices (value = WN_PaymentMethods.Code); empty before PAY_03.</summary>
         Task<List<ListStatusOption>> GetPaymentMethodOptionsAsync();
+        /// <summary>The methods a person can pick on a form (Record Payment, Finance → Receipts): active WN_PaymentMethods rows, not 1Bill.</summary>
+        Task<List<ListStatusOption>> GetPaymentMethodFormOptionsAsync();
         Task<(List<IDictionary<string, object?>> Rows, int Total)> GetCustomersAsync(int page, int limit, string? search, string? locationIds, bool? isActive, ListDateRange createdUtc);
         Task<List<ListStatusOption>> GetStatusOptionsAsync(string list, DateTime today);
 
@@ -53,6 +55,8 @@ namespace WorkNest.Application.Interfaces
         /// <summary><paramref name="locationIds"/>: null = every location.</summary>
         Task<(IEnumerable<object> Items, int Total)> GetPaymentsAsync(int page, int limit, string? search, IReadOnlyCollection<int>? locationIds, ListFilter filter);
         Task<List<ListStatusOption>> GetPaymentMethodOptionsAsync();
+        /// <summary>Choices of the Record Payment and Finance → Receipts method dropdowns (WN_PaymentMethods).</summary>
+        Task<List<ListStatusOption>> GetPaymentMethodFormOptionsAsync();
         /// <summary>True once PAY_04 is installed (receipts are listed with the payments).</summary>
         Task<bool> PaymentListKnowsReceiptsAsync();
         /// <summary><paramref name="locationIds"/>: null = every customer.</summary>

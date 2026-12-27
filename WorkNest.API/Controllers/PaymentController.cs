@@ -114,10 +114,13 @@ namespace WorkNest.API.Controllers
             return Ok(new PaginatedResponse<object> { Data = mine.Skip((page - 1) * limit).Take(limit), Total = mine.Count });
         }
 
-        /// <summary>Choices of the Payments list Method filter, [{ value: code, label }] (empty before PAY_03).</summary>
+        /// <summary>Choices of the Payments list Method filter, [{ value: code, label }] (empty before PAY_03).
+        /// ?form=true: the methods of the Record Payment and Finance → Receipts dropdowns (active, not 1Bill).</summary>
+        [ReceptionistAllowed]
         [HttpGet("api/payment/methods")]
         [Authorize(Roles = StaffRoles)]
-        public async Task<IActionResult> ListMethods([FromServices] IListFilterService lists) => Ok(ApiResponse.Ok(await lists.GetPaymentMethodOptionsAsync()));
+        public async Task<IActionResult> ListMethods([FromServices] IListFilterService lists, [FromQuery] bool form = false) =>
+            Ok(ApiResponse.Ok(form ? await lists.GetPaymentMethodFormOptionsAsync() : await lists.GetPaymentMethodOptionsAsync()));
 
         /// <summary>Choices of the Payments list Status filter (the statuses the payments have), [{ value, label }].</summary>
         [HttpGet("api/payment/statuses")]

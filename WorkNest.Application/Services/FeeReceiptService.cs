@@ -4,6 +4,7 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using WorkNest.Application.DTOs.FeeReceipt;
+using WorkNest.Application.DTOs.Lists;
 using WorkNest.Application.Interfaces;
 using WorkNest.Common.Responses;
 
@@ -32,11 +33,13 @@ namespace WorkNest.Application.Services
 
         private readonly IDbRepository _db;
         private readonly IBusinessClock _clock;
+        private readonly IListFilterRepository? _methods;
 
-        public FeeReceiptService(IDbRepository db, IBusinessClock clock)
+        public FeeReceiptService(IDbRepository db, IBusinessClock clock, IListFilterRepository? methods = null)
         {
             _db = db;
             _clock = clock;
+            _methods = methods;
         }
 
         public async Task<ApiResponse> GetUnpaidInvoicesAsync(string? search, int? locationId, List<int>? allowedLocationIds, int top = 200)
@@ -94,11 +97,16 @@ namespace WorkNest.Application.Services
             if (dto.ReceiptDate.Date > _clock.Today)
                 return BadRequest("Receipt date cannot be in the future.");
 
+            // The methods of dbo.WN_PaymentMethods (as Record Payment), stored by label; the fixed list before PAY_03.
+            var methodOptions = _methods == null ? new List<ListStatusOption>() : await _methods.GetPaymentMethodFormOptionsAsync();
+            var allowedTypes = methodOptions.Count > 0 ? methodOptions.Select(o => o.Label).ToArray() : AllowedPaymentTypes;
             var paymentType = string.IsNullOrWhiteSpace(dto.PaymentType)
                 ? "Cash"
-                : AllowedPaymentTypes.FirstOrDefault(t => string.Equals(t, dto.PaymentType.Trim(), StringComparison.OrdinalIgnoreCase));
+                : methodOptions.FirstOrDefault(o => string.Equals(o.Label, dto.PaymentType.Trim(), StringComparison.OrdinalIgnoreCase)
+                                                 || string.Equals(o.Value, dto.PaymentType.Trim(), StringComparison.OrdinalIgnoreCase))?.Label
+                  ?? AllowedPaymentTypes.FirstOrDefault(t => methodOptions.Count == 0 && string.Equals(t, dto.PaymentType.Trim(), StringComparison.OrdinalIgnoreCase));
             if (paymentType == null)
-                return BadRequest($"Payment type must be one of: {string.Join(", ", AllowedPaymentTypes)}.");
+                return BadRequest($"Payment type must be one of: {string.Join(", ", allowedTypes)}.");
 
             var remarks = string.IsNullOrWhiteSpace(dto.Remarks) ? null : dto.Remarks.Trim();
             if (remarks != null && remarks.Length > MaxTextLength)
