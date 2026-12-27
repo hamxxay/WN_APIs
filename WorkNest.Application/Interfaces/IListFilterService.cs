@@ -17,7 +17,7 @@ namespace WorkNest.Application.Interfaces
         Task<(List<IDictionary<string, object?>> Rows, int Total)> GetPaymentsAsync(int page, int limit, string? search, string? locationIds, int? statusId, ListDateRange paymentDateUtc, string? methodCode = null, bool includeReceipts = false);
         /// <summary>PAY_03: the Payments Method filter's choices (value = WN_PaymentMethods.Code); empty before PAY_03.</summary>
         Task<List<ListStatusOption>> GetPaymentMethodOptionsAsync();
-        /// <summary>The methods a person can pick on a form (Record Payment, Finance → Receipts): active WN_PaymentMethods rows, not 1Bill.</summary>
+        /// <summary>The methods a person can pick on a form (Record Payment, Finance → Receipts): active WN_PaymentMethods rows.</summary>
         Task<List<ListStatusOption>> GetPaymentMethodFormOptionsAsync();
         Task<(List<IDictionary<string, object?>> Rows, int Total)> GetCustomersAsync(int page, int limit, string? search, string? locationIds, bool? isActive, ListDateRange createdUtc);
         Task<List<ListStatusOption>> GetStatusOptionsAsync(string list, DateTime today);

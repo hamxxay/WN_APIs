@@ -115,7 +115,7 @@ namespace WorkNest.API.Controllers
         }
 
         /// <summary>Choices of the Payments list Method filter, [{ value: code, label }] (empty before PAY_03).
-        /// ?form=true: the methods of the Record Payment and Finance → Receipts dropdowns (active, not 1Bill).</summary>
+        /// ?form=true: the methods of the Record Payment and Finance → Receipts dropdowns (active methods).</summary>
         [ReceptionistAllowed]
         [HttpGet("api/payment/methods")]
         [Authorize(Roles = StaffRoles)]

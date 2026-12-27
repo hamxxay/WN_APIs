@@ -102,8 +102,7 @@ namespace WorkNest.Infrastructure.Repositories
                         Value = Convert.ToString(r.TryGetValue("Code", out var v) ? v : null)?.Trim() ?? "",
                         Label = Convert.ToString(r.TryGetValue("Label", out var l) ? l : null)?.Trim() ?? ""
                     })
-                    // 1Bill payments arrive from the 1Bill feed only; nobody records them by hand.
-                    .Where(o => o.Value.Length > 0 && o.Label.Length > 0 && !string.Equals(o.Value, "OneBill", StringComparison.OrdinalIgnoreCase))
+                    .Where(o => o.Value.Length > 0 && o.Label.Length > 0)
                     .ToList();
             }
             catch (Exception) { return new List<ListStatusOption>(); }   // before PAY_03: the forms keep their own list
