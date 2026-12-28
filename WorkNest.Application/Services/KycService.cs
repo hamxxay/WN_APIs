@@ -51,7 +51,10 @@ namespace WorkNest.Application.Services
             int limit,
             string? search,
             IReadOnlyCollection<int>? locationIds,
-            string? status = null)
+            string? status = null,
+            string? callerRole = null,
+            int? callerUserId = null,
+            bool awaitingMe = false)
         {
             // A location-bound caller with no location assigned sees nobody (it used to mean "every location").
             if (locationIds is { Count: 0 }) return (Enumerable.Empty<KycCustomerListItemViewModel>(), 0);
@@ -59,7 +62,19 @@ namespace WorkNest.Application.Services
             IEnumerable<KycCustomerListItemViewModel> rows;
             int total;
             string? statusFilter = KycApprovalRules.NormaliseStatus(status);
-            if (statusFilter != null)
+            bool forManager = Roles.IsSalesManager(callerRole) && callerUserId is > 0;
+            if (awaitingMe && !forManager) return (Enumerable.Empty<KycCustomerListItemViewModel>(), 0);
+            if (awaitingMe)
+            {
+                // Only the customers with documents waiting for this sales manager: read them all, keep those, page here.
+                var waiting = await AwaitingMeRowsAsync(search, locationIds, callerRole, callerUserId);
+                int size = limit < 1 ? 20 : limit;
+                total = waiting.Count;
+                rows = waiting.Where(c => statusFilter == null || string.Equals(c.OverallStatus, statusFilter, StringComparison.OrdinalIgnoreCase))
+                              .Skip((Math.Max(page, 1) - 1) * size).Take(size).ToList();
+                if (statusFilter != null) total = waiting.Count(c => string.Equals(c.OverallStatus, statusFilter, StringComparison.OrdinalIgnoreCase));
+            }
+            else if (statusFilter != null)
             {
                 // The KYC Status is worked out from each row's document counts, after the procedure: read every customer of the
                 // caller's locations, keep the ones with that status and page here, newest first like the procedure.
@@ -100,10 +115,56 @@ namespace WorkNest.Application.Services
                 var (percent, completeness) = EvaluateCustomerCompleteness(customer.Category, activeTypes, docs);
                 customer.CompletenessPercentage = percent;
                 customer.CompletenessStatus = completeness;
+                if (forManager) customer.PendingForYouCount = (await PendingForCallerAsync(docs, callerRole, callerUserId)).Count;
                 resultList.Add(customer);
             }
 
             return (resultList, total);
+        }
+
+        public async Task<int> CountAwaitingMeAsync(IReadOnlyCollection<int>? locationIds, string? callerRole, int? callerUserId)
+        {
+            if (!Roles.IsSalesManager(callerRole) || callerUserId is not > 0 || locationIds is { Count: 0 }) return 0;
+            return (await AwaitingMeRowsAsync(null, locationIds, callerRole, callerUserId)).Count;
+        }
+
+        public async Task<(bool Success, string Message, int Verified)> VerifyCustomerPendingAsync(int customerId, int userId, string userRole, IReadOnlyCollection<int>? locationIds)
+        {
+            if (!Roles.IsAdminRole(userRole) && !Roles.IsSalesManager(userRole)) return (false, KycApprovalRules.NotYourExecutive, 0);
+            if (!await ReachesCustomerAsync(customerId, locationIds))
+                return (false, "Access denied: the customer is outside your assigned location.", 0);
+            var docs = (await _db.GetCustomerKycDocumentsDbAsync(customerId, includeInactive: false)).ToList();
+            var ids = await PendingForCallerAsync(docs, userRole, userId);
+            if (ids.Count == 0) return (false, "No documents are waiting for your verification.", 0);
+            int verified = 0;
+            foreach (var id in ids)
+            {
+                var (ok, _) = await VerifyOrRejectDocumentAsync(id, KycDocumentStatus.Verified, null, userId, userRole, locationIds);
+                if (ok) verified++;
+            }
+            return verified == 0
+                ? (false, "No document could be verified.", 0)
+                : (true, verified == 1 ? "1 document verified." : $"{verified} documents verified.", verified);
+        }
+
+        /// <summary>The pending documents (of these) that the caller may verify.</summary>
+        private async Task<List<int>> PendingForCallerAsync(List<CustomerKYCDocument> docs, string? callerRole, int? callerUserId) =>
+            await VerifiableDocumentIdsAsync(docs.Where(d => d.IsActive && d.Status == KycDocumentStatus.Pending).ToList(), callerRole, callerUserId);
+
+        /// <summary>Every customer of the caller's locations with at least one document waiting for this sales manager, newest first.</summary>
+        private async Task<List<KycCustomerListItemViewModel>> AwaitingMeRowsAsync(string? search, IReadOnlyCollection<int>? locationIds, string? callerRole, int? callerUserId)
+        {
+            var all = new Dictionary<int, KycCustomerListItemViewModel>();
+            foreach (var locationId in locationIds == null ? new int?[] { null } : locationIds.Distinct().Select(l => (int?)l))
+                foreach (var row in (await _db.GetCustomersKycListDbAsync(1, int.MaxValue, search, locationId)).Rows)
+                    all.TryAdd(row.Id, row);
+            var waiting = new List<KycCustomerListItemViewModel>();
+            foreach (var c in all.Values.Where(c => c.PendingDocsCount > 0).OrderByDescending(c => c.Id))
+            {
+                var docs = (await _db.GetCustomerKycDocumentsDbAsync(c.Id, includeInactive: false)).ToList();
+                if ((await PendingForCallerAsync(docs, callerRole, callerUserId)).Count > 0) waiting.Add(c);
+            }
+            return waiting;
         }
 
         public async Task<CustomerKycPageViewModel?> GetCustomerKycPortalAsync(

@@ -53,6 +53,8 @@ namespace WorkNest.Application.DTOs.Kyc
         public string OverallStatus { get; set; } = "Pending";
         public string OverallBadgeClass { get; set; } = "badge-secondary";
         public DateTime CreatedAt { get; set; }
+        /// <summary>Sales manager: the customer's pending documents uploaded by their own sales executives (theirs to verify). 0 for others.</summary>
+        public int PendingForYouCount { get; set; }
     }
 
     public class KycDocumentTypeDropdownOption

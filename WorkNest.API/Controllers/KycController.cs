@@ -55,10 +55,27 @@ namespace WorkNest.API.Controllers
             [FromQuery] int page = 1,
             [FromQuery] int limit = 20,
             [FromQuery] string? search = null,
-            [FromQuery] string? status = null)
+            [FromQuery] string? status = null,
+            [FromQuery] bool awaitingMe = false)
         {
-            var (items, total) = await _kycService.GetCustomerKycListAsync(page, limit, search, Scope(), status);
+            var (items, total) = await _kycService.GetCustomerKycListAsync(page, limit, search, Scope(), status,
+                GetCurrentUserRole(), await CurrentUserIdAsync(), awaitingMe);
             return Ok(new { items, total, page, limit });
+        }
+
+        /// <summary>Sales manager: how many customers have KYC documents waiting for their verification (the KYC Portal alert).</summary>
+        [HttpGet("awaiting-me/count")]
+        public async Task<IActionResult> AwaitingMeCount() =>
+            Ok(new { count = await _kycService.CountAwaitingMeAsync(Scope(), GetCurrentUserRole(), await CurrentUserIdAsync()) });
+
+        /// <summary>Verify every pending document of a customer that the caller may decide (the list row's Verify button).</summary>
+        [HttpPost("verify-customer/{customerId:int}")]
+        [Authorize(Policy = "KycVerifyPolicy")]
+        public async Task<IActionResult> VerifyCustomer(int customerId)
+        {
+            if (await CurrentUserIdAsync() is not int userId) return UnknownUser();
+            var (success, message, verified) = await _kycService.VerifyCustomerPendingAsync(customerId, userId, GetCurrentUserRole(), Scope());
+            return success ? Ok(new { success = true, message, verified }) : BadRequest(new { success = false, message });
         }
 
         /// <summary>
