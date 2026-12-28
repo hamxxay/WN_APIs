@@ -5,12 +5,11 @@ using WorkNest.Application.Interfaces;
 namespace WorkNest.Application.Services
 {
     /// <summary>
-    /// Customer attendance. People = the customer's employees (WN_BookingAttendants of the customer, machine id from
-    /// WN_HIK_PersonMap) plus (ATT_02, WN_Attendance_GetPeople) the people enrolled directly on the machines of the
-    /// customer's own rooms and the account holder (negative PersonId = machine-only person); never anyone else; machines = the room machines of the customer's booked rooms, matched exactly as the fingerprint
-    /// enrolment does (<see cref="HikEnrollmentService.RoomMachines"/>: at the booking's location, not Entrance, Code
-    /// matching the room), each counting only for the dates its booking covers. Shared space / meeting rooms have no
-    /// room machine and are skipped. Days come from <see cref="AttendanceCalculator"/>.
+    /// Attendance per booking (ATT_05). People = the employees on the booking's rooms (WN_BookingAttendants) plus the
+    /// booking's owner, never anyone else; machines = the room machines of those rooms, matched exactly as the
+    /// fingerprint enrolment does (<see cref="HikEnrollmentService.RoomMachines"/>: at the booking's location, not
+    /// Entrance, Code matching the room), each counting only for the dates its booking covers. Shared space / meeting
+    /// rooms have no room machine and are skipped. Days come from <see cref="AttendanceCalculator"/>.
     /// </summary>
     public class AttendanceService : IAttendanceService
     {
@@ -37,9 +36,45 @@ namespace WorkNest.Application.Services
         {
             var c = await _repo.SetEnabledAsync(customerId, enabled, by);
             if (c == null) return AttendanceOutcome.Fail(404, "Customer not found.");
-            return AttendanceOutcome.Ok(new AttendanceStatusDto { Enabled = c.Enabled, CustomerId = c.CustomerId, CustomerName = c.CustomerName },
-                c.Enabled ? "Attendance turned on." : "Attendance turned off.");
+            if (enabled && !c.Enabled) return AttendanceOutcome.Fail(400, "This customer has no current booking to turn attendance on for.");
+            return AttendanceOutcome.Ok(new AttendanceStatusDto
+            {
+                Enabled = c.Enabled, CustomerId = c.CustomerId, CustomerName = c.CustomerName,
+                Bookings = await GetCustomerBookingsAsync(customerId)
+            }, c.Enabled ? "Attendance turned on." : "Attendance turned off.");
         }
+
+        public async Task<List<AttendanceBookingDto>> GetMyBookingsAsync(int userId) =>
+            (await _repo.GetMyBookingsAsync(userId)).Select(ToDto).ToList();
+
+        public async Task<List<AttendanceBookingDto>> GetCustomerBookingsAsync(int customerId) =>
+            (await _repo.GetBookingsAsync(customerId, null)).Select(ToDto).ToList();
+
+        public async Task<AttendanceOutcome> GetBookingAttendanceAsync(int bookingId)
+        {
+            var b = (await _repo.GetBookingsAsync(null, bookingId)).FirstOrDefault();
+            return b == null ? AttendanceOutcome.Fail(404, "Booking not found.") : AttendanceOutcome.Ok(ToSwitch(b));
+        }
+
+        public async Task<AttendanceOutcome> SetBookingEnabledAsync(int bookingId, bool enabled, string? by)
+        {
+            var b = await _repo.SetBookingEnabledAsync(bookingId, enabled, by);
+            return b == null
+                ? AttendanceOutcome.Fail(404, "Booking not found.")
+                : AttendanceOutcome.Ok(ToSwitch(b), b.Enabled ? "Attendance turned on." : "Attendance turned off.");
+        }
+
+        private static AttendanceBookingDto ToDto(AttendanceBookingRow b) => new()
+        {
+            BookingId = b.BookingId,
+            Title = b.Title,
+            From = b.From is DateTime f ? AttendanceCalculator.Date(f) : null,
+            To = b.To is DateTime t ? AttendanceCalculator.Date(t) : null,
+            Enabled = b.Enabled
+        };
+
+        private static BookingAttendanceDto ToSwitch(AttendanceBookingRow b) =>
+            new() { BookingId = b.BookingId, Enabled = b.Enabled, EnabledOn = b.EnabledOn, EnabledBy = b.EnabledBy };
 
         public async Task<List<AttendanceCustomerDto>> GetCustomersAsync(IReadOnlyCollection<int>? locationIds) =>
             (await _repo.GetCustomersAsync(locationIds))
@@ -48,7 +83,7 @@ namespace WorkNest.Application.Services
 
         // ---- Report ----
 
-        public async Task<AttendanceOutcome> GetReportAsync(AttendanceCustomerRow customer, string? fromText, string? toText, int? personId)
+        public async Task<AttendanceOutcome> GetReportAsync(AttendanceCustomerRow customer, string? fromText, string? toText, int? personId, int? bookingId = null)
         {
             var today = _clock.Today;
             DateTime from, to;
@@ -68,7 +103,7 @@ namespace WorkNest.Application.Services
                 To = AttendanceCalculator.Date(to)
             };
 
-            var (people, assignments) = await GetOwnPeopleAsync(customer.CustomerId);
+            var (people, assignments) = await _repo.GetPeopleAsync(customer.CustomerId, bookingId);
             people = DedupeByMachine(people);
             if (personId != null && personId != 0) people = people.Where(p => p.PersonId == personId).ToList();
             var periods = assignments.ToLookup(a => a.PersonId);
@@ -84,7 +119,7 @@ namespace WorkNest.Application.Services
             // Scans of the window days around the range (a shift day starts up to 4 h before / ends 20 h after its start).
             var scanFrom = from.AddDays(-1);
             var scanTo = to.AddDays(2);
-            var deviceRooms = await DeviceRoomsAsync(customer.CustomerId, scanFrom, scanTo);
+            var deviceRooms = await DeviceRoomsAsync(customer.CustomerId, scanFrom, scanTo, bookingId);
             var employeeNos = people.Where(p => !string.IsNullOrWhiteSpace(p.MachineId)).Select(p => p.MachineId!.Trim()).Distinct().ToList();
             var scans = deviceRooms.Count > 0 && employeeNos.Count > 0
                 ? await _repo.GetScansAsync(deviceRooms.Keys.ToList(), employeeNos, scanFrom, scanTo)
@@ -124,27 +159,6 @@ namespace WorkNest.Application.Services
             return AttendanceOutcome.Ok(report);
         }
 
-        /// <summary>The customer's people, reduced to its own: booked attendants and the account holder (the other "machine people" ATT_02 finds on the room machines are not shown).</summary>
-        private async Task<(List<AttendancePersonRow> People, List<AttendanceAssignmentRow> Assignments)> GetOwnPeopleAsync(int customerId)
-        {
-            var (people, assignments) = await _repo.GetPeopleAsync(customerId);
-            var keys = await _repo.GetOwnPeopleKeysAsync(customerId);
-            if (keys == null) return (people, assignments);
-            var own = FilterOwnPeople(people, keys.AttendantPersonIds, keys.HolderIdNumber);
-            var ownIds = own.Select(p => p.PersonId).ToHashSet();
-            return (own, assignments.Where(a => ownIds.Contains(a.PersonId)).ToList());
-        }
-
-        private static string IdKey(string? id) => new string((id ?? "").Where(ch => ch != '-' && !char.IsWhiteSpace(ch)).ToArray());
-
-        /// <summary>Keeps booked attendants (their PersonId is in <paramref name="attendantIds"/>) and the account holder (id number equal to the customer's CNIC / passport, as ATT_02 matches it); drops other machine people.</summary>
-        public static List<AttendancePersonRow> FilterOwnPeople(IEnumerable<AttendancePersonRow> people, ISet<int> attendantIds, string? holderIdNumber)
-        {
-            var holder = IdKey(holderIdNumber);
-            var holderOk = holder.Length >= 5 && holder.Any(ch => ch is >= '1' and <= '9');
-            return people.Where(p => attendantIds.Contains(p.PersonId) || (holderOk && IdKey(p.IdNumber) == holder)).ToList();
-        }
-
         /// <summary>One row per machine id (the same machine id must not count twice): the person with a WN_Persons row (PersonId &gt; 0) wins.</summary>
         public static List<AttendancePersonRow> DedupeByMachine(IEnumerable<AttendancePersonRow> people)
         {
@@ -161,9 +175,9 @@ namespace WorkNest.Application.Services
         }
 
         /// <summary>Room machine id -> the customer's rooms on it (with their booked dates).</summary>
-        private async Task<Dictionary<int, List<AttendanceRoomRow>>> DeviceRoomsAsync(int customerId, DateTime from, DateTime to)
+        private async Task<Dictionary<int, List<AttendanceRoomRow>>> DeviceRoomsAsync(int customerId, DateTime from, DateTime to, int? bookingId)
         {
-            var rooms = (await _repo.GetRoomsAsync(customerId, from, to))
+            var rooms = (await _repo.GetRoomsAsync(customerId, from, to, bookingId))
                 .Where(r => !NoRoomMachineCategories.Contains((r.CategoryCode ?? "").Replace(" ", "")))
                 .ToList();
             var map = new Dictionary<int, List<AttendanceRoomRow>>();
@@ -190,9 +204,9 @@ namespace WorkNest.Application.Services
 
         // ---- Employees ----
 
-        public async Task<List<AttendanceEmployeeDto>> GetEmployeesAsync(int customerId)
+        public async Task<List<AttendanceEmployeeDto>> GetEmployeesAsync(int customerId, int? bookingId = null)
         {
-            var (people, assignments) = await GetOwnPeopleAsync(customerId);
+            var (people, assignments) = await _repo.GetPeopleAsync(customerId, bookingId);
             var (shifts, ownShift) = await _repo.GetShiftsAsync(customerId);
             return BuildEmployees(people, assignments, shifts, ownShift, _clock.Today);
         }
@@ -241,7 +255,7 @@ namespace WorkNest.Application.Services
         public async Task<List<AttendanceShiftDto>> GetShiftsAsync(int customerId)
         {
             var (shifts, ownShift) = await _repo.GetShiftsAsync(customerId);
-            var (people, assignments) = await GetOwnPeopleAsync(customerId);
+            var (people, assignments) = await _repo.GetPeopleAsync(customerId);
             var active = BuildEmployees(people, assignments, shifts, ownShift, _clock.Today).Where(e => e.Active).ToList();
             var defaultId = shifts.FirstOrDefault(s => s.IsDefault)?.Id;
             return shifts.Select(s => new AttendanceShiftDto

@@ -72,11 +72,60 @@ namespace WorkNest.Infrastructure.Repositories
 
         // ---- People, rooms, scans ----
 
-        public Task<(List<AttendancePersonRow> People, List<AttendanceAssignmentRow> Assignments)> GetPeopleAsync(int customerId) =>
+        public Task<List<AttendanceBookingRow>> GetMyBookingsAsync(int userId) =>
+            Run(async c =>
+            {
+                await using var cmd = SP("dbo.WN_Attendance_GetMyBookings", c);
+                cmd.Parameters.Add("@UserId", SqlDbType.Int).Value = userId;
+                return await ReadBookingsAsync(cmd);
+            });
+
+        public Task<List<AttendanceBookingRow>> GetBookingsAsync(int? customerId, int? bookingId) =>
+            Run(async c =>
+            {
+                await using var cmd = SP("dbo.WN_Attendance_GetBookings", c);
+                cmd.Parameters.Add("@CustomerId", SqlDbType.Int).Value = (object?)customerId ?? DBNull.Value;
+                cmd.Parameters.Add("@BookingId", SqlDbType.Int).Value = (object?)bookingId ?? DBNull.Value;
+                return await ReadBookingsAsync(cmd);
+            });
+
+        public Task<AttendanceBookingRow?> SetBookingEnabledAsync(int bookingId, bool enabled, string? by) =>
+            Run(async c =>
+            {
+                await using var cmd = SP("dbo.WN_Attendance_SetBookingEnabled", c);
+                cmd.Parameters.Add("@BookingId", SqlDbType.Int).Value = bookingId;
+                cmd.Parameters.Add("@Enabled", SqlDbType.Bit).Value = enabled;
+                cmd.Parameters.Add("@By", SqlDbType.NVarChar, 256).Value = (object?)by ?? DBNull.Value;
+                return (await ReadBookingsAsync(cmd)).FirstOrDefault();
+            });
+
+        private static async Task<List<AttendanceBookingRow>> ReadBookingsAsync(SqlCommand cmd)
+        {
+            var list = new List<AttendanceBookingRow>();
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync())
+            {
+                list.Add(new AttendanceBookingRow
+                {
+                    BookingId = Int(r, "BookingId") ?? 0,
+                    CustomerId = Int(r, "CustomerId") ?? 0,
+                    Title = Str(r, "Title") ?? "",
+                    From = Date(r, "FromDate"),
+                    To = Date(r, "ToDate"),
+                    Enabled = Bool(r, "AttendanceEnabled"),
+                    EnabledOn = Date(r, "AttendanceEnabledOn") is DateTime on ? DateTime.SpecifyKind(on, DateTimeKind.Utc) : null,
+                    EnabledBy = Str(r, "AttendanceEnabledBy")
+                });
+            }
+            return list;
+        }
+
+        public Task<(List<AttendancePersonRow> People, List<AttendanceAssignmentRow> Assignments)> GetPeopleAsync(int customerId, int? bookingId = null) =>
             Run(async c =>
             {
                 await using var cmd = SP("dbo.WN_Attendance_GetPeople", c);
                 cmd.Parameters.Add("@CustomerId", SqlDbType.Int).Value = customerId;
+                cmd.Parameters.Add("@BookingId", SqlDbType.Int).Value = (object?)bookingId ?? DBNull.Value;
                 var people = new List<AttendancePersonRow>();
                 var assignments = new List<AttendanceAssignmentRow>();
                 await using var r = await cmd.ExecuteReaderAsync();
@@ -110,29 +159,6 @@ namespace WorkNest.Infrastructure.Repositories
                 return (people, assignments);
             });
 
-        public async Task<AttendanceOwnPeopleKeys?> GetOwnPeopleKeysAsync(int customerId)
-        {
-            try
-            {
-                await using var c = new SqlConnection(_connectionString);
-                await c.OpenAsync();
-                await using var cmd = new SqlCommand("dbo.WN_Attendance_GetOwnPeopleKeys", c) { CommandType = CommandType.StoredProcedure };
-                cmd.Parameters.Add("@CustomerId", SqlDbType.Int).Value = customerId;
-                var keys = new AttendanceOwnPeopleKeys();
-                await using var r = await cmd.ExecuteReaderAsync();
-                while (await r.ReadAsync())
-                {
-                    if (r[0] is not DBNull) keys.AttendantPersonIds.Add(Convert.ToInt32(r[0]));
-                    else if (r[1] is not DBNull) keys.HolderIdNumber = Convert.ToString(r[1]);
-                }
-                return keys;
-            }
-            catch (SqlException)
-            {
-                return null; // cannot tell: the people list stays as the procedure returned it
-            }
-        }
-
         public async Task<Dictionary<string, string>> GetEmployeeNamesAsync(IReadOnlyCollection<string> employeeNos)
         {
             // Names for machine ids, in this order: the machine rosters (WN_HIK_Users), the dashboard's persons
@@ -162,13 +188,14 @@ namespace WorkNest.Infrastructure.Repositories
             return names;
         }
 
-        public Task<List<AttendanceRoomRow>> GetRoomsAsync(int customerId, DateTime? from, DateTime? to) =>
+        public Task<List<AttendanceRoomRow>> GetRoomsAsync(int customerId, DateTime? from, DateTime? to, int? bookingId = null) =>
             Run(async c =>
             {
                 await using var cmd = SP("dbo.WN_Attendance_GetRooms", c);
                 cmd.Parameters.Add("@CustomerId", SqlDbType.Int).Value = customerId;
                 cmd.Parameters.Add("@From", SqlDbType.Date).Value = (object?)from?.Date ?? DBNull.Value;
                 cmd.Parameters.Add("@To", SqlDbType.Date).Value = (object?)to?.Date ?? DBNull.Value;
+                cmd.Parameters.Add("@BookingId", SqlDbType.Int).Value = (object?)bookingId ?? DBNull.Value;
                 var list = new List<AttendanceRoomRow>();
                 await using var r = await cmd.ExecuteReaderAsync();
                 while (await r.ReadAsync())

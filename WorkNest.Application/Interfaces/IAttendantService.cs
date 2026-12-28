@@ -12,7 +12,7 @@ namespace WorkNest.Application.Interfaces
         Task UpdateAttendantAsync(int personId, UpdateAttendantRequest request);
         Task<IEnumerable<IDictionary<string, object?>>> GetCustomerAttendantsAsync(int customerId);
         Task<IEnumerable<BookingAttendantDetailDto>> GetBookingAttendantsAsync(int bookingDetailId);
-        Task<AttendantCapacityCheckDto> CheckCapacityBeforeAssignAsync(int bookingDetailId);
+        Task<AttendantCapacityCheckDto> CheckCapacityBeforeAssignAsync(int bookingDetailId, int? personId = null);
         Task<IDictionary<string, object?>> AssignAttendantToBookingAsync(AssignBookingAttendantRequest request, bool allowOverCapacity = true);
 
         // Over-capacity requests: a sales executive asks to add a person to a full room; an admin approves or rejects.

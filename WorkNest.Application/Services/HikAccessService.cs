@@ -25,8 +25,12 @@ namespace WorkNest.Application.Services
 
         private readonly IBusinessClock _clock;
 
-        public HikAccessService(IDbRepository db, IBusinessClock clock)
+        /// <summary>Unlock lines for "who opened the door" (null in tests that don't need them).</summary>
+        private readonly IDoorControlRepository? _unlocks;
+
+        public HikAccessService(IDbRepository db, IBusinessClock clock, IDoorControlRepository? unlocks = null)
         {
+            _unlocks = unlocks;
             _db = db;
             _clock = clock;
         }
@@ -63,7 +67,7 @@ namespace WorkNest.Application.Services
 
             var hourly = Hourly(analyticsTask.Result[0]);
             var (peakLabel, peakCount) = Peak(hourly);
-            var recent = recentTask.Result.Select(MapEvent).ToList();
+            var recent = await MapEventsAsync(recentTask.Result);
 
             return new HikAccessDashboardDto
             {
@@ -82,7 +86,31 @@ namespace WorkNest.Application.Services
         public async Task<IEnumerable<HikAccessEventDto>> GetEventsAsync(DateTime? from, DateTime? to, int? deviceId, string? employeeNo, string? name, int limit = 500, IReadOnlyCollection<int>? locationIds = null)
         {
             var rows = await _db.GetHikAccessEventsDbAsync(from, to, deviceId, employeeNo, name, Math.Clamp(limit, 1, 2000), locationIds);
-            return rows.Select(MapEvent).ToList();
+            return await MapEventsAsync(rows);
+        }
+
+        /// <summary>Maps the events and, with one query over their time span, names who unlocked the anonymous openings.</summary>
+        private async Task<List<HikAccessEventDto>> MapEventsAsync(IEnumerable<IDictionary<string, object?>> rows)
+        {
+            var events = rows.Select(MapEvent).ToList();
+            if (_unlocks == null) return events;
+
+            var openings = events
+                .Where(DoorUnlockAttribution.IsAnonymousOpening)
+                .Select(e => (Event: e, At: DateTime.TryParse(e.Time, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var at) ? at : (DateTime?)null))
+                .Where(x => x.At != null)
+                .Select(x => (x.Event, At: x.At!.Value))
+                .ToList();
+            if (openings.Count == 0) return events;
+
+            try
+            {
+                var unlocks = await _unlocks.GetUnlocksAsync(
+                    openings.Min(o => o.At) - DoorUnlockAttribution.Window, openings.Max(o => o.At) + DoorUnlockAttribution.Window);
+                DoorUnlockAttribution.Attach(openings, unlocks);
+            }
+            catch (DoorControlNotInstalledException) { /* DOOR_01 not run yet: the events show without a name */ }
+            return events;
         }
 
         public async Task<IEnumerable<HikSyncActivityDto>> GetSyncActivityAsync(int limit = 200, IReadOnlyCollection<int>? locationIds = null)
@@ -100,6 +128,7 @@ namespace WorkNest.Application.Services
                 Action = Str(r, "action"),
                 Ok = Bool(r, "ok"),
                 Detail = Str(r, "detail"),
+                UnlockedBy = DoorUnlockAttribution.Parse(Str(r, "action"), Str(r, "detail")),
                 Time = Time(r, "ts"),
                 EmployeeName = Str(r, "employee_name"),
                 DeviceName = Str(r, "device_name")

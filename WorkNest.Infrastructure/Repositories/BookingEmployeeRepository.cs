@@ -280,6 +280,43 @@ namespace WorkNest.Infrastructure.Repositories
         private static DateTime? JDate(JsonElement? j, string name) =>
             JStr(j, name) is { } s && DateTime.TryParse(s, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d) ? d : null;
 
+        public async Task<BookingOwnerRow?> GetOwnerAsync(int? bookingId, int? bookingDetailId)
+        {
+            try
+            {
+                return await Run(async c =>
+                {
+                    await using var cmd = SP("dbo.WN_BookingEmployees_GetOwner", c);
+                    cmd.Parameters.Add("@BookingId", SqlDbType.Int).Value = (object?)bookingId ?? DBNull.Value;
+                    cmd.Parameters.Add("@BookingDetailId", SqlDbType.Int).Value = (object?)bookingDetailId ?? DBNull.Value;
+                    await using var r = await cmd.ExecuteReaderAsync();
+                    if (!await r.ReadAsync()) return (BookingOwnerRow?)null;
+                    return new BookingOwnerRow
+                    {
+                        BookingId = Int(r, "BookingId") ?? 0,
+                        CustomerId = Int(r, "CustomerId") ?? 0,
+                        Name = Str(r, "Name") ?? "",
+                        Email = Str(r, "Email") ?? "",
+                        Cnic = Str(r, "Cnic") ?? "",
+                        PersonId = Int(r, "PersonId"),
+                        MachineId = Str(r, "MachineID")
+                    };
+                });
+            }
+            catch (BookingEmployeesNotInstalledException) { return null; } // ATT_05 not run: seats as before
+        }
+
+        public Task<(string Result, int? PersonId)> EnsureOwnerAsync(int? bookingId, int bookingDetailId) =>
+            Run(async c =>
+            {
+                await using var cmd = SP("dbo.WN_BookingEmployees_EnsureOwner", c);
+                cmd.Parameters.Add("@BookingId", SqlDbType.Int).Value = (object?)bookingId ?? DBNull.Value;
+                cmd.Parameters.Add("@BookingDetailId", SqlDbType.Int).Value = bookingDetailId;
+                await using var r = await cmd.ExecuteReaderAsync();
+                if (!await r.ReadAsync()) return ("error", (int?)null);
+                return (Str(r, "Result") ?? "error", Int(r, "PersonId"));
+            });
+
         public Task ReopenAsync(int requestId) =>
             Run(async c =>
             {

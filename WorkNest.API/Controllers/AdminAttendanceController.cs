@@ -10,7 +10,7 @@ namespace WorkNest.API.Controllers
 {
     /// <summary>
     /// Staff view of customer attendance (CMS customer detail > Attendance, Reports > Attendance): read-only, also for
-    /// customers with attendance off. Only admins / super admins turn attendance on or off. Location-bound staff see
+    /// customers with attendance off. Admins / super admins / sales executives turn attendance on or off per booking. Location-bound staff see
     /// only customers of their own locations (others answer 404). Before the ATT_01 database update: 503.
     /// </summary>
     [ApiController]
@@ -24,6 +24,8 @@ namespace WorkNest.API.Controllers
             "admin,Admin,super_admin,SuperAdmin,receptionist,Receptionist,sales_executive,SalesExecutive,sales_manager,ceo";
         // Who may switch a customer's attendance on/off (location-bound staff only for their locations' customers).
         private const string AdminRoles = "admin,Admin,super_admin,SuperAdmin,sales_executive,SalesExecutive";
+
+        private const string SwitchReadRoles = AdminRoles + ",receptionist,Receptionist";
 
         private readonly IAttendanceService _attendance;
 
@@ -55,17 +57,51 @@ namespace WorkNest.API.Controllers
             });
 
         [ReceptionistAllowed]
+        [HttpGet("api/admin/bookings/{bookingId:int}/attendance")]
+        [Authorize(Roles = SwitchReadRoles)]
+        [RecordScope(RecordKind.Booking, "bookingId")]
+        public Task<IActionResult> GetBooking(int bookingId) =>
+            AttendanceController.Guarded(async () => AttendanceController.ToResult(await _attendance.GetBookingAttendanceAsync(bookingId)));
+
+        [HttpPut("api/admin/bookings/{bookingId:int}/attendance")]
+        [Authorize(Roles = AdminRoles)]
+        [RecordScope(RecordKind.Booking, "bookingId")]
+        public Task<IActionResult> SetBooking(int bookingId, [FromBody] AttendanceEnableInput? input) =>
+            AttendanceController.Guarded(async () =>
+            {
+                if (input == null) return BadRequest(ApiResponse.Fail("enabled is required."));
+                return AttendanceController.ToResult(await _attendance.SetBookingEnabledAsync(bookingId, input.Enabled, User.GetEmail()));
+            });
+
+        /// <summary>The customer's status with every booking and its switch (receptionist too, also when all are off).</summary>
+        [ReceptionistAllowed]
+        [HttpGet("api/admin/customers/{customerId:int}/attendance")]
+        public Task<IActionResult> Bookings(int customerId) =>
+            AttendanceController.Guarded(async () =>
+            {
+                var customer = customerId > 0 ? await _attendance.GetCustomerAsync(customerId) : null;
+                return customer == null
+                    ? NotFound(ApiResponse.Fail("Customer not found."))
+                    : Ok(ApiResponse.Ok(await StatusOfAsync(customer)));
+            });
+
+        [ReceptionistAllowed]
         [HttpGet("api/admin/customers/{customerId:int}/attendance/status")]
         public Task<IActionResult> Status(int customerId) =>
-            ForCustomer(customerId, c => Task.FromResult(AttendanceOutcome.Ok(
-                new AttendanceStatusDto { Enabled = c.Enabled, CustomerId = c.CustomerId, CustomerName = c.CustomerName })));
+            ForCustomer(customerId, async c => AttendanceOutcome.Ok(await StatusOfAsync(c)));
+
+        private async Task<AttendanceStatusDto> StatusOfAsync(AttendanceCustomerRow c) => new()
+        {
+            Enabled = c.Enabled, CustomerId = c.CustomerId, CustomerName = c.CustomerName,
+            Bookings = await _attendance.GetCustomerBookingsAsync(c.CustomerId)
+        };
 
         /// <summary>The customer's daily report (also when attendance is off), same parameters as the customer's own.</summary>
         [ReceptionistAllowed]
         [HttpGet("api/admin/attendance/report")]
         [RecordScope(RecordKind.Customer, "customerId", FromQuery = true)]
-        public Task<IActionResult> Report([FromQuery] int customerId, [FromQuery] string? from, [FromQuery] string? to, [FromQuery] int? personId) =>
-            ForCustomer(customerId, c => _attendance.GetReportAsync(c, from, to, personId));
+        public Task<IActionResult> Report([FromQuery] int customerId, [FromQuery] string? from, [FromQuery] string? to, [FromQuery] int? personId, [FromQuery] int? bookingId = null) =>
+            ForCustomer(customerId, c => _attendance.GetReportAsync(c, from, to, personId, bookingId));
 
         [ReceptionistAllowed]
         [HttpGet("api/admin/customers/{customerId:int}/attendance/shifts")]
@@ -80,8 +116,8 @@ namespace WorkNest.API.Controllers
 
         [ReceptionistAllowed]
         [HttpGet("api/admin/customers/{customerId:int}/attendance/employees")]
-        public Task<IActionResult> Employees(int customerId) =>
-            ForCustomer(customerId, async c => AttendanceOutcome.Ok(await _attendance.GetEmployeesAsync(c.CustomerId)));
+        public Task<IActionResult> Employees(int customerId, [FromQuery] int? bookingId = null) =>
+            ForCustomer(customerId, async c => AttendanceOutcome.Ok(await _attendance.GetEmployeesAsync(c.CustomerId, bookingId)));
 
         private Task<IActionResult> ForCustomer(int customerId, Func<AttendanceCustomerRow, Task<AttendanceOutcome>> action) =>
             AttendanceController.Guarded(async () =>

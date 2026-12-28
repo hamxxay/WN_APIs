@@ -66,6 +66,9 @@ namespace WorkNest.Application.DTOs.Attendant
         /// <summary>Plain words why not (null when CanEnroll).</summary>
         public string? EnrollBlockedReason { get; set; }
         public List<BookingEmployeeDto> Employees { get; set; } = new();
+        /// <summary>The booking's owner: takes one seat per booking (included in Used; on a several-room booking in the
+        /// room with the lowest BookingDetailId), never listed in Employees.</summary>
+        public BookingOwnerDto? Owner { get; set; }
         public List<SavedEmployeeDto> SavedEmployees { get; set; } = new();
         /// <summary>Several-room booking with 2+ active rooms: the room (BookingDetailId) this list is for; else left out.</summary>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -102,6 +105,28 @@ namespace WorkNest.Application.DTOs.Attendant
         /// <summary>"customer" or "staff".</summary>
         public string AddedBy { get; set; } = "staff";
         public BookingEmployeeAccessDto Access { get; set; } = new();
+    }
+
+    public class BookingOwnerDto
+    {
+        /// <summary>Null until the owner has a person record (first fingerprint / face).</summary>
+        public int? PersonId { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string Email { get; set; } = string.Empty;
+        public string Cnic { get; set; } = string.Empty;
+        public BookingEmployeeAccessDto Access { get; set; } = new();
+    }
+
+    /// <summary>A row of dbo.WN_BookingEmployees_GetOwner (ATT_05).</summary>
+    public class BookingOwnerRow
+    {
+        public int BookingId { get; set; }
+        public int CustomerId { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string Email { get; set; } = string.Empty;
+        public string Cnic { get; set; } = string.Empty;
+        public int? PersonId { get; set; }
+        public string? MachineId { get; set; }
     }
 
     /// <summary>What WorkNest staff have enrolled on the machines so far (all false while pending).</summary>

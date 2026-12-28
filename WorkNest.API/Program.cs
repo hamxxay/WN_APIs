@@ -340,6 +340,8 @@ try
     builder.Services.AddScoped<IBillingSettingsRepository, WorkNest.Infrastructure.Repositories.BillingSettingsRepository>();   // billing settings: the combined-invoice switch (2.8)
     builder.Services.AddScoped<WorkNest.Application.Services.CombinedInvoices.ICombinedInvoiceForecaster, WorkNest.Application.Services.CombinedInvoices.CombinedInvoiceForecaster>();   // combined invoices: the forecast for staff (3.1)
     builder.Services.AddScoped<WorkNest.Application.Services.CombinedInvoices.ICombinedInvoicePreviewer, WorkNest.Application.Services.CombinedInvoices.CombinedInvoicePreviewer>();   // combined invoices: the super admin preview of a month
+    builder.Services.AddScoped<WorkNest.API.Services.ICombinedInvoiceDraftReader, WorkNest.API.Services.CombinedInvoiceDraftReader>();   // combined invoices: the draft PDF's reads
+    builder.Services.AddScoped<WorkNest.API.Services.ICombinedInvoiceDraft, WorkNest.API.Services.CombinedInvoiceDraft>();   // combined invoices: draft PDF for the preview page (read only)
     builder.Services.AddScoped<IBookingScheduleService, WorkNest.Application.Services.BookingSchedules.BookingScheduleService>();
     builder.Services.AddScoped<IAgreementService, AgreementService>();
     // "View and sign your agreement" links (2 days, no login): signed with a key derived from the JWT secret.
@@ -359,6 +361,10 @@ try
     builder.Services.AddScoped<IHikStaffService, HikEnrollmentService>();
     builder.Services.AddScoped<IHikAccessSuspensionService, HikEnrollmentService>();
     builder.Services.AddScoped<IHikMobileDoorService, HikEnrollmentService>();
+    // Super admin Door control (DOOR_01).
+    builder.Services.AddSingleton<IDoorControlRepository, WorkNest.Infrastructure.Repositories.DoorControlRepository>();
+    builder.Services.AddSingleton(new WorkNest.Application.Services.DoorUnlockThrottle());
+    builder.Services.AddScoped<IDoorControlService, WorkNest.Application.Services.DoorControlService>();
     builder.Services.AddScoped<IChallanService, ChallanService>();
     builder.Services.AddScoped<IOrderStatusService, OrderStatusService>();
     builder.Services.AddScoped<IHikAccessService, HikAccessService>();

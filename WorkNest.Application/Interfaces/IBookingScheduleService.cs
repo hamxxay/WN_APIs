@@ -71,6 +71,14 @@ namespace WorkNest.Application.Interfaces
         /// <summary>The next un-invoiced row of a booking that has rows (null when none / no table). <paramref name="hasSchedule"/> tells "no more months" from "no table".</summary>
         Task<(bool HasSchedule, ScheduleInvoiceSource? Next)> GetNextInvoiceSourceAsync(int bookingId, CancellationToken ct = default);
 
+        /// <summary>
+        /// Read only, for the combined-invoice draft: the source of the booking's un-invoiced row for <paramref name="month"/>, from the
+        /// stored table or, for a booking without one, the projected one (nothing is stored). Transfer credit is taken off only when that
+        /// row is the next one to bill. Null when no un-invoiced row starts in the month.
+        /// </summary>
+        Task<ScheduleInvoiceSource?> GetMonthSourceAsync(int bookingId, DateTime month, CancellationToken ct = default) =>
+            Task.FromResult<ScheduleInvoiceSource?>(null);
+
         /// <summary>The live invoice that already covers exactly this period of the booking (null when none).</summary>
         Task<int?> FindLiveInvoiceForPeriodAsync(int bookingId, DateTime start, DateTime end, CancellationToken ct = default);
 

@@ -50,6 +50,12 @@ namespace WorkNest.Application.Interfaces
         /// <summary>Raw sources of the CMS employee history of a booking (read-only; a source whose table is missing is empty).</summary>
         Task<EmployeeHistoryRaw> GetHistoryAsync(int bookingId);
 
+        /// <summary>The booking's owner, by booking or booked space. Null = none, or ATT_05 has not been run.</summary>
+        Task<BookingOwnerRow?> GetOwnerAsync(int? bookingId, int? bookingDetailId);
+
+        /// <summary>Finds or creates the owner's person and puts them on the booked space. Result: ok / no_booking / not_active / no_id.</summary>
+        Task<(string Result, int? PersonId)> EnsureOwnerAsync(int? bookingId, int bookingDetailId);
+
         /// <summary>Verified -> Pending again (adding the person to the space failed).</summary>
         Task ReopenAsync(int requestId);
     }

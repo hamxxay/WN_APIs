@@ -1,9 +1,11 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using WorkNest.API.Services;
 using WorkNest.Application.Interfaces;
 using WorkNest.Application.Services.CombinedInvoices;
 using WorkNest.Common.Responses;
+using WorkNest.Infrastructure.ExternalServices.Pdf;
 
 namespace WorkNest.API.Controllers
 {
@@ -85,6 +87,29 @@ namespace WorkNest.API.Controllers
                 },
                 customers
             }));
+        }
+
+        /// <summary>
+        /// GET preview/{customerCode}/pdf?locationId=4&amp;month=2027-02: a draft PDF of the customer's combined invoice for the month
+        /// (default: the month the page shows the combining from). Reads only.
+        /// </summary>
+        [HttpGet("preview/{customerCode}/pdf")]
+        public async Task<IActionResult> DraftPdf(string customerCode, [FromQuery] int? locationId, [FromQuery] string? month,
+            [FromServices] ICombinedInvoiceDraft draft, CancellationToken ct = default)
+        {
+            var today = _clock.Today.Date;
+            DateTime? wanted = null;
+            if (!string.IsNullOrWhiteSpace(month))
+            {
+                var (m, error) = ParseMonth(month, new DateTime(today.Year, today.Month, 1));
+                if (m == null) return BadRequest(ApiResponse.Fail(error!));
+                wanted = m;
+            }
+            var result = await draft.BuildAsync(customerCode, locationId, wanted, ct);
+            if (result.Invoices.Count == 0) return NotFound(ApiResponse.Fail(result.Error ?? "There is no combined invoice to preview."));
+            var pages = result.Invoices.Select(StatementInvoicePdfGenerator.GeneratePdf).ToList();
+            var pdf = pages.Count == 1 ? pages[0] : new PdfMergeService().MergePdfs(pages);
+            return File(pdf, "application/pdf", $"Combined-invoice-preview-{customerCode}-{result.Month:yyyy-MM}.pdf");
         }
 
         /// <summary>"yyyy-MM" from this month to <see cref="MaxMonthsAhead"/> ahead; empty means next month.</summary>

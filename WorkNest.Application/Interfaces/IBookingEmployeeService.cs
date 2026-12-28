@@ -34,6 +34,15 @@ namespace WorkNest.Application.Interfaces
         /// </summary>
         Task<BookingEmployeeOutcome> EnrollAsync(int bookingId, int userId, int personId, string? kind, int? room = null);
 
+        /// <summary>The owner enrols their own fingerprint / face (kind) on the room's machine; they are put on the room first.</summary>
+        Task<BookingEmployeeOutcome> EnrollOwnerAsync(int bookingId, int userId, string? kind, int? room = null);
+
+        /// <summary>Staff: the owner of the booking behind a booked space, with what is enrolled (null = none).</summary>
+        Task<BookingOwnerDto?> GetOwnerForRoomAsync(int bookingDetailId);
+
+        /// <summary>Staff: the owner as a person on the booked space (before their enrolment). Error is null when PersonId is set.</summary>
+        Task<(int? PersonId, string? Error)> EnsureOwnerForRoomAsync(int bookingDetailId);
+
         /// <summary>
         /// Sales: verify a customer-added employee by CNIC and add them to the booked space. <paramref name="acceptOtherIds"/>
         /// (Access Officer): a passport / other ID number is accepted too (letters and digits), not only a 13-digit CNIC.

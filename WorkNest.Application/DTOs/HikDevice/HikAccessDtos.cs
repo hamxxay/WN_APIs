@@ -18,7 +18,12 @@ namespace WorkNest.Application.DTOs.HikDevice
         /// <summary>fingerprint | face | card | door | remote | other</summary>
         public string Method { get; set; } = "other";
         public string? Time { get; set; }
+        /// <summary>For a "door opened" event without a person: who unlocked it from the app or Door control.</summary>
+        public HikUnlockedByDto? UnlockedBy { get; set; }
     }
+
+    /// <summary>Via: "app" (app unlock) or "remote" (Door control).</summary>
+    public sealed record HikUnlockedByDto(string Name, string Email, string Via);
 
     public class HikSyncActivityDto
     {
@@ -29,6 +34,8 @@ namespace WorkNest.Application.DTOs.HikDevice
         public string? Time { get; set; }
         public string? EmployeeName { get; set; }
         public string? DeviceName { get; set; }
+        /// <summary>The person named in an app / Door control unlock line.</summary>
+        public HikUnlockedByDto? UnlockedBy { get; set; }
     }
 
     public class HikExpiringMemberDto

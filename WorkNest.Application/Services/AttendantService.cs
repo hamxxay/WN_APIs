@@ -20,12 +20,15 @@ namespace WorkNest.Application.Services
         private readonly IAttendantAddedInfoRepository _addedInfo;
         private readonly IBookingRoomsRepository? _rooms;
         private readonly IBookingRoomEndRepository? _roomEnds;
+        private readonly IBookingEmployeeRepository? _owners;   // the booking owner's seat (ATT_05); null = not counted
 
         public const string RoomEndedMessage = "This room has ended. Add the person to another room of the booking.";
 
         public AttendantService(IDbRepository db, IEmailService email, IHikEnrollmentService hikEnrollment, ILogger<AttendantService> logger,
-            IAttendantAddedInfoRepository addedInfo, IBookingRoomsRepository? rooms = null, IBookingRoomEndRepository? roomEnds = null)
+            IAttendantAddedInfoRepository addedInfo, IBookingRoomsRepository? rooms = null, IBookingRoomEndRepository? roomEnds = null,
+            IBookingEmployeeRepository? owners = null)
         {
+            _owners = owners;
             _roomEnds = roomEnds;
             _rooms = rooms;
             _addedInfo = addedInfo;
@@ -280,7 +283,7 @@ namespace WorkNest.Application.Services
             }
         }
 
-        public async Task<AttendantCapacityCheckDto> CheckCapacityBeforeAssignAsync(int bookingDetailId)
+        public async Task<AttendantCapacityCheckDto> CheckCapacityBeforeAssignAsync(int bookingDetailId, int? personId = null)
         {
             var summary = await _db.GetBookingDetailSummaryDbAsync(bookingDetailId);
             if (summary == null)
@@ -294,7 +297,20 @@ namespace WorkNest.Application.Services
             if (capacity <= 0) capacity = 1;
 
             var currentActive = summary.ContainsKey("CurrentActiveAttendants") && summary["CurrentActiveAttendants"] != null ? Convert.ToInt32(summary["CurrentActiveAttendants"]) : 0;
-            
+            var seats = await BookingSeatStateAsync(bookingDetailId, capacity, personId);
+            int bookingSeats, bookingUsed;
+            bool onBooking;
+            if (seats != null) // several rooms: one seat per person for the booking
+            {
+                currentActive = seats.RoomUsed;
+                (bookingSeats, bookingUsed, onBooking) = (seats.Seats, seats.Used, seats.HasSeat);
+            }
+            else
+            {
+                currentActive = await WithOwnerSeatAsync(bookingDetailId, currentActive);
+                (bookingSeats, bookingUsed) = (capacity, currentActive);
+                onBooking = personId != null && _owners != null && (await _owners.GetOwnerAsync(null, bookingDetailId))?.PersonId == personId;
+            }
             var spacePrice = summary.ContainsKey("SpacePrice") && summary["SpacePrice"] != null ? Convert.ToDecimal(summary["SpacePrice"]) : (decimal?)null;
             
             decimal seatPrice;
@@ -312,8 +328,9 @@ namespace WorkNest.Application.Services
             bool allowsOverCapacity = !(spaceCategory.IndexOf("Meeting", StringComparison.OrdinalIgnoreCase) >= 0 ||
                                         spaceCategory.IndexOf("Shared", StringComparison.OrdinalIgnoreCase) >= 0);
 
-            bool wouldExceed = (currentActive + 1) > capacity;
-            int excess = wouldExceed ? ((currentActive + 1) - capacity) : 0;
+            bool wouldExceed = !onBooking && (currentActive + 1 > capacity || bookingUsed + 1 > bookingSeats);
+            // Charged only when the booking's people go over the booking's seats.
+            int excess = onBooking ? 0 : Math.Max(0, bookingUsed + 1 - bookingSeats);
             decimal estimatedSurcharge = excess * 0.5m * seatPrice;
             decimal subTotal = Math.Round(estimatedSurcharge, 2);
             decimal supportRate = 10.00m;
@@ -330,6 +347,9 @@ namespace WorkNest.Application.Services
                 RoomCapacity = capacity,
                 CurrentActiveAttendants = currentActive,
                 WouldExceedCapacity = wouldExceed,
+                BookingSeats = bookingSeats,
+                BookingUsed = bookingUsed,
+                AlreadyOnBooking = onBooking,
                 AllowsOverCapacity = allowsOverCapacity,
                 ExcessSeatCount = excess,
                 SeatPrice = Math.Round(seatPrice, 2),
@@ -382,7 +402,7 @@ namespace WorkNest.Application.Services
             if (_roomEnds != null && await _roomEnds.IsSetUpAsync() && await _roomEnds.IsRoomEndedAsync(request.BookingDetailId))
                 throw new InvalidOperationException(RoomEndedMessage);
 
-            var capCheck = await CheckCapacityBeforeAssignAsync(request.BookingDetailId);
+            var capCheck = await CheckCapacityBeforeAssignAsync(request.BookingDetailId, request.PersonId);
             if (capCheck.WouldExceedCapacity && !capCheck.AllowsOverCapacity)
             {
                 throw new InvalidOperationException($"Over-capacity assignment is strictly not allowed for {capCheck.SpaceCategory} ({capCheck.SpaceName}). Capacity limit is {capCheck.RoomCapacity}.");
@@ -538,7 +558,7 @@ namespace WorkNest.Application.Services
         public async Task<IEnumerable<CustomerActiveSpaceDto>> GetCustomerActiveSpacesAsync(int customerId)
         {
             var rows = await _db.GetCustomerActiveSpacesDbAsync(customerId);
-            return rows.Select(r => new CustomerActiveSpaceDto
+            var spaces = rows.Select(r => new CustomerActiveSpaceDto
             {
                 BookingDetailId = r.ContainsKey("BookingDetailId") && r["BookingDetailId"] != null ? Convert.ToInt32(r["BookingDetailId"]) : 0,
                 BookingGuid = r.ContainsKey("BookingGuid") ? Convert.ToString(r["BookingGuid"]) ?? "" : "",
@@ -549,7 +569,62 @@ namespace WorkNest.Application.Services
                 EndDateTime = r.ContainsKey("EndDateTime") && r["EndDateTime"] != null ? Convert.ToDateTime(r["EndDateTime"]) : null,
                 Capacity = r.ContainsKey("Capacity") && r["Capacity"] != null ? Convert.ToInt32(r["Capacity"]) : 1,
                 ActiveAttendantsCount = r.ContainsKey("ActiveAttendantsCount") && r["ActiveAttendantsCount"] != null ? Convert.ToInt32(r["ActiveAttendantsCount"]) : 0
-            });
+            }).ToList();
+            foreach (var space in spaces)
+                space.ActiveAttendantsCount = (await BookingSeatStateAsync(space.BookingDetailId, space.Capacity, null))?.RoomUsed
+                    ?? await WithOwnerSeatAsync(space.BookingDetailId, space.ActiveAttendantsCount);
+            return spaces;
+        }
+
+        private sealed record SeatState(int RoomUsed, int Seats, int Used, bool HasSeat);
+
+        /// <summary>
+        /// The seats of a booking with several Active rooms, seen from one of them (<see cref="BookingSeats"/>).
+        /// Null = one room only: that room's people are the booking's people.
+        /// </summary>
+        private async Task<SeatState?> BookingSeatStateAsync(int bookingDetailId, int roomCapacity, int? personId)
+        {
+            if (_owners == null || _rooms == null) return null;
+            var owner = await _owners.GetOwnerAsync(null, bookingDetailId);
+            if (owner == null) return null;
+            var info = await _rooms.GetRoomsAsync(owner.BookingId);
+            var ids = info?.Rooms.Where(x => string.Equals(x.RoomStatus, "Active", StringComparison.OrdinalIgnoreCase))
+                .Select(x => x.BookingDetailId).ToList();
+            if (ids is not { Count: >= 2 } || !ids.Contains(bookingDetailId)) return null;
+
+            var rows = new List<BookingSeats.Row>();
+            var total = 0;
+            foreach (var id in ids)
+            {
+                foreach (var r in await _db.GetBookingAttendantsDbAsync(id))
+                    if (r.TryGetValue("PersonId", out var p) && p != null)
+                        rows.Add(new BookingSeats.Row(id, Convert.ToInt32(p), r.TryGetValue("Id", out var n) && n != null ? Convert.ToInt32(n) : 0));
+                var capacity = roomCapacity;
+                if (id != bookingDetailId)
+                {
+                    var other = await _db.GetBookingDetailSummaryDbAsync(id);
+                    capacity = other != null && other.TryGetValue("Capacity", out var c) && c != null ? Convert.ToInt32(c) : 1;
+                }
+                total += Math.Max(1, capacity);
+            }
+            var seats = new BookingSeats(rows, null, owner.PersonId, ids.Min());
+            return new SeatState(seats.Used(bookingDetailId), total, seats.TotalUsed, personId is int who && seats.HasSeat(who));
+        }
+
+        /// <summary>
+        /// People on a booked space counted with the owner's seat: the owner counts once per booking, on the single room
+        /// or the active room with the lowest BookingDetailId (their own assignment row, wherever it is, is not counted twice).
+        /// </summary>
+        private async Task<int> WithOwnerSeatAsync(int bookingDetailId, int people)
+        {
+            if (_owners == null) return people;
+            var owner = await _owners.GetOwnerAsync(null, bookingDetailId);
+            if (owner == null) return people;
+            if (owner.PersonId is int id && (await _db.GetBookingAttendantsDbAsync(bookingDetailId)).Any(r => r.TryGetValue("PersonId", out var p) && p != null && Convert.ToInt32(p) == id))
+                people--;
+            var info = _rooms == null ? null : await _rooms.GetRoomsAsync(owner.BookingId);
+            var active = info?.Rooms.Where(x => string.Equals(x.RoomStatus, "Active", StringComparison.OrdinalIgnoreCase)).ToList();
+            return active is not { Count: > 0 } || active.Min(x => x.BookingDetailId) == bookingDetailId ? people + 1 : people;
         }
     }
 }

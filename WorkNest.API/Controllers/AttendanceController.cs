@@ -10,7 +10,7 @@ namespace WorkNest.API.Controllers
 {
     /// <summary>
     /// The customer's own attendance (website /my-attendance, app Attendance). Only the customer's MAIN account (the user
-    /// linked to WN_Customers.UserId) and only when staff turned attendance on for the customer; anyone else (also an
+    /// linked to WN_Customers.UserId) and only when staff turned attendance on for a booking (ATT_05); anyone else (also an
     /// employee with their own login) gets 403, except api/attendance/my/status which answers enabled = false so the
     /// menu item stays hidden. Before the ATT_01 database update: 503.
     /// </summary>
@@ -19,6 +19,7 @@ namespace WorkNest.API.Controllers
     public class AttendanceController : ControllerBase
     {
         public const string NotEnabledMessage = "Attendance is not enabled for your account";
+        public const string BookingNotEnabledMessage = "Attendance is not enabled for this booking";
 
         private readonly IAttendanceService _attendance;
         private readonly IBookingEmployeeService _employees;
@@ -29,28 +30,30 @@ namespace WorkNest.API.Controllers
             _employees = employees;
         }
 
-        /// <summary>Whether attendance is on for the signed-in customer (enabled = false for everyone else).</summary>
+        /// <summary>The signed-in customer's bookings with attendance on (enabled = false, none, for everyone else).</summary>
         [HttpGet("api/attendance/my/status")]
         public Task<IActionResult> Status() =>
             Guarded(async () =>
             {
-                var customer = await MyCustomerAsync();
+                var (userId, customer) = await MeAsync();
+                var bookings = customer == null ? new List<AttendanceBookingDto>() : await _attendance.GetMyBookingsAsync(userId);
                 return Ok(ApiResponse.Ok(new AttendanceStatusDto
                 {
-                    Enabled = customer?.Enabled == true,
+                    Enabled = bookings.Count > 0,
                     CustomerId = customer?.CustomerId,
-                    CustomerName = customer?.CustomerName
+                    CustomerName = customer?.CustomerName,
+                    Bookings = bookings
                 }));
             });
 
-        /// <summary>Daily report from .. to (YYYY-MM-DD, default this month up to today, at most 62 days); personId narrows to one employee.</summary>
+        /// <summary>Daily report from .. to (YYYY-MM-DD, default this month up to today, at most 62 days); personId narrows to one employee; bookingId default: the first enabled booking.</summary>
         [HttpGet("api/attendance/my/report")]
-        public Task<IActionResult> Report([FromQuery] string? from, [FromQuery] string? to, [FromQuery] int? personId) =>
-            Enabled(c => _attendance.GetReportAsync(c, from, to, personId));
+        public Task<IActionResult> Report([FromQuery] string? from, [FromQuery] string? to, [FromQuery] int? personId, [FromQuery] int? bookingId = null) =>
+            ForBooking(bookingId, (c, b) => _attendance.GetReportAsync(c, from, to, personId, b));
 
         [HttpGet("api/attendance/my/employees")]
-        public Task<IActionResult> Employees() =>
-            Enabled(async c => AttendanceOutcome.Ok(await _attendance.GetEmployeesAsync(c.CustomerId)));
+        public Task<IActionResult> Employees([FromQuery] int? bookingId = null) =>
+            ForBooking(bookingId, async (c, b) => AttendanceOutcome.Ok(await _attendance.GetEmployeesAsync(c.CustomerId, b)));
 
         [HttpGet("api/attendance/my/shifts")]
         public Task<IActionResult> Shifts() =>
@@ -89,17 +92,29 @@ namespace WorkNest.API.Controllers
 
         // ---- helpers ----
 
-        private async Task<AttendanceCustomerRow?> MyCustomerAsync()
+        private async Task<(int UserId, AttendanceCustomerRow? Customer)> MeAsync()
         {
             var userId = await _employees.ResolveUserIdAsync(User.GetEmail(), User.FindFirst(ClaimTypes.NameIdentifier)?.Value);
-            return userId is > 0 ? await _attendance.GetCustomerByUserAsync(userId.Value) : null;
+            return userId is > 0 ? (userId.Value, await _attendance.GetCustomerByUserAsync(userId.Value)) : (0, null);
         }
+
+        /// <summary>Runs the action for one of the customer's bookings with attendance on; otherwise 403.</summary>
+        private Task<IActionResult> ForBooking(int? bookingId, Func<AttendanceCustomerRow, int, Task<AttendanceOutcome>> action) =>
+            Guarded(async () =>
+            {
+                var (userId, customer) = await MeAsync();
+                var bookings = customer == null ? new List<AttendanceBookingDto>() : await _attendance.GetMyBookingsAsync(userId);
+                var booking = bookingId == null ? bookings.FirstOrDefault() : bookings.FirstOrDefault(b => b.BookingId == bookingId);
+                if (customer == null || booking == null)
+                    return StatusCode(StatusCodes.Status403Forbidden, ApiResponse.Fail(BookingNotEnabledMessage));
+                return ToResult(await action(customer, booking.BookingId));
+            });
 
         /// <summary>Runs the action for the signed-in customer when attendance is on for them; otherwise 403.</summary>
         private Task<IActionResult> Enabled(Func<AttendanceCustomerRow, Task<AttendanceOutcome>> action) =>
             Guarded(async () =>
             {
-                var customer = await MyCustomerAsync();
+                var (_, customer) = await MeAsync();
                 if (customer is not { Enabled: true })
                     return StatusCode(StatusCodes.Status403Forbidden, ApiResponse.Fail(NotEnabledMessage));
                 return ToResult(await action(customer));

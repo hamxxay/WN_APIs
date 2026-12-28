@@ -361,6 +361,22 @@ namespace WorkNest.Application.Services.BookingSchedules
             return (true, src);
         }
 
+        public async Task<ScheduleInvoiceSource?> GetMonthSourceAsync(int bookingId, DateTime month, CancellationToken ct = default)
+        {
+            if (!await IsSetUpAsync(ct)) return null;
+            var l = await LoadAsync(bookingId, ct);   // reads only; projects when nothing is stored
+            var rows = l.Rows.OrderBy(r => r.RowNo).ToList();
+            var row = rows.FirstOrDefault(r => !r.Locked && r.InvoiceId == null && r.PeriodStart.Year == month.Year && r.PeriodStart.Month == month.Month);
+            if (row == null) return null;
+            var group = new List<BookingScheduleRow> { row };
+            var src = await WithRoomsAsync(bookingId, new ScheduleInvoiceSource
+            {
+                Booking = l.Info, Rows = group, Figures = BookingScheduleMath.Figures(group), AnyRowInvoiced = rows.Any(r => r.Locked)
+            }, ct);
+            if (BookingScheduleMath.NextUninvoiced(rows)?.RowNo == row.RowNo) ApplyTransferCredit(src, l.Info.TransferCreditBalance);
+            return src;
+        }
+
         /// <summary>Takes the booking's transfer credit off the figures the source carries; a multi-room source also gets the credit line.</summary>
         private static void ApplyTransferCredit(ScheduleInvoiceSource src, decimal balance)
         {

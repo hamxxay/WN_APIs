@@ -53,7 +53,8 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
         public decimal SecurityDepositAmount { get; set; }
         public decimal WithholdingTaxRate { get; set; } = 15.00m;
         public int? InvoiceTypeId { get; set; }
-        public bool IsRecurringInvoice => (InvoiceTypeId.HasValue && InvoiceTypeId.Value == 2)
+        public bool IsRecurringInvoice => DraftLabel != null   // a draft has no INV-REC number yet
+            || (InvoiceTypeId.HasValue && InvoiceTypeId.Value == 2)
             || (!string.IsNullOrEmpty(InvoiceNumber) && InvoiceNumber.StartsWith("INV-REC", StringComparison.OrdinalIgnoreCase));
         /// <summary>WHT invoice (InvoiceTypeId 6): amounts are already grossed up, so the "if tax is withheld" terms are left out.</summary>
         public bool IsWhtInvoice { get; set; }
@@ -94,6 +95,12 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
         /// and the one total below as before; each line names its section through <see cref="StatementInvoiceLineItemDto.BookingId"/>.
         /// </summary>
         public List<StatementInvoiceSectionDto> Sections { get; set; } = new();
+
+        /// <summary>Set on a draft only (the combined invoice preview): printed in the page header, and the dates read "Set when issued".</summary>
+        public string? DraftLabel { get; set; }
+
+        /// <summary>Draft only: lines printed under the title, e.g. which bookings are left off.</summary>
+        public List<string> DraftNotes { get; set; } = new();
     }
 
     /// <summary>One booking of a combined invoice: the heading of its section on the PDF.</summary>
@@ -353,6 +360,8 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                 {
                     c.Item().Text("INVOICE").FontSize(16).Bold().FontColor("#000000");
                     // c.Item().Text(data.CenterName).FontSize(10).FontColor("#000000").Bold();
+                    foreach (var note in data.DraftNotes)
+                        c.Item().Text(note).FontSize(8).Italic().FontColor("#c00000");
                 });
             });
 
@@ -379,8 +388,8 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                 {
                     c.Item().Row(row => { row.ConstantItem(110).Text("Customer Code:").FontColor("#000000"); row.RelativeItem().Text(data.AccountNumber).FontColor("#000000"); });
                     c.Item().Row(row => { row.ConstantItem(110).Text("Invoice Number:").FontColor("#000000"); row.RelativeItem().Text(data.InvoiceNumber).FontColor("#000000"); });
-                    c.Item().Row(row => { row.ConstantItem(110).Text("Invoice Date:").FontColor("#000000"); row.RelativeItem().Text($"{data.InvoiceDate:dd MMM yyyy}").FontColor("#000000"); });
-                    c.Item().Row(row => { row.ConstantItem(110).Text("Due Date:").FontColor("#000000"); row.RelativeItem().Text($"{data.DueDate:dd MMM yyyy}").FontColor("#000000"); });
+                    c.Item().Row(row => { row.ConstantItem(110).Text("Invoice Date:").FontColor("#000000"); row.RelativeItem().Text(data.DraftLabel != null ? "Set when issued" : $"{data.InvoiceDate:dd MMM yyyy}").FontColor("#000000"); });
+                    c.Item().Row(row => { row.ConstantItem(110).Text("Due Date:").FontColor("#000000"); row.RelativeItem().Text(data.DraftLabel != null ? "Set when issued" : $"{data.DueDate:dd MMM yyyy}").FontColor("#000000"); });
                     if (!string.IsNullOrWhiteSpace(data.OneBillNumber))
                         c.Item().Row(row => { row.ConstantItem(110).Text("1Bill Consumer No:").Bold().FontColor("#000000"); row.RelativeItem().Text(data.OneBillNumber).Bold().FontColor("#000000"); });
                 });
@@ -969,6 +978,9 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                         }
                     });
                 });
+
+                if (data.DraftLabel != null)
+                    col.Item().PaddingTop(4).AlignCenter().Text(data.DraftLabel).FontSize(18).Bold().FontColor("#c00000");
 
                 col.Item().PaddingTop(6).PaddingBottom(10).LineHorizontal(1.5f).LineColor("#000000");
             });

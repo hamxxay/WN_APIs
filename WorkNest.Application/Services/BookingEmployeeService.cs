@@ -73,12 +73,14 @@ namespace WorkNest.Application.Services
             if (v.Booking == null) return NotFound("Booking not found.");
             if (v.NotThisBooking) return Bad(RoomNotInBookingMessage);
             var (booking, requests) = (v.Booking, v.Requests);
-            var s = await LoadAsync(booking, requests);
+            var s = await LoadAsync(v);
 
             var verified = requests.Where(r => IsStatus(r, "Verified")).Select(r => r.PersonId).ToHashSet();
             var access = await EnrolledCredentialsAsync(s.Active);
 
-            var employees = s.Active.Select(a => new BookingEmployeeDto
+            var owner = s.Owner == null ? null : await OwnerDtoAsync(s.Owner);
+
+            var employees = s.Active.Where(a => !s.IsOwner(a.PersonId)).Select(a => new BookingEmployeeDto
             {
                 PersonId = a.PersonId,
                 Name = a.Name,
@@ -91,7 +93,7 @@ namespace WorkNest.Application.Services
                 Status = "active",
                 AddedBy = verified.Contains(a.PersonId) ? "customer" : "staff",
                 Access = access.TryGetValue(a.PersonId, out var acc) ? acc : new BookingEmployeeAccessDto()
-            }).Concat(s.Pending.Select(r => new BookingEmployeeDto
+            }).Concat(s.Pending.Where(r => !s.IsOwner(r.PersonId)).Select(r => new BookingEmployeeDto
             {
                 PersonId = r.PersonId,
                 Name = r.Name,
@@ -122,6 +124,7 @@ namespace WorkNest.Application.Services
                 CanEnroll = enrollBlock == null,
                 EnrollBlockedReason = enrollBlock,
                 Employees = employees,
+                Owner = owner,
                 SavedEmployees = await SavedEmployeesAsync(booking.CustomerId, s)
             };
             if (v.ActiveRooms is { Count: >= 2 } rooms)
@@ -132,7 +135,7 @@ namespace WorkNest.Application.Services
                 {
                     var (seats, used) = r.BookingDetailId == booking.BookingDetailId
                         ? (s.Seats, s.Used)
-                        : await SeatsOfRoomAsync(r.BookingDetailId, v.AllRequests, booking.BookingDetailId);
+                        : (s.RoomSeats.GetValueOrDefault(r.BookingDetailId), s.Count.Used(r.BookingDetailId));
                     dto.Rooms.Add(new BookingEmployeeRoomDto { BookingDetailId = r.BookingDetailId, Name = RoomName(r), Seats = seats, Used = used });
                 }
             }
@@ -150,9 +153,8 @@ namespace WorkNest.Application.Services
             if (body == null || (mode != "new" && mode != "existing"))
                 return Bad("Choose how to add the employee: a new person or someone you added before.");
 
-            var s = await LoadAsync(booking, requests);
+            var s = await LoadAsync(v);
             if (!s.CanManage) return Bad(s.Reason!);
-            if (s.Used >= s.Seats) return Bad(SeatsFull(s.Seats));
             if (booking.CustomerId is not int customerId)
                 return Bad("Your customer account could not be found. Please contact WorkNest.");
             var bookingDetailId = booking.BookingDetailId!.Value; // CanManage: the booking has its room
@@ -162,10 +164,12 @@ namespace WorkNest.Application.Services
             {
                 if (body.PersonId is not > 0) return Bad("Choose the employee to add.");
                 personId = body.PersonId.Value;
+                if (s.IsOwner(personId)) return Bad(OwnerAlreadyMessage);
                 if (s.IsOnBooking(personId)) return Bad("This person is already on this booking.");
                 var saved = await _attendants.GetCustomerAttendantsAsync(customerId);
                 if (!saved.Any(r => ToInt(r, "PersonId") == personId))
                     return Bad("Choose someone you added before.");
+                if (s.NoSeatFor(personId)) return Bad(s.FullMessage);
             }
             else
             {
@@ -197,6 +201,7 @@ namespace WorkNest.Application.Services
                 }
                 else return Bad("ID type must be CNIC or Passport.");
 
+                if (s.Owner != null && IdKey(s.Owner.Cnic) == idNumber.ToUpperInvariant()) return Bad(OwnerAlreadyMessage);
                 if (s.HasIdNumber(idNumber)) return Bad("Someone with this ID is already on this booking.");
 
                 // Same key as WN_AddAttendant (IdType + IdNumber). A person of this customer is reused as saved; a person
@@ -206,13 +211,16 @@ namespace WorkNest.Application.Services
                 {
                     if (!existing.LinkedToCustomer)
                         return Bad("This ID is already registered with WorkNest. Please ask WorkNest staff at the branch to add this person.");
+                    if (s.IsOwner(existing.PersonId)) return Bad(OwnerAlreadyMessage);
                     if (s.IsOnBooking(existing.PersonId)) return Bad("This person is already on this booking.");
+                    if (s.NoSeatFor(existing.PersonId)) return Bad(s.FullMessage);
                     personId = existing.PersonId;
                     // Their login e-mail for the app's door: the one just typed (same owner, same uniqueness rule).
                     if (!await _repo.SetPersonEmailAsync(personId, email, userId)) return Bad(EmailTakenMessage);
                 }
                 else
                 {
+                    if (s.NoSeatFor(null)) return Bad(s.FullMessage);
                     if (await _repo.EmailUsedByOtherAsync(email, 0)) return Bad(EmailTakenMessage);
                     // The staff "Add attendant" procedure: WN_Persons + WN_CustomerAttendants.
                     (personId, _) = await _db.AddAttendantSpAsync(name, email, phone, idType, idNumber, customerId);
@@ -221,7 +229,8 @@ namespace WorkNest.Application.Services
 
             // The request row keeps the seat limit atomic (and who added the person); there is no sales check any more, so
             // the person goes on the room at once, with the same procedure as the staff / sales assignment.
-            var (result, requestId, _) = await _repo.AddRequestAsync(booking.BookingId, bookingDetailId, customerId, personId, userId, s.Seats);
+            var (result, requestId, _) = await _repo.AddRequestAsync(booking.BookingId, bookingDetailId, customerId, personId, userId,
+                s.Seats); // the procedure counts the booking's seats itself (ATT_06)
             if (result == "ok")
             {
                 var assignError = await AssignToRoomAsync(bookingDetailId, personId, customerId, userId, removeRequestOnFailure: booking.BookingId);
@@ -237,7 +246,7 @@ namespace WorkNest.Application.Services
                     Data = new { personId }
                 },
                 "duplicate" => Bad("This person is already on this booking."),
-                "full" => Bad(SeatsFull(s.Seats)),
+                "full" => Bad(s.FullMessage),
                 _ => new BookingEmployeeOutcome { StatusCode = 500, Message = "The employee could not be added. Please try again." }
             };
         }
@@ -248,7 +257,9 @@ namespace WorkNest.Application.Services
             if (v.Booking == null) return NotFound("Booking not found.");
             if (v.NotThisBooking) return Bad(RoomNotInBookingMessage);
             var (booking, requests) = (v.Booking, v.Requests);
-            var s = await LoadAsync(booking, requests);
+            var s = await LoadAsync(v);
+
+            if (s.IsOwner(personId)) return Bad("The booking owner always has a seat and can't be removed.");
 
             var isActive = s.Active.Any(a => a.PersonId == personId);
             var isPending = requests.Any(r => r.PersonId == personId && IsStatus(r, "Pending"));
@@ -296,7 +307,7 @@ namespace WorkNest.Application.Services
             if (v.Booking == null) return NotFound("Booking not found.");
             if (v.NotThisBooking) return Bad(RoomNotInBookingMessage);
             var (booking, requests) = (v.Booking, v.Requests);
-            var s = await LoadAsync(booking, requests);
+            var s = await LoadAsync(v);
             if (!s.IsOnBooking(personId)) return NotFound("This employee is not on this booking.");
             // Allowed at any time (like remove): it only helps the person sign in.
 
@@ -337,7 +348,7 @@ namespace WorkNest.Application.Services
             var type = (kind ?? "").Trim().ToLowerInvariant();
             if (type != "fingerprint" && type != "face") return Bad("Choose fingerprint or face.");
 
-            var s = await LoadAsync(booking, requests);
+            var s = await LoadAsync(v);
             var onRoom = s.Active.FirstOrDefault(a => a.PersonId == personId);
             var waiting = onRoom == null ? s.Pending.FirstOrDefault(p => p.PersonId == personId) : null;
             if (onRoom == null && waiting == null) return Bad("This person is not on this booking.");
@@ -378,6 +389,80 @@ namespace WorkNest.Application.Services
             }
             finally { gate.Release(); }
         }
+
+        // ---- Owner: their own fingerprint / face ----------------------------------------------------
+
+        public async Task<BookingEmployeeOutcome> EnrollOwnerAsync(int bookingId, int userId, string? kind, int? room = null)
+        {
+            var v = await GetRoomViewAsync(bookingId, userId, room);
+            if (v.Booking == null) return NotFound("Booking not found.");
+            if (v.NotThisBooking) return Bad(RoomNotInBookingMessage);
+            var booking = v.Booking;
+
+            var type = (kind ?? "").Trim().ToLowerInvariant();
+            if (type != "fingerprint" && type != "face") return Bad("Choose fingerprint or face.");
+
+            var blocked = await EnrollBlockedReasonAsync(booking, checkMachine: false);
+            if (blocked != null) return Bad(blocked);
+            var s = await LoadAsync(v);
+            if (s.Reason != null) return Bad(s.Reason); // e.g. a reception-only day pass: no door access
+            var detailId = booking.BookingDetailId!.Value;
+
+            var gate = RoomLocks.GetOrAdd(detailId, _ => new SemaphoreSlim(1, 1));
+            if (!await gate.WaitAsync(0)) return new BookingEmployeeOutcome { StatusCode = 409, Message = MachineBusyMessage };
+            try
+            {
+                var (result, ensured) = await _repo.EnsureOwnerAsync(booking.BookingId, detailId);
+                if (result != "ok" || ensured is not int personId) return Bad(OwnerErrorText(result));
+
+                var enrolled = type == "face"
+                    ? await _hik.EnrollFaceAsync(detailId, personId, new HikEnrollRequest())
+                    : await _hik.EnrollFingerprintAsync(detailId, personId, new HikEnrollRequest { FingerNo = 1 });
+                if (!enrolled.Ok) return Bad(EnrollErrorText(enrolled.Error, type));
+
+                var owner = await _repo.GetOwnerAsync(booking.BookingId, null);
+                var acc = owner == null ? new BookingEmployeeAccessDto() : (await OwnerDtoAsync(owner)).Access;
+                if (type == "face") acc.Face = true; else acc.Fingerprint = true; // the roster cache is a little behind
+                return new BookingEmployeeOutcome
+                {
+                    Message = (type == "face" ? "Face added." : "Fingerprint added.") +
+                              (enrolled.Devices.FirstOrDefault(d => !d.Ok && !d.Queued && !string.IsNullOrWhiteSpace(d.Error)) is { } refused ? $" {refused.Device}: {refused.Error}" : ""),
+                    Data = new { personId, kind = type, access = acc }
+                };
+            }
+            finally { gate.Release(); }
+        }
+
+        public async Task<BookingOwnerDto?> GetOwnerForRoomAsync(int bookingDetailId)
+        {
+            var owner = await _repo.GetOwnerAsync(null, bookingDetailId);
+            return owner == null ? null : await OwnerDtoAsync(owner);
+        }
+
+        public async Task<(int? PersonId, string? Error)> EnsureOwnerForRoomAsync(int bookingDetailId)
+        {
+            var (result, personId) = await _repo.EnsureOwnerAsync(null, bookingDetailId);
+            return result == "ok" && personId != null ? (personId, null) : (null, OwnerErrorText(result));
+        }
+
+        private static string OwnerErrorText(string result) => result switch
+        {
+            "no_id" => "The owner's CNIC or passport number is missing on the customer record. Add it, then try again.",
+            "not_active" => "This booking is not active, so a fingerprint or face can't be added.",
+            "no_booking" => "Booking not found.",
+            _ => "The owner could not be added to the room. Please try again."
+        };
+
+        private async Task<BookingOwnerDto> OwnerDtoAsync(BookingOwnerRow o) => new()
+        {
+            PersonId = o.PersonId,
+            Name = o.Name,
+            Email = o.Email,
+            Cnic = FormatId(null, o.Cnic),
+            Access = string.IsNullOrWhiteSpace(o.MachineId)
+                ? new BookingEmployeeAccessDto()
+                : CredentialsOn(HikEnrollmentService.ParseRosters(await _db.GetHikDevCacheSnapshotsDbAsync()), o.MachineId)
+        };
 
         /// <summary>The device's plain wording for the customer (the "no finger in time" case in particular).</summary>
         internal static string EnrollErrorText(string? error, string type)
@@ -497,9 +582,9 @@ namespace WorkNest.Application.Services
 
             if (!allowOverCapacity)
             {
-                var cap = await _attendants.CheckCapacityBeforeAssignAsync(bookingDetailId);
+                var cap = await _attendants.CheckCapacityBeforeAssignAsync(bookingDetailId, match.PersonId);
                 if (cap.WouldExceedCapacity)
-                    return Bad($"{cap.SpaceName} is full ({cap.CurrentActiveAttendants} of {cap.RoomCapacity} seats). Only an admin can add more people to this room.");
+                    return Bad($"{cap.FullText} Only an admin can add more people to this room.");
             }
 
             // Claim the request first so two people can't verify (and assign) it twice; reopen it if the assignment fails.
@@ -576,6 +661,13 @@ namespace WorkNest.Application.Services
         // ---- helpers ---------------------------------------------------------------------------------
 
         public const string RoomNotInBookingMessage = "This room is not part of the booking.";
+        public const string OwnerAlreadyMessage = "The booking owner already has a seat on this booking.";
+        public const string OnlySeatIsOwnersMessage = "The only seat is the booking owner's, so no employee can be added.";
+
+        /// <summary>The owner's seat is counted once per booking: on the single room, or the active room with the lowest
+        /// BookingDetailId of a several-room booking.</summary>
+        private static bool IsOwnerSeatRoom(RoomView v, int? bookingDetailId) =>
+            v.ActiveRooms is not { Count: > 0 } rooms || rooms.Min(r => r.BookingDetailId) == bookingDetailId;
 
         /// <summary>
         /// The booking seen from one room. Single-room booking (or no rooms repository): the booking and requests as read,
@@ -592,12 +684,14 @@ namespace WorkNest.Application.Services
             /// <summary>Several-room booking: its Active rooms in detail Id order; null otherwise.</summary>
             public List<BookingRoomDto>? ActiveRooms { get; set; }
             public bool NotThisBooking { get; set; }
+            /// <summary>The booking's own booked space (requests without a room belong to it).</summary>
+            public int? OwnDetailId { get; set; }
         }
 
         private async Task<RoomView> GetRoomViewAsync(int bookingId, int userId, int? room)
         {
             var (booking, requests) = await _repo.GetAsync(bookingId, userId);
-            var v = new RoomView { Booking = booking, Requests = requests, AllRequests = requests };
+            var v = new RoomView { Booking = booking, Requests = requests, AllRequests = requests, OwnDetailId = booking?.BookingDetailId };
             if (booking == null) return v;
 
             var info = _rooms == null ? null : await _rooms.GetRoomsAsync(booking.BookingId);
@@ -639,17 +733,6 @@ namespace WorkNest.Application.Services
         private static string RoomName(BookingRoomDto r) =>
             !string.IsNullOrWhiteSpace(r.SpaceName) ? r.SpaceName! : !string.IsNullOrWhiteSpace(r.SpaceCode) ? r.SpaceCode! : "Room";
 
-        /// <summary>Seats and seats used of another room, counted as <see cref="LoadAsync"/> does.</summary>
-        private async Task<(int Seats, int Used)> SeatsOfRoomAsync(int bookingDetailId, List<BookingEmployeeRequestRow> allRequests, int? ownDetailId)
-        {
-            var onRoom = (await _attendants.GetBookingAttendantsAsync(bookingDetailId)).Select(a => a.PersonId).ToHashSet();
-            var pending = allRequests
-                .Where(r => (r.BookingDetailId ?? ownDetailId) == bookingDetailId && IsStatus(r, "Pending") && !onRoom.Contains(r.PersonId))
-                .Select(r => r.PersonId).Distinct().Count();
-            var seats = (await _attendants.CheckCapacityBeforeAssignAsync(bookingDetailId)).RoomCapacity;
-            return (seats, onRoom.Count + pending);
-        }
-
         /// <summary>The person is still on another Active room of this several-room booking.</summary>
         private async Task<bool> IsOnOtherRoomAsync(RoomView v, int personId)
         {
@@ -669,8 +752,27 @@ namespace WorkNest.Application.Services
             public int? DayPassId { get; set; }
             public string? Reason { get; set; }
             public bool CanManage => Reason == null;
-            /// <summary>Seats used: Pending requests + people on the room, each person once.</summary>
-            public int Used => Active.Count + Pending.Count;
+            /// <summary>The booking's owner (null: no customer record, or ATT_05 not run).</summary>
+            public BookingOwnerRow? Owner { get; set; }
+            /// <summary>The owner's seat is counted on this room.</summary>
+            public bool OwnerCounted { get; set; }
+            /// <summary>The room being looked at.</summary>
+            public int RoomId { get; set; }
+            /// <summary>Who has a seat, and on which room, across every Active room of the booking.</summary>
+            public BookingSeats Count { get; set; } = new(Array.Empty<BookingSeats.Row>());
+            /// <summary>Seats of each Active room.</summary>
+            public Dictionary<int, int> RoomSeats { get; } = new();
+            /// <summary>Seats of the whole booking.</summary>
+            public int TotalSeats { get; set; }
+            /// <summary>Seats used on this room.</summary>
+            public int Used => Count.Used(RoomId);
+            /// <summary>Someone without a seat on the booking can't be added: the booking or this room is full.</summary>
+            public bool NoSeatFor(int? personId) =>
+                !(personId is int id && Count.HasSeat(id)) && (Count.TotalUsed >= TotalSeats || Used >= Seats);
+            public string FullMessage => Seats == 1 && OwnerCounted && TotalSeats == 1 ? OnlySeatIsOwnersMessage
+                : SeatsFull(Used >= Seats ? Seats : TotalSeats);
+
+            public bool IsOwner(int personId) => Owner?.PersonId == personId;
 
             public bool IsOnBooking(int personId) =>
                 Active.Any(a => a.PersonId == personId) || Pending.Any(p => p.PersonId == personId);
@@ -682,8 +784,9 @@ namespace WorkNest.Application.Services
                 string.Equals(AttendantService.CleanRawDigitsAndChars(stored ?? ""), idNumber, StringComparison.OrdinalIgnoreCase);
         }
 
-        private async Task<Snapshot> LoadAsync(BookingEmployeeBookingRow booking, List<BookingEmployeeRequestRow> requests)
+        private async Task<Snapshot> LoadAsync(RoomView v)
         {
+            var (booking, requests) = (v.Booking!, v.Requests);
             var s = new Snapshot { Reason = NotManageableReason(booking) };
             if (booking.BookingDetailId is int detailId)
             {
@@ -692,6 +795,8 @@ namespace WorkNest.Application.Services
                     .GroupBy(a => a.PersonId).Select(g => g.First()).ToList();
                 s.Seats = (await _attendants.CheckCapacityBeforeAssignAsync(detailId)).RoomCapacity;
             }
+            s.Owner = await _repo.GetOwnerAsync(booking.BookingId, null);
+            s.OwnerCounted = s.Owner != null && IsOwnerSeatRoom(v, booking.BookingDetailId);
             // A day pass: no door access on a reception-only pass, and only the seats of the pass (not the whole room's).
             var pass = _dayPass == null ? null : await _dayPass.GetByBookingAsync(booking.BookingId);
             if (pass != null)
@@ -701,12 +806,36 @@ namespace WorkNest.Application.Services
                     s.Reason = "This day pass has reception access only: door access is not included.";
                 if (pass.Seats > 0) s.Seats = Math.Min(s.Seats, pass.Seats);
             }
+            var passSeats = pass?.Seats ?? 0;
             var onRoom = s.Active.Select(a => a.PersonId).ToHashSet();
             s.Pending = requests
                 .Where(r => IsStatus(r, "Pending") && !onRoom.Contains(r.PersonId))
                 .GroupBy(r => r.PersonId).Select(g => g.First())
                 .ToList();
+            if (booking.BookingDetailId is int roomId)
+                await CountSeatsAsync(s, v, roomId);
+            if (passSeats > 0) s.TotalSeats = Math.Min(s.TotalSeats, passSeats);
             return s;
+        }
+
+        /// <summary>One seat per person across the booking's rooms (<see cref="BookingSeats"/>).</summary>
+        private async Task CountSeatsAsync(Snapshot s, RoomView v, int roomId)
+        {
+            var roomIds = v.ActiveRooms is { Count: > 0 } active ? active.Select(r => r.BookingDetailId).ToList() : new List<int> { roomId };
+            var rows = new List<BookingSeats.Row>();
+            foreach (var id in roomIds)
+            {
+                var people = id == roomId ? s.Active : (await _attendants.GetBookingAttendantsAsync(id)).ToList();
+                rows.AddRange(people.Select(a => new BookingSeats.Row(id, a.PersonId, a.Id)));
+                s.RoomSeats[id] = id == roomId ? s.Seats : (await _attendants.CheckCapacityBeforeAssignAsync(id)).RoomCapacity;
+            }
+            // One room: every request of the booking is that room's. Several: the request's room (none = the booking's own).
+            var pending = v.AllRequests.Where(r => IsStatus(r, "Pending"))
+                .Select(r => new BookingSeats.Row(v.ActiveRooms == null ? roomId : r.BookingDetailId ?? v.OwnDetailId ?? roomId, r.PersonId, r.RequestId))
+                .Where(r => roomIds.Contains(r.RoomId));
+            s.RoomId = roomId;
+            s.TotalSeats = v.ActiveRooms == null ? s.Seats : s.RoomSeats.Values.Sum();
+            s.Count = new BookingSeats(rows, pending, s.Owner?.PersonId, s.Owner != null ? roomIds.Min() : null);
         }
 
         /// <summary>Employees can be changed on a Confirmed booking that has not ended; otherwise why not.</summary>
@@ -780,7 +909,7 @@ namespace WorkNest.Application.Services
                     IdNumber = FormatId(r.TryGetValue("IdType", out var t2) ? Convert.ToString(t2) : null,
                                         r.TryGetValue("IdNumber", out var x) ? Convert.ToString(x) : null)
                 })
-                .Where(p => p.PersonId > 0 && !s.IsOnBooking(p.PersonId))
+                .Where(p => p.PersonId > 0 && !s.IsOnBooking(p.PersonId) && !s.IsOwner(p.PersonId))
                 .GroupBy(p => p.PersonId).Select(g => g.First())
                 .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
                 .ToList();

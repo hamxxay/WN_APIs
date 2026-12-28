@@ -133,7 +133,56 @@ namespace WorkNest.API.Controllers
         public async Task<IActionResult> GetBookingAttendants(int bookingDetailId)
         {
             var list = await _attendants.GetBookingAttendantsAsync(bookingDetailId);
-            return Ok(list);
+            var owner = await _employees.GetOwnerForRoomAsync(bookingDetailId);
+            return Ok(owner == null ? list : WithOwnerFirst(list, owner, bookingDetailId));
+        }
+
+        /// <summary>
+        /// The room's people with the booking's owner first (isOwner), listed once. Not on the room: a synthetic row from
+        /// the customer record (personId 0 until they have a person). Still a plain list, so older apps keep working.
+        /// </summary>
+        public static List<BookingAttendantDetailDto> WithOwnerFirst(IEnumerable<BookingAttendantDetailDto> list, BookingOwnerDto owner, int bookingDetailId)
+        {
+            var people = list.ToList();
+            var row = owner.PersonId is int id ? people.FirstOrDefault(a => a.PersonId == id) : null;
+            if (row != null) people.RemoveAll(a => a.PersonId == row.PersonId);
+            else row = new BookingAttendantDetailDto
+            {
+                BookingDetailId = bookingDetailId, PersonId = owner.PersonId ?? 0, Name = owner.Name, Email = owner.Email,
+                IdType = "CNIC", IdNumber = owner.Cnic, Synthetic = true
+            };
+            row.IsOwner = true;
+            row.Fingerprint = owner.Access.Fingerprint;
+            row.Face = owner.Access.Face;
+            people.Insert(0, row);
+            return people;
+        }
+
+        /// <summary>The booking owner's fingerprint / face on the booked room's machine (they are put on the room first).</summary>
+        [Authorize]
+        [ReceptionistAllowed]
+        [HttpPost("api/bookings/{bookingDetailId}/owner/enroll/{kind}")]
+        public async Task<IActionResult> EnrollOwner(int bookingDetailId, string kind, [FromBody] HikEnrollRequest? request)
+        {
+            var type = (kind ?? "").Trim().ToLowerInvariant();
+            if (type != "fingerprint" && type != "face")
+                return BadRequest(new HikEnrollResultDto { Type = type, Ok = false, Error = "Choose fingerprint or face." });
+            var (personId, error) = await _employees.EnsureOwnerForRoomAsync(bookingDetailId);
+            if (personId is not int id)
+                return BadRequest(new HikEnrollResultDto { Type = type, Ok = false, Error = error });
+            var result = type == "face"
+                ? await _hikEnrollment.EnrollFaceAsync(bookingDetailId, id, request ?? new HikEnrollRequest())
+                : await _hikEnrollment.EnrollFingerprintAsync(bookingDetailId, id, request ?? new HikEnrollRequest { FingerNo = 1 });
+            return result.Ok ? Ok(result) : BadRequest(result);
+        }
+
+        /// <summary>The owner enrolled through an attendant route (their listed row): put them on the room first.</summary>
+        private async Task<int> OwnerOnRoomAsync(int bookingDetailId, int personId)
+        {
+            var owner = await _employees.GetOwnerForRoomAsync(bookingDetailId);
+            if (owner == null || (owner.PersonId ?? 0) != personId) return personId;
+            var (ensured, _) = await _employees.EnsureOwnerForRoomAsync(bookingDetailId);
+            return ensured ?? personId;
         }
 
         /// <summary>
@@ -142,9 +191,9 @@ namespace WorkNest.API.Controllers
         [Authorize]
         [ReceptionistAllowed]
         [HttpGet("api/bookings/{bookingDetailId}/capacity-check")]
-        public async Task<IActionResult> CheckCapacity(int bookingDetailId)
+        public async Task<IActionResult> CheckCapacity(int bookingDetailId, [FromQuery] int? personId = null)
         {
-            var check = await _attendants.CheckCapacityBeforeAssignAsync(bookingDetailId);
+            var check = await _attendants.CheckCapacityBeforeAssignAsync(bookingDetailId, personId);
             // Sales executives fill a room only up to its capacity; over-capacity (billed) seats are for admins.
             if (IsSalesExecutiveOnly()) check.AllowsOverCapacity = false;
             return Ok(check);
@@ -170,9 +219,9 @@ namespace WorkNest.API.Controllers
 
             if (IsSalesExecutiveOnly())
             {
-                var cap = await _attendants.CheckCapacityBeforeAssignAsync(bookingDetailId);
+                var cap = await _attendants.CheckCapacityBeforeAssignAsync(bookingDetailId, request.PersonId);
                 if (cap.WouldExceedCapacity)
-                    return BadRequest(new { message = $"{cap.SpaceName} is full ({cap.CurrentActiveAttendants} of {cap.RoomCapacity} seats). Only an admin can add more people to this room." });
+                    return BadRequest(new { message = $"{cap.FullText} Only an admin can add more people to this room." });
             }
 
             // The check above can race with another assignment; the procedure re-checks under a per-room lock.
@@ -220,7 +269,7 @@ namespace WorkNest.API.Controllers
                 return BadRequest(new { message = "Choose the person to add." });
             var partyError = await BookingDetailPartyErrorAsync(bookingDetailId, body.CustomerId, body.PersonId);
             if (partyError != null) return BadRequest(new { message = partyError });
-            var cap = await _attendants.CheckCapacityBeforeAssignAsync(bookingDetailId);
+            var cap = await _attendants.CheckCapacityBeforeAssignAsync(bookingDetailId, body.PersonId);
             if (!cap.WouldExceedCapacity)
                 return BadRequest(new { message = $"{cap.SpaceName} still has free seats. Add the person directly." });
 
@@ -229,7 +278,7 @@ namespace WorkNest.API.Controllers
             {
                 -1 => StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Requests aren't set up yet. Run WN_AttendantCapacityRequests.txt and WN_AttendantCapacityRequests_Procedures.txt on the database first." }),
                 0 => Ok(new { isSuccessful = true, message = "A request for this person is already waiting for an admin." }),
-                _ => Ok(new { isSuccessful = true, id, message = $"{cap.SpaceName} is full, so an admin has been asked to approve adding this person." })
+                _ => Ok(new { isSuccessful = true, id, message = $"{cap.FullText} An admin has been asked to approve adding this person." })
             };
         }
 
@@ -385,7 +434,7 @@ namespace WorkNest.API.Controllers
         [HttpPost("api/bookings/{bookingDetailId}/attendants/{personId}/hik/fingerprint")]
         public async Task<IActionResult> EnrollFingerprint(int bookingDetailId, int personId, [FromBody] HikEnrollRequest request)
         {
-            var result = await _hikEnrollment.EnrollFingerprintAsync(bookingDetailId, personId, request);
+            var result = await _hikEnrollment.EnrollFingerprintAsync(bookingDetailId, await OwnerOnRoomAsync(bookingDetailId, personId), request);
             return result.Ok ? Ok(result) : BadRequest(result);
         }
 
@@ -397,7 +446,7 @@ namespace WorkNest.API.Controllers
         [HttpPost("api/bookings/{bookingDetailId}/attendants/{personId}/hik/card")]
         public async Task<IActionResult> EnrollCard(int bookingDetailId, int personId, [FromBody] HikEnrollRequest request)
         {
-            var result = await _hikEnrollment.EnrollCardAsync(bookingDetailId, personId, request);
+            var result = await _hikEnrollment.EnrollCardAsync(bookingDetailId, await OwnerOnRoomAsync(bookingDetailId, personId), request);
             return result.Ok ? Ok(result) : BadRequest(result);
         }
 
@@ -410,7 +459,7 @@ namespace WorkNest.API.Controllers
         [HttpPost("api/bookings/{bookingDetailId}/attendants/{personId}/hik/face")]
         public async Task<IActionResult> EnrollFace(int bookingDetailId, int personId, [FromBody] HikEnrollRequest request)
         {
-            var result = await _hikEnrollment.EnrollFaceAsync(bookingDetailId, personId, request);
+            var result = await _hikEnrollment.EnrollFaceAsync(bookingDetailId, await OwnerOnRoomAsync(bookingDetailId, personId), request);
             return result.Ok ? Ok(result) : BadRequest(result);
         }
 

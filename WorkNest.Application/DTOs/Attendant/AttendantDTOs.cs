@@ -56,7 +56,17 @@ namespace WorkNest.Application.DTOs.Attendant
         public string SpaceCategory { get; set; } = string.Empty;
         public int RoomCapacity { get; set; }
         public int CurrentActiveAttendants { get; set; }
+        /// <summary>A new person would not fit: the room or the whole booking is full. Never for someone who already has a seat.</summary>
         public bool WouldExceedCapacity { get; set; }
+        /// <summary>Seats of every room of the booking, and how many are taken (a person once, however many rooms).</summary>
+        public int BookingSeats { get; set; }
+        public int BookingUsed { get; set; }
+        /// <summary>The asked person already has a seat on the booking: adding them to this room is access only.</summary>
+        public bool AlreadyOnBooking { get; set; }
+        /// <summary>Why a new person does not fit (for the refusal message).</summary>
+        public string FullText => CurrentActiveAttendants >= RoomCapacity || BookingSeats == 0
+            ? $"{SpaceName} is full ({CurrentActiveAttendants} of {RoomCapacity} seats)."
+            : $"All {BookingSeats} seats of this booking are taken.";
         public bool AllowsOverCapacity { get; set; } = true;
         public int ExcessSeatCount { get; set; }
         public decimal SeatPrice { get; set; }
@@ -87,6 +97,10 @@ namespace WorkNest.Application.DTOs.Attendant
         public bool IsOverCapacity { get; set; }
         public int ExcessSeatCount { get; set; }
         public decimal? SurchargeApplied { get; set; }
+        /// <summary>The booking's owner (GET api/bookings/{id}/attendants puts them first).</summary>
+        public bool IsOwner { get; set; }
+        /// <summary>The owner when not on this room: a row made from the customer record (no access switch / remove).</summary>
+        public bool Synthetic { get; set; }
         /// <summary>Machine ID (WN_HIK_PersonMap.MachineID); null until first enrollment.</summary>
         public string? MachineId { get; set; }
         /// <summary>Verified in the mobile app (Access Request), or null; shown on the web next to the user.</summary>

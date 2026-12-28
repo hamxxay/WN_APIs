@@ -12,6 +12,40 @@ namespace WorkNest.Application.DTOs.Attendance
         public bool Enabled { get; set; }
         public int? CustomerId { get; set; }
         public string? CustomerName { get; set; }
+        /// <summary>Customer's own status: the bookings with attendance on. Staff: every booking with its switch.</summary>
+        public List<AttendanceBookingDto> Bookings { get; set; } = new();
+    }
+
+    public class AttendanceBookingDto
+    {
+        public int BookingId { get; set; }
+        public string Title { get; set; } = string.Empty;
+        public string? From { get; set; }
+        public string? To { get; set; }
+        public bool Enabled { get; set; }
+    }
+
+    /// <summary>GET / PUT api/admin/bookings/{bookingId}/attendance.</summary>
+    public class BookingAttendanceDto
+    {
+        public int BookingId { get; set; }
+        public bool Enabled { get; set; }
+        /// <summary>UTC.</summary>
+        public DateTime? EnabledOn { get; set; }
+        public string? EnabledBy { get; set; }
+    }
+
+    /// <summary>A row of dbo.WN_fn_AttendanceBookings (ATT_05).</summary>
+    public class AttendanceBookingRow
+    {
+        public int BookingId { get; set; }
+        public int CustomerId { get; set; }
+        public string Title { get; set; } = string.Empty;
+        public DateTime? From { get; set; }
+        public DateTime? To { get; set; }
+        public bool Enabled { get; set; }
+        public DateTime? EnabledOn { get; set; }
+        public string? EnabledBy { get; set; }
     }
 
     public class AttendanceShiftDto
@@ -149,13 +183,6 @@ namespace WorkNest.Application.DTOs.Attendance
         public string? CustomerName { get; set; }
         public bool Enabled { get; set; }
         public int EmployeeCount { get; set; }
-    }
-
-    /// <summary>Who counts as the customer's own: everyone in WN_BookingAttendants of the customer, plus the account holder (matched by CNIC / passport).</summary>
-    public class AttendanceOwnPeopleKeys
-    {
-        public HashSet<int> AttendantPersonIds { get; set; } = new();
-        public string? HolderIdNumber { get; set; }
     }
 
     public class AttendancePersonRow

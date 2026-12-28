@@ -55,6 +55,14 @@ namespace WorkNest.API.Controllers
         public Task<IActionResult> Enroll(int bookingId, int personId, string kind, [FromQuery] int? room = null) =>
             RunAsync(userId => _employees.EnrollAsync(bookingId, userId, personId, kind, room));
 
+        /// <summary>
+        /// The owner's own fingerprint or face on the room's machine (long-running, like the employee one). Several-room
+        /// booking: ?bookingDetailId= (or ?room=) picks the room.
+        /// </summary>
+        [HttpPost("api/booking/my/{bookingId:int}/employees/me/enroll/{kind}")]
+        public Task<IActionResult> EnrollMe(int bookingId, string kind, [FromQuery] int? bookingDetailId = null, [FromQuery] int? room = null) =>
+            RunAsync(userId => _employees.EnrollOwnerAsync(bookingId, userId, kind, bookingDetailId ?? room));
+
         private async Task<IActionResult> RunAsync(Func<int, Task<BookingEmployeeOutcome>> action)
         {
             var userId = await _employees.ResolveUserIdAsync(User.GetEmail(), User.FindFirst(ClaimTypes.NameIdentifier)?.Value);
