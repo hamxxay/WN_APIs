@@ -25,8 +25,12 @@ namespace WorkNest.Application.Interfaces
     /// </param>
     /// <param name="UserId">For the audit session context.</param>
     /// <param name="UserEmail">For the audit session context.</param>
+    /// <param name="OnlyUpToNextMonth">
+    /// The "Generate recurring invoice" button (not a super admin): refuse a month further ahead than the billing job would bill now
+    /// (next month, or a period starting within 15 days). End booking / End room re-bills leave it false.
+    /// </param>
     public sealed record RecurringInvoiceRequest(int BookingId, DateTime? PeriodStart = null, DateTime? PeriodEnd = null, bool ExactPeriod = false,
-        int? UserId = null, string? UserEmail = null);
+        int? UserId = null, string? UserEmail = null, bool OnlyUpToNextMonth = false);
 
     /// <param name="FromSchedule">The invoice comes from (or was linked to) the booking's rent schedule.</param>
     /// <param name="ApprovalStatus">The approval status of an invoice that already existed (the procedure path).</param>

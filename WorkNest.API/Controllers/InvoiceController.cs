@@ -1256,6 +1256,27 @@ namespace WorkNest.API.Controllers
             catch { /* session context is best-effort */ }
         }
 
+        /// <summary>
+        /// Stores the signed-in staff member as the invoice's creator (dbo.WN_Invoices_SetCreatedBy, INV_CREATOR_01).
+        /// Best effort: before the script runs, or when the user can't be found, the invoice keeps the booking's owner.
+        /// </summary>
+        private async Task RecordInvoiceCreatorAsync(int invoiceId)
+        {
+            try
+            {
+                using var conn = await OpenConnectionAsync();
+                if (await ResolveUserIdAsync(conn) is not int creatorId) return;
+                using var cmd = new SqlCommand("dbo.WN_Invoices_SetCreatedBy", conn) { CommandType = CommandType.StoredProcedure };
+                cmd.Parameters.AddWithValue("@InvoiceId", invoiceId);
+                cmd.Parameters.AddWithValue("@CreatedById", creatorId);
+                await cmd.ExecuteNonQueryAsync();
+            }
+            catch (SqlException ex)
+            {
+                HttpContext?.RequestServices.GetService<ILogger<InvoiceController>>()?.LogWarning(ex, "Invoice {InvoiceId}: the creator could not be recorded (run INV_CREATOR_01).", invoiceId);
+            }
+        }
+
         private async Task<int?> ResolveUserIdAsync(SqlConnection conn)
         {
             var idClaim = User.FindFirst("id")?.Value ?? User.FindFirst("userId")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
@@ -2378,8 +2399,14 @@ namespace WorkNest.API.Controllers
             {
                 var idClaim = User.FindFirst("id")?.Value ?? User.FindFirst("userId")?.Value ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
                 int? auditUserId = int.TryParse(idClaim, out var parsedId) && parsedId > 0 ? parsedId : null;
+                // Up to next month only (as the billing job), except for a super admin.
+                bool superAdmin = User.IsSuperAdmin() || User.IsInRole("super_admin") || User.IsInRole("SuperAdmin");
                 var made = await RecurringInvoicerFor().CreateAsync(new RecurringInvoiceRequest(bookingId, request?.BillingPeriodStart?.Date,
-                    request?.BillingPeriodEnd?.Date, false, auditUserId, ResolveUserEmail()), HttpContext.RequestAborted);
+                    request?.BillingPeriodEnd?.Date, false, auditUserId, ResolveUserEmail(), OnlyUpToNextMonth: !superAdmin), HttpContext.RequestAborted);
+
+                // The invoice's creator is the staff member who pressed Generate, not the booking's owner.
+                if (made.Status == RecurringInvoiceStatus.Created && made.InvoiceId is int newInvoiceId)
+                    await RecordInvoiceCreatorAsync(newInvoiceId);
 
                 switch (made.Status)
                 {

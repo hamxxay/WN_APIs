@@ -53,6 +53,25 @@ namespace WorkNest.API.Services
             catch { /* session context is best-effort */ }
         }
 
+        /// <summary>
+        /// The latest period start the billing job would bill today: the 1st of next month, or anything starting within 15 days
+        /// (WN_Billing_GetDueBookings: last billed period ends by the end of this month, or within 14 days).
+        /// </summary>
+        public static DateTime LatestStartBillableNow(DateTime today)
+        {
+            var firstOfNextMonth = new DateTime(today.Year, today.Month, 1).AddMonths(1);
+            var soon = today.Date.AddDays(15);
+            return firstOfNextMonth > soon ? firstOfNextMonth : soon;
+        }
+
+        public static string TooFarAheadMessage(DateTime periodStart) =>
+            $"{periodStart:MMMM yyyy} can't be billed yet. Generate recurring invoice bills up to next month only; the billing job bills {periodStart:MMMM yyyy} on time.";
+
+        private RecurringInvoiceResult? RefuseIfTooFarAhead(RecurringInvoiceRequest request, DateTime periodStart) =>
+            request.OnlyUpToNextMonth && periodStart.Date > LatestStartBillableNow(_clock.Today)
+                ? new(RecurringInvoiceStatus.Refused, TooFarAheadMessage(periodStart))
+                : null;
+
         public async Task<RecurringInvoiceResult> CreateAsync(RecurringInvoiceRequest request, CancellationToken ct = default)
         {
             int bookingId = request.BookingId;
@@ -118,6 +137,17 @@ namespace WorkNest.API.Services
                                 $"The rent schedule's next month to bill is {next.Figures.PeriodStart:d MMM yyyy} - {next.Figures.PeriodEnd:d MMM yyyy}, not {request.PeriodStart:d MMM yyyy} - {request.PeriodEnd:d MMM yyyy}.");
                     }
 
+                    // The Generate button bills up to next month only: look at the rent schedule's next month before billing anything.
+                    if (request.OnlyUpToNextMonth)
+                    {
+                        try
+                        {
+                            var (hasRows, nextRow) = await _schedule.GetNextInvoiceSourceAsync(bookingId, ct);
+                            if (hasRows && nextRow != null && RefuseIfTooFarAhead(request, nextRow.Figures.PeriodStart) is { } tooFar) return tooFar;
+                        }
+                        catch (BookingScheduleRuleException) { /* answered by the billing below */ }
+                    }
+
                     // Combined invoice (Tasks/combined_invoice_build_plan.md 2.7): first, as the billing job. Like the rent-schedule path below it bills
                     // the next month (a period in the request is ignored), so pressing again bills the following month, as for any booking.
                     // An exact period (4.1 / 4.2, End booking's and End room's re-bill): that month only, for every booking that combines in it, so a
@@ -173,6 +203,8 @@ namespace WorkNest.API.Services
                     var lastEndVal = await lastEndCmd.ExecuteScalarAsync();
                     periodStart = lastEndVal != null && lastEndVal != DBNull.Value ? ((DateTime)lastEndVal).Date.AddDays(1) : contractStart.Date;
                 }
+
+                if (RefuseIfTooFarAhead(request, periodStart) is { } tooFarAhead) return tooFarAhead;
 
                 // An exact period (End booking) may be a single last day: it ends on the contract end, which is then also its start.
                 bool contractOver = request.ExactPeriod ? periodStart > contractEnd.Date : periodStart >= contractEnd.Date;
