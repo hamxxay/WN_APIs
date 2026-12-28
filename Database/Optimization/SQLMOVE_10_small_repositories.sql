@@ -319,7 +319,7 @@ BEGIN
                NULL, NULL, NULL, ISNULL(@UserId, -1), @UserEmail, SYSUTCDATETIME(), N'WorkNest.API'
         FROM @old o;
     COMMIT;
-    SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM @old) THEN 1 ELSE 0 END AS INT), (SELECT TOP 1 SettingValue FROM @old);
+    SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM @old) THEN 1 ELSE 0 END AS INT) AS Found, (SELECT TOP 1 SettingValue FROM @old) AS OldValue;
 END;
 GO
 SELECT name, create_date, modify_date

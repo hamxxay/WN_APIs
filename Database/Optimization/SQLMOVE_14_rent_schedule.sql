@@ -108,7 +108,7 @@ CREATE OR ALTER PROCEDURE dbo.WN_BookingSchedule_GetRowsForOfferRemoval
 AS
 BEGIN
     SET NOCOUNT ON;
-    SELECT RowNo, MonthlyRent, DiscountType, DiscountValue, Tax, ISNULL(SecurityDeposit, 0) FROM dbo.WN_BookingSchedule WHERE BookingId = @b ORDER BY RowNo;
+    SELECT RowNo, MonthlyRent, DiscountType, DiscountValue, Tax, ISNULL(SecurityDeposit, 0) AS SecurityDeposit FROM dbo.WN_BookingSchedule WHERE BookingId = @b ORDER BY RowNo;
 END;
 GO
 -- ---- Change requests --------------------------------------------------------------------------------------------------

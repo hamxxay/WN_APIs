@@ -328,7 +328,7 @@
       "name": "BookingRoomsRepository.RemoveOfferFromRoomRowsAsync (read): WN_BookingRoomSchedule_GetRowsForOfferRemoval",
       "ordered": true,
       "old": {
-        "sql": "SELECT BookingDetailId, RowNo, MonthlyRent, DiscountType, DiscountValue, Tax, ISNULL(SecurityDeposit, 0) FROM dbo.WN_BookingRoomSchedule WHERE BookingId = @b ORDER BY BookingDetailId, RowNo"
+        "sql": "SELECT BookingDetailId, RowNo, MonthlyRent, DiscountType, DiscountValue, Tax, ISNULL(SecurityDeposit, 0) AS SecurityDeposit FROM dbo.WN_BookingRoomSchedule WHERE BookingId = @b ORDER BY BookingDetailId, RowNo"
       },
       "new": {
         "proc": "dbo.WN_BookingRoomSchedule_GetRowsForOfferRemoval"

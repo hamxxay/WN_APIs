@@ -49,7 +49,7 @@ BEGIN
     SET NOCOUNT ON;
     DECLARE @L TABLE (Id INT PRIMARY KEY);
     INSERT INTO @L (Id) SELECT DISTINCT TRY_CAST(value AS INT) FROM STRING_SPLIT(@Ids, ',') WHERE TRY_CAST(value AS INT) IS NOT NULL;
-    SELECT b.Id, b.DiscountMode, b.DiscountPercent, d.Id, d.SpaceId, COALESCE(s.Name, d.SpaceName), COALESCE(s.Code, d.SpaceCode), d.Seats, d.MonthlyRent,
+    SELECT b.Id, b.DiscountMode, b.DiscountPercent, d.Id AS BookingDetailId, d.SpaceId, COALESCE(s.Name, d.SpaceName) AS SpaceName, COALESCE(s.Code, d.SpaceCode) AS SpaceCode, d.Seats, d.MonthlyRent,
                         d.DiscountType, d.DiscountValue, d.RoomStatus, d.RoomEndDate
                     FROM dbo.WN_Bookings b WITH (NOLOCK)
                     JOIN dbo.WN_BookingDetails d WITH (NOLOCK) ON d.BookingGuid = b.IdGUID
@@ -76,8 +76,8 @@ AS
 BEGIN
     SET NOCOUNT ON;
     SELECT (SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WITH (NOLOCK)
-                    WHERE SettingKey = N'CombineInvoices' AND LOWER(LTRIM(RTRIM(SettingValue))) IN (N'true', N'1')) THEN 1 ELSE 0 END),
-           CASE WHEN NULLIF(@Code, N'') IS NULL THEN 0 ELSE CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Customers WITH (NOLOCK) WHERE Code = @Code AND KeepInvoicesSeparate = 1) THEN 1 ELSE 0 END END
+                    WHERE SettingKey = N'CombineInvoices' AND LOWER(LTRIM(RTRIM(SettingValue))) IN (N'true', N'1')) THEN 1 ELSE 0 END) AS CombineInvoices,
+           CASE WHEN NULLIF(@Code, N'') IS NULL THEN 0 ELSE CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Customers WITH (NOLOCK) WHERE Code = @Code AND KeepInvoicesSeparate = 1) THEN 1 ELSE 0 END END AS KeepInvoicesSeparate
 END;
 GO
 

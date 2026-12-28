@@ -35,7 +35,7 @@
       "name": "BookingRoomsRepository.GetRoomsOfBookingsAsync: WN_Bookings_GetRooms",
       "ordered": true,
       "old": {
-        "sql": "SELECT b.Id, b.DiscountMode, b.DiscountPercent, d.Id, d.SpaceId, COALESCE(s.Name, d.SpaceName), COALESCE(s.Code, d.SpaceCode), d.Seats, d.MonthlyRent,\n                    d.DiscountType, d.DiscountValue, d.RoomStatus, d.RoomEndDate\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                JOIN dbo.WN_BookingDetails d WITH (NOLOCK) ON d.BookingGuid = b.IdGUID\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = d.SpaceId\n                WHERE b.Id IN ({Ids}) AND b.DiscountMode IS NOT NULL AND d.SpaceId IS NOT NULL AND ISNULL(d.IsDeleted, 0) = 0\n                ORDER BY b.Id, d.Id"
+        "sql": "SELECT b.Id, b.DiscountMode, b.DiscountPercent, d.Id AS BookingDetailId, d.SpaceId, COALESCE(s.Name, d.SpaceName) AS SpaceName, COALESCE(s.Code, d.SpaceCode) AS SpaceCode, d.Seats, d.MonthlyRent,\n                    d.DiscountType, d.DiscountValue, d.RoomStatus, d.RoomEndDate\n                FROM dbo.WN_Bookings b WITH (NOLOCK)\n                JOIN dbo.WN_BookingDetails d WITH (NOLOCK) ON d.BookingGuid = b.IdGUID\n                LEFT JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = d.SpaceId\n                WHERE b.Id IN ({Ids}) AND b.DiscountMode IS NOT NULL AND d.SpaceId IS NOT NULL AND ISNULL(d.IsDeleted, 0) = 0\n                ORDER BY b.Id, d.Id"
       },
       "new": {
         "proc": "dbo.WN_Bookings_GetRooms"
@@ -62,7 +62,7 @@
     {
       "name": "CombinedInvoiceRepository.GetSettingsAsync (a customer code): WN_Combine_GetSettings",
       "old": {
-        "sql": "SELECT (SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WITH (NOLOCK)\n                WHERE SettingKey = N'CombineInvoices' AND LOWER(LTRIM(RTRIM(SettingValue))) IN (N'true', N'1')) THEN 1 ELSE 0 END), CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Customers WITH (NOLOCK) WHERE Code = @Code AND KeepInvoicesSeparate = 1) THEN 1 ELSE 0 END"
+        "sql": "SELECT (SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WITH (NOLOCK)\n                WHERE SettingKey = N'CombineInvoices' AND LOWER(LTRIM(RTRIM(SettingValue))) IN (N'true', N'1')) THEN 1 ELSE 0 END) AS CombineInvoices, CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_Customers WITH (NOLOCK) WHERE Code = @Code AND KeepInvoicesSeparate = 1) THEN 1 ELSE 0 END AS KeepInvoicesSeparate"
       },
       "new": {
         "proc": "dbo.WN_Combine_GetSettings"
@@ -76,7 +76,7 @@
     {
       "name": "CombinedInvoiceRepository.GetSettingsAsync (no code: keep = 0): WN_Combine_GetSettings",
       "old": {
-        "sql": "SELECT (SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WITH (NOLOCK)\n                WHERE SettingKey = N'CombineInvoices' AND LOWER(LTRIM(RTRIM(SettingValue))) IN (N'true', N'1')) THEN 1 ELSE 0 END), 0"
+        "sql": "SELECT (SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.WN_BillingSettings WITH (NOLOCK)\n                WHERE SettingKey = N'CombineInvoices' AND LOWER(LTRIM(RTRIM(SettingValue))) IN (N'true', N'1')) THEN 1 ELSE 0 END) AS CombineInvoices, 0 AS KeepInvoicesSeparate"
       },
       "new": {
         "proc": "dbo.WN_Combine_GetSettings"
