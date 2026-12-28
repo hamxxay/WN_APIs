@@ -157,6 +157,12 @@ namespace WorkNest.Application.DTOs.Attendant
         /// <summary>Email registered for the matched person (server side only).</summary>
         [System.Text.Json.Serialization.JsonIgnore]
         public string? PersonEmail { get; set; }
+        /// <summary>Matched as the customer who made the booking (not an access user): opens with the app's Unlock button only.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public bool IsOwner { get; set; }
+        /// <summary>The owner's rooms (Confirmed, not ended), when <see cref="IsOwner"/>.</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public List<WorkNest.Application.DTOs.HikDevice.HikAttendantContext> OwnerRooms { get; set; } = new();
     }
 
     /// <summary>App "Unlock door": the verified details again + the room (booking) + optionally the door.</summary>

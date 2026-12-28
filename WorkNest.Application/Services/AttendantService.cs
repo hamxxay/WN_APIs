@@ -88,7 +88,7 @@ namespace WorkNest.Application.Services
                 .Where(p => p.Score >= 2)
                 .ToList();
             if (people.Count == 0)
-                return new MobileAccessVerifyResult { Message = noMatch };
+                return await VerifyBookingOwnerAsync(email, Score) ?? new MobileAccessVerifyResult { Message = noMatch };
 
             int best = people.Max(p => p.Score);
             var top = people.Where(p => p.Score == best).ToList();
@@ -117,6 +117,53 @@ namespace WorkNest.Application.Services
                 Spaces = spaces,
                 PersonId = Convert.ToInt32(rows[0]["PersonId"]),
                 PersonEmail = (rows[0]["Email"]?.ToString() ?? "").Trim()
+            };
+        }
+
+        /// <summary>
+        /// The customer who made the booking is not an access user, but may open their own rooms with the app's Unlock
+        /// button (no fingerprint / face / machine enrolment). Same matching rule as access users; the customer's
+        /// email is the lookup key, so it must be entered. Null when the details are not a booking owner's.
+        /// </summary>
+        private async Task<MobileAccessVerifyResult?> VerifyBookingOwnerAsync(string email, Func<IDictionary<string, object?>, int> score)
+        {
+            if (email.Length == 0) return null;
+            var rows = (await _db.GetMobileOwnerRoomsDbAsync(email)).ToList();
+            if (rows.Count == 0 || score(rows[0]) < 2) return null;
+
+            var rooms = rows
+                .GroupBy(r => Convert.ToInt32(r["BookingDetailId"]))
+                .Select(g => g.First())
+                .Select(r => new HikAttendantContext
+                {
+                    PersonId = 0,
+                    BookingDetailId = Convert.ToInt32(r["BookingDetailId"]),
+                    Name = r["Name"]?.ToString() ?? "",
+                    Email = (r["Email"]?.ToString() ?? "").Trim(),
+                    IdNumber = r["IdNumber"]?.ToString() ?? "",
+                    StartDateTime = r["StartDateTime"] as DateTime?,
+                    EndDateTime = r["EndDateTime"] as DateTime?,
+                    SpaceCode = r["SpaceCode"]?.ToString(),
+                    SpaceName = r["SpaceName"]?.ToString(),
+                    SpaceCategory = r["SpaceCategory"]?.ToString(),
+                    SpaceTypeName = r["SpaceTypeName"]?.ToString(),
+                    SpaceTypeCategory = r["SpaceTypeCategory"]?.ToString(),
+                    BookingGuid = r["BookingGuid"] is Guid bg ? bg : (Guid.TryParse(r["BookingGuid"]?.ToString(), out var pg) ? pg : null),
+                    IsSuspended = Convert.ToBoolean(r["IsSuspended"]),
+                    IsEnabled = true
+                })
+                .ToList();
+
+            return new MobileAccessVerifyResult
+            {
+                Matched = true,
+                CanOpenDoor = true,
+                IsOwner = true,
+                Message = "Access verified.",
+                Name = rooms[0].Name,
+                PersonEmail = rooms[0].Email,
+                OwnerRooms = rooms,
+                Spaces = rooms.Select(r => new MobileAccessSpaceDto { BookingDetailId = r.BookingDetailId, SpaceName = r.SpaceName ?? "", IsEnabled = true }).ToList()
             };
         }
 

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using WorkNest.Application.DTOs.Attendant;
+using WorkNest.Application.DTOs.HikDevice;
 using WorkNest.Application.Helpers;
 using WorkNest.Application.Interfaces;
 using WorkNest.Common.Responses;
@@ -34,17 +35,28 @@ namespace WorkNest.API.Controllers
         /// room must be one of theirs with access on, and the company must have registered an email for them that is the
         /// email of the logged-in account — knowing someone's name and CNIC is not enough to open their door.
         /// </summary>
-        private async Task<(int? PersonId, IActionResult? Error)> ResolveDoorUserAsync(MobileDoorRequest request)
+        /// <remarks>
+        /// The customer who made the booking matches too (<see cref="MobileAccessVerifyResult.IsOwner"/>): they get
+        /// their room back instead of a person id, and open it with the app's Unlock button only.
+        /// </remarks>
+        private async Task<(int? PersonId, HikAttendantContext? OwnerRoom, IActionResult? Error)> ResolveDoorUserAsync(MobileDoorRequest request)
         {
             var verified = await _attendants.VerifyMobileAccessAsync(request);
-            if (!verified.Matched || verified.PersonId is not int personId)
-                return (null, Ok(ApiResponse.Fail(verified.Message)));
+            if (!verified.Matched || (verified.PersonId is null && !verified.IsOwner))
+                return (null, null, Ok(ApiResponse.Fail(verified.Message)));
             var refusal = MobileDoorAccount.Refusal(verified.PersonEmail, User.GetEmail());
             if (refusal != null)
-                return (null, Ok(ApiResponse.Fail(refusal)));
+                return (null, null, Ok(ApiResponse.Fail(refusal)));
+            if (verified.IsOwner)
+            {
+                var room = verified.OwnerRooms.FirstOrDefault(r => r.BookingDetailId == request.BookingDetailId);
+                return room == null
+                    ? (null, null, Ok(ApiResponse.Fail("You can only unlock your own room's door.")))
+                    : (null, room, null);
+            }
             if (!verified.Spaces.Any(sp => sp.BookingDetailId == request.BookingDetailId && sp.IsEnabled))
-                return (null, Ok(ApiResponse.Fail("Your access to this room is turned off. Contact your company admin or reception.")));
-            return (personId, null);
+                return (null, null, Ok(ApiResponse.Fail("Your access to this room is turned off. Contact your company admin or reception.")));
+            return (verified.PersonId, null, null);
         }
 
         /// <summary>
@@ -54,11 +66,13 @@ namespace WorkNest.API.Controllers
         [HttpPost("api/mobile/access/confirm")]
         public async Task<IActionResult> Confirm([FromBody] MobileDoorRequest request)
         {
-            var (personId, error) = await ResolveDoorUserAsync(request ?? new MobileDoorRequest());
+            var (personId, ownerRoom, error) = await ResolveDoorUserAsync(request ?? new MobileDoorRequest());
             if (error != null) return error;
             var now = DateTime.UtcNow;
             var expires = now.AddDays(AppVerificationDays);
-            var saved = await _db.UpsertMobileAccessVerificationDbAsync(personId!.Value, request!.BookingDetailId, User.GetEmail()!.Trim(), now, expires);
+            // The booking owner is not an access user (no person row), so there is no verification record to keep.
+            var saved = ownerRoom == null
+                && await _db.UpsertMobileAccessVerificationDbAsync(personId!.Value, request!.BookingDetailId, User.GetEmail()!.Trim(), now, expires);
             return Ok(ApiResponse.Ok(new { verifiedAt = now, expiresAt = expires, recorded = saved }, "Access verified."));
         }
 
@@ -67,9 +81,11 @@ namespace WorkNest.API.Controllers
         // Logged-in users only: the per-user default limit applies (a per-IP limit would throttle the whole office Wi-Fi).
         public async Task<IActionResult> Doors([FromBody] MobileDoorRequest request)
         {
-            var (personId, error) = await ResolveDoorUserAsync(request ?? new MobileDoorRequest());
+            var (personId, ownerRoom, error) = await ResolveDoorUserAsync(request ?? new MobileDoorRequest());
             if (error != null) return error;
-            var result = await _doors.GetDoorsAsync(request!.BookingDetailId, personId!.Value);
+            var result = ownerRoom != null
+                ? await _doors.GetOwnerDoorsAsync(ownerRoom)
+                : await _doors.GetDoorsAsync(request!.BookingDetailId, personId!.Value);
             return Ok(result.Ok ? ApiResponse.Ok(result, result.Message) : ApiResponse.Fail(result.Message));
         }
 
@@ -79,12 +95,14 @@ namespace WorkNest.API.Controllers
         public async Task<IActionResult> Open([FromBody] MobileDoorRequest request)
         {
             if (request?.DeviceId is not int deviceId) return Ok(ApiResponse.Fail("Choose the door to unlock."));
-            var (personId, error) = await ResolveDoorUserAsync(request);
+            var (personId, ownerRoom, error) = await ResolveDoorUserAsync(request);
             if (error != null) return error;
-            var result = await _doors.OpenDoorAsync(request.BookingDetailId, personId!.Value, deviceId, User.GetEmail());
-            if (result.Ok)
+            var result = ownerRoom != null
+                ? await _doors.OpenOwnerDoorAsync(ownerRoom, deviceId, User.GetEmail())
+                : await _doors.OpenDoorAsync(request.BookingDetailId, personId!.Value, deviceId, User.GetEmail());
+            if (result.Ok && personId is int)
             {
-                try { await _db.TouchMobileAccessUnlockDbAsync(personId.Value, User.GetEmail()!.Trim(), DateTime.UtcNow); }
+                try { await _db.TouchMobileAccessUnlockDbAsync(personId!.Value, User.GetEmail()!.Trim(), DateTime.UtcNow); }
                 catch { /* the unlock itself already happened and is logged */ }
             }
             return Ok(result.Ok ? ApiResponse.Ok(result, result.Message) : ApiResponse.Fail(result.Message));

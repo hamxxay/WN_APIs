@@ -21,8 +21,10 @@ namespace WorkNest.Application.Services
         }
 
         private async Task<(HikAttendantContext? Ctx, List<MobileDoorDto> Doors, List<HikDeviceConnection> Devices)> MobileDoorsOfAsync(int bookingDetailId, int personId)
+            => await MobileDoorsOfAsync(await _db.GetHikAttendantContextDbAsync(bookingDetailId, personId));
+
+        private async Task<(HikAttendantContext? Ctx, List<MobileDoorDto> Doors, List<HikDeviceConnection> Devices)> MobileDoorsOfAsync(HikAttendantContext? ctx)
         {
-            var ctx = await _db.GetHikAttendantContextDbAsync(bookingDetailId, personId);
             if (ctx == null) return (null, new(), new());
             // The app opens only the booked room's door; entrances are opened with card, fingerprint or face.
             var (_, room) = await ResolveBookingMachinesAsync(ctx);
@@ -34,8 +36,15 @@ namespace WorkNest.Application.Services
         }
 
         public async Task<MobileDoorsResult> GetDoorsAsync(int bookingDetailId, int personId)
+            => DoorsResult(await MobileDoorsOfAsync(bookingDetailId, personId));
+
+        /// <summary>The booking owner's room (not an access user): the same doors, for the app's Unlock button only.</summary>
+        public async Task<MobileDoorsResult> GetOwnerDoorsAsync(HikAttendantContext room)
+            => DoorsResult(await MobileDoorsOfAsync(room));
+
+        private MobileDoorsResult DoorsResult((HikAttendantContext? Ctx, List<MobileDoorDto> Doors, List<HikDeviceConnection> Devices) found)
         {
-            var (ctx, doors, _) = await MobileDoorsOfAsync(bookingDetailId, personId);
+            var (ctx, doors, _) = found;
             var blocked = MobileDoorBlocked(ctx);
             if (blocked != null) return new MobileDoorsResult { Message = blocked, SpaceName = ctx?.SpaceName };
             if (doors.Count == 0)
@@ -44,8 +53,15 @@ namespace WorkNest.Application.Services
         }
 
         public async Task<MobileOpenDoorResult> OpenDoorAsync(int bookingDetailId, int personId, int deviceId, string? byEmail)
+            => await OpenDoorOfAsync(await MobileDoorsOfAsync(bookingDetailId, personId), deviceId, byEmail);
+
+        /// <summary>The booking owner unlocks their own room from the app (no machine enrolment); logged like any app unlock.</summary>
+        public async Task<MobileOpenDoorResult> OpenOwnerDoorAsync(HikAttendantContext room, int deviceId, string? byEmail)
+            => await OpenDoorOfAsync(await MobileDoorsOfAsync(room), deviceId, byEmail);
+
+        private async Task<MobileOpenDoorResult> OpenDoorOfAsync((HikAttendantContext? Ctx, List<MobileDoorDto> Doors, List<HikDeviceConnection> Devices) found, int deviceId, string? byEmail)
         {
-            var (ctx, doors, devices) = await MobileDoorsOfAsync(bookingDetailId, personId);
+            var (ctx, doors, devices) = found;
             var blocked = MobileDoorBlocked(ctx);
             if (blocked != null) return new MobileOpenDoorResult { Message = blocked };
             // Only the account with the person's registered email opens their door; no email on record = no app unlock.

@@ -435,6 +435,8 @@ namespace WorkNest.Application.Interfaces
         Task<bool> SetUserLocationsAsync(int userId, IReadOnlyCollection<int> locationIds, int? actorId);
         Task<int?> GetSpaceLocationIdAsync(int spaceId);
         Task<IEnumerable<IDictionary<string, object?>>> GetActiveAttendantAssignmentCandidatesDbAsync(string email, string idNumber, string phoneKey, string name);
+        /// <summary>The booking owner's (customer's) Confirmed rooms that have not ended, for the app's Unlock button (dbo.WN_MobileAccess_OwnerRooms_Get).</summary>
+        Task<IEnumerable<IDictionary<string, object?>>> GetMobileOwnerRoomsDbAsync(string email);
         Task<IDictionary<string, object?>> AssignAttendantToBookingSpAsync(int bookingDetailId, int personId, int customerId, DateTime assignedFrom, bool allowOverCapacity = true);
         Task SoftRemoveAttendantFromBookingDbAsync(int bookingDetailId, int personId);
         Task<int> ToggleAccessStatusSpAsync(int bookingDetailId, int customerId, int? personId, bool isEnabled);

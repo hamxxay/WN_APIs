@@ -3905,6 +3905,15 @@ END";
         /// Current booking assignments of attendants matching ANY of the given values (read-only; mobile access
         /// matching). Empty values are ignored; the caller scores how many fields actually match.
         /// </summary>
+        public async Task<IEnumerable<IDictionary<string, object?>>> GetMobileOwnerRoomsDbAsync(string email)
+        {
+            await using var c = await Open();
+            await using var cmd = SP("dbo.WN_MobileAccess_OwnerRooms_Get", c);
+            cmd.Parameters.Add("@Email", SqlDbType.NVarChar, 256).Value = (email ?? "").Trim().ToLowerInvariant();
+            await using var r = await cmd.ExecuteReaderAsync();
+            return await ReadAllRowsAsync(r);
+        }
+
         public async Task<IEnumerable<IDictionary<string, object?>>> GetActiveAttendantAssignmentCandidatesDbAsync(string email, string idNumber, string phoneKey, string name)
         {
             await using var c = await Open();
