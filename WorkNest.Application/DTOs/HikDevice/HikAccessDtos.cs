@@ -20,10 +20,25 @@ namespace WorkNest.Application.DTOs.HikDevice
         public string? Time { get; set; }
         /// <summary>For a "door opened" event without a person: who unlocked it from the app or Door control.</summary>
         public HikUnlockedByDto? UnlockedBy { get; set; }
+        /// <summary>
+        /// For an unlock event: what released the lock — app | remote | fingerprint | face | card | credential (the
+        /// person's scan just before), exit (exit button inside), or none (nothing recorded). Null for other events.
+        /// </summary>
+        public string? UnlockSource { get; set; }
+        /// <summary>The person whose scan released the lock (UnlockSource fingerprint / face / card / credential).</summary>
+        public string? UnlockPerson { get; set; }
+        /// <summary>That person's machine member number.</summary>
+        public string? UnlockPersonNo { get; set; }
     }
 
     /// <summary>Via: "app" (app unlock) or "remote" (Door control).</summary>
     public sealed record HikUnlockedByDto(string Name, string Email, string Via);
+
+    /// <summary>
+    /// One machine event code from WN_HIK_EventCategories (HIK_EVT_01). Kind: unlock | relock | exit-press |
+    /// exit-release | credential-ok | credential-fail, or null.
+    /// </summary>
+    public sealed record HikEventCategory(int Code, string Label, bool IsDenied, string? Kind);
 
     public class HikSyncActivityDto
     {

@@ -12,15 +12,6 @@ namespace WorkNest.Application.Services
     {
         private const string TimeFormat = "yyyy-MM-ddTHH:mm:ss";
 
-        // Fallback labels when WN_HIK_EventCategories has no row (mirrors HIK eventCategories.js).
-        private static readonly Dictionary<int, string> EventLabels = new()
-        {
-            [1] = "Entry authorized", [2] = "Card + password", [8] = "Card verify failed", [9] = "Unregistered card",
-            [21] = "Door opened", [22] = "Door closed", [23] = "Door open timeout", [24] = "Door forced open (alarm)",
-            [27] = "Remote unlock", [38] = "Fingerprint OK", [39] = "Fingerprint denied", [75] = "Face OK",
-            [76] = "Face not recognized", [104] = "Face OK", [112] = "Entry denied (expired)"
-        };
-
         private readonly IDbRepository _db;
 
         private readonly IBusinessClock _clock;
@@ -28,9 +19,13 @@ namespace WorkNest.Application.Services
         /// <summary>Unlock lines for "who opened the door" (null in tests that don't need them).</summary>
         private readonly IDoorControlRepository? _unlocks;
 
-        public HikAccessService(IDbRepository db, IBusinessClock clock, IDoorControlRepository? unlocks = null)
+        /// <summary>The event codes' meanings (WN_HIK_EventCategories); null in tests that don't need them.</summary>
+        private readonly IHikSyncRepository? _categories;
+
+        public HikAccessService(IDbRepository db, IBusinessClock clock, IDoorControlRepository? unlocks = null, IHikSyncRepository? categories = null)
         {
             _unlocks = unlocks;
+            _categories = categories;
             _db = db;
             _clock = clock;
         }
@@ -89,27 +84,39 @@ namespace WorkNest.Application.Services
             return await MapEventsAsync(rows);
         }
 
-        /// <summary>Maps the events and, with one query over their time span, names who unlocked the anonymous openings.</summary>
+        /// <summary>
+        /// Maps the events and says what released the lock on each unlock: the app / Door control (one query over their
+        /// time span), a scan just before, the exit button, or nothing recorded. Which code is which comes from
+        /// WN_HIK_EventCategories.Kind (HIK_EVT_01); before that script has run the events show without it.
+        /// </summary>
         private async Task<List<HikAccessEventDto>> MapEventsAsync(IEnumerable<IDictionary<string, object?>> rows)
         {
             var events = rows.Select(MapEvent).ToList();
-            if (_unlocks == null) return events;
+            List<HikEventCategory> kinds;
+            try { kinds = _categories == null ? new() : await _categories.GetEventCategoriesAsync(); }
+            catch { kinds = new(); }
+            var meaning = new DoorEventMeaning(kinds);
+            if (!meaning.Known) return events;
 
             var openings = events
-                .Where(DoorUnlockAttribution.IsAnonymousOpening)
-                .Select(e => (Event: e, At: DateTime.TryParse(e.Time, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var at) ? at : (DateTime?)null))
+                .Where(e => meaning.IsAnonymousUnlock(e))
+                .Select(e => (Event: e, At: DoorUnlockAttribution.At(e)))
                 .Where(x => x.At != null)
                 .Select(x => (x.Event, At: x.At!.Value))
                 .ToList();
-            if (openings.Count == 0) return events;
-
-            try
+            if (_unlocks != null && openings.Count > 0)
             {
-                var unlocks = await _unlocks.GetUnlocksAsync(
-                    openings.Min(o => o.At) - DoorUnlockAttribution.Window, openings.Max(o => o.At) + DoorUnlockAttribution.Window);
-                DoorUnlockAttribution.Attach(openings, unlocks);
+                try
+                {
+                    var unlocks = await _unlocks.GetUnlocksAsync(
+                        openings.Min(o => o.At) - DoorUnlockAttribution.Window, openings.Max(o => o.At) + DoorUnlockAttribution.Window);
+                    DoorUnlockAttribution.Attach(openings, unlocks);
+                }
+                catch (DoorControlNotInstalledException) { /* DOOR_01 not run yet: no app / Door control names */ }
+                var named = await NameUnlockersAsync(events.Select(e => e.UnlockedBy));
+                foreach (var e in events) e.UnlockedBy = named(e.UnlockedBy);
             }
-            catch (DoorControlNotInstalledException) { /* DOOR_01 not run yet: the events show without a name */ }
+            DoorUnlockAttribution.Explain(events, meaning);
             return events;
         }
 
@@ -122,17 +129,42 @@ namespace WorkNest.Application.Services
                 var allowed = (await _db.GetHikDevicesAsync(null, locationIds)).Select(d => d.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 rows = rows.Where(r => string.IsNullOrWhiteSpace(Str(r, "device_name")) || allowed.Contains(Str(r, "device_name")!)).ToList();
             }
-            return rows.Select(r => new HikSyncActivityDto
+            var parsed = rows.Select(r => (Row: r, Who: DoorUnlockAttribution.Parse(Str(r, "action"), Str(r, "detail")))).ToList();
+            var named = await NameUnlockersAsync(parsed.Select(p => p.Who));
+            return parsed.Select(p => new HikSyncActivityDto
             {
-                Id = Long(r, "id"),
-                Action = Str(r, "action"),
-                Ok = Bool(r, "ok"),
-                Detail = Str(r, "detail"),
-                UnlockedBy = DoorUnlockAttribution.Parse(Str(r, "action"), Str(r, "detail")),
-                Time = Time(r, "ts"),
-                EmployeeName = Str(r, "employee_name"),
-                DeviceName = Str(r, "device_name")
+                Id = Long(p.Row, "id"),
+                Action = Str(p.Row, "action"),
+                Ok = Bool(p.Row, "ok"),
+                Detail = Str(p.Row, "detail"),
+                UnlockedBy = named(p.Who),
+                Time = Time(p.Row, "ts"),
+                EmployeeName = Str(p.Row, "employee_name"),
+                DeviceName = Str(p.Row, "device_name")
             }).ToList();
+        }
+
+        /// <summary>
+        /// Unlock lines written with only an email as the name (e.g. "Unlocked remotely by a@b.com (a@b.com)") get the
+        /// user's name from their account, so the log shows the person and their email. One lookup per distinct email.
+        /// </summary>
+        private async Task<Func<HikUnlockedByDto?, HikUnlockedByDto?>> NameUnlockersAsync(IEnumerable<HikUnlockedByDto?> people)
+        {
+            static bool NeedsName(HikUnlockedByDto? u) => u != null && u.Email.Length > 0
+                && (string.IsNullOrWhiteSpace(u.Name) || u.Name.Equals(u.Email, StringComparison.OrdinalIgnoreCase));
+            var emails = people.Where(NeedsName).Select(u => u!.Email).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var email in emails)
+            {
+                try
+                {
+                    var row = await _db.GetUserByEmailAsync(email);
+                    var name = row?.FirstOrDefault(kv => kv.Key.Equals("Name", StringComparison.OrdinalIgnoreCase)).Value?.ToString()?.Trim();
+                    if (!string.IsNullOrEmpty(name)) names[email] = name;
+                }
+                catch { /* keep the email */ }
+            }
+            return u => NeedsName(u) && names.TryGetValue(u!.Email, out var n) ? u with { Name = n } : u;
         }
 
         public async Task<HikAccessAnalyticsDto> GetAnalyticsAsync(DateTime from, DateTime to, IReadOnlyCollection<int>? locationIds = null)
@@ -222,7 +254,7 @@ namespace WorkNest.Application.Services
             var cardNo = Str(r, "card_no");
             var label = Str(r, "label");
             if (string.IsNullOrWhiteSpace(label))
-                label = code.HasValue && EventLabels.TryGetValue(code.Value, out var l) ? l : $"Event {code}";
+                label = $"Event {code}"; // the procedure takes the label from WN_HIK_EventCategories
 
             return new HikAccessEventDto
             {

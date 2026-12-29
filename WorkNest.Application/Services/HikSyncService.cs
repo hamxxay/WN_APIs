@@ -77,14 +77,21 @@ namespace WorkNest.Application.Services
         /// <summary>Hash of the rows last written by SyncUsersTableAsync (null until the first rebuild after start).</summary>
         private string? _lastUsersFingerprint;
 
-        // Hikvision access_event_category codes (HIK eventCategories.js).
-        private static readonly Dictionary<int, string> EventLabels = new()
+        // The event labels come from WN_HIK_EventCategories (HIK_EVT_01), read again every 10 minutes.
+        private Dictionary<int, string> _eventLabels = new();
+        private DateTimeOffset _eventLabelsAt = DateTimeOffset.MinValue;
+
+        private async Task<Dictionary<int, string>> EventLabelsAsync()
         {
-            [1] = "Entry authorized", [2] = "Card + password", [21] = "Door opened", [22] = "Door closed",
-            [23] = "Door open timeout", [27] = "Remote unlock (dashboard)", [38] = "Fingerprint OK", [39] = "Fingerprint denied",
-            [75] = "Face OK", [76] = "Face not recognized", [112] = "Entry denied (expired)", [8] = "Card verify failed",
-            [9] = "Unregistered card", [24] = "Door forced open (alarm)", [104] = "Face OK", [151] = "Machine event 151"
-        };
+            if (DateTimeOffset.UtcNow - _eventLabelsAt < TimeSpan.FromMinutes(10)) return _eventLabels;
+            try
+            {
+                _eventLabels = (await _repo.GetEventCategoriesAsync()).ToDictionary(c => c.Code, c => c.Label);
+                _eventLabelsAt = DateTimeOffset.UtcNow;
+            }
+            catch (Exception ex) { _logger.LogWarning(ex, "Could not read the HIK event labels"); }
+            return _eventLabels;
+        }
 
         private readonly IHikSyncRepository _repo;
         private readonly IHikIsapiClient _isapi;
@@ -1016,7 +1023,8 @@ namespace WorkNest.Application.Services
             var t = e["time"]?.ToString() ?? string.Empty;
             if (t.Length < 19 || !DateTime.TryParse(t[..19], out var eventTime)) return false;
             int? minor = int.TryParse(e["minor"]?.ToString(), out var mn) && mn != 0 ? mn : null;
-            var label = minor.HasValue && EventLabels.TryGetValue(minor.Value, out var l) ? l : $"Event {e["minor"]}";
+            var labels = await EventLabelsAsync();
+            var label = minor.HasValue && labels.TryGetValue(minor.Value, out var l) ? l : $"Event {e["minor"]}";
             var emp = e["employeeNoString"]?.ToString();
             var card = e["cardNo"]?.ToString();
             return await _repo.TryInsertEventAsync(dev.Id, dev.Name, string.IsNullOrEmpty(emp) ? null : emp, e["name"]?.ToString(),

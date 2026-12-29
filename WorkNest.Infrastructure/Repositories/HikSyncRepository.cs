@@ -120,6 +120,18 @@ namespace WorkNest.Infrastructure.Repositories
             };
         }
 
+        public async Task<List<HikEventCategory>> GetEventCategoriesAsync()
+        {
+            try
+            {
+                return (await SpAsync("WN_HIK_EventCategories_Get"))
+                    .Select(r => new HikEventCategory(Int(r, "Code"), Str(r, "Label") ?? string.Empty,
+                        r.TryGetValue("Is_denied", out var d) && d != null && Convert.ToBoolean(d), Str(r, "Kind")))
+                    .ToList();
+            }
+            catch (SqlException ex) when (ex.Number is 2812 or 208) { return new List<HikEventCategory>(); } // HIK_EVT_01 not run yet
+        }
+
         public async Task<List<HikDeviceGroupDto>> GetDeviceGroupsAsync() =>
             (await DevSpAsync("WN_HIK_Device_GetGroups")).Select(r => new HikDeviceGroupDto
             {

@@ -46,15 +46,16 @@ namespace WorkNest.API.Controllers
             var email = User.GetEmail() ?? "";
             var id = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "";
             string? name = null;
-            if (int.TryParse(id, out var userId))
+            try
             {
-                try
-                {
-                    var row = await _db.GetUserByIdAsync(userId);
-                    name = row?.FirstOrDefault(kv => kv.Key.Equals("Name", StringComparison.OrdinalIgnoreCase)).Value?.ToString()?.Trim();
-                }
-                catch { /* the email still identifies them */ }
+                // The token's id is the user's public id (a GUID); older tokens carried the number.
+                var row = Guid.TryParse(id, out var publicId) ? await _db.GetUserByPublicIdAsync(publicId)
+                        : int.TryParse(id, out var userId) ? await _db.GetUserByIdAsync(userId)
+                        : null;
+                if (row == null && email.Length > 0) row = await _db.GetUserByEmailAsync(email);
+                name = row?.FirstOrDefault(kv => kv.Key.Equals("Name", StringComparison.OrdinalIgnoreCase)).Value?.ToString()?.Trim();
             }
+            catch { /* the email still identifies them */ }
             return new DoorStaff(id.Length > 0 ? id : email, string.IsNullOrEmpty(name) ? email : name, email);
         }
     }

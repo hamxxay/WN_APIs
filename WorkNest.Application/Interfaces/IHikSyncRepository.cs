@@ -14,6 +14,8 @@ namespace WorkNest.Application.Interfaces
     {
         // Devices, log, settings
         Task<List<HikSyncDevice>> GetAllDevicesAsync();
+        /// <summary>The machine event codes and what they mean (HIK_EVT_01); empty before that script has run.</summary>
+        Task<List<HikEventCategory>> GetEventCategoriesAsync();
         Task<HikSyncDevice?> GetDeviceAsync(int id);
         /// <summary>Saves online / offline; model and serial (from the machine's deviceInfo) only when given.</summary>
         Task SetDeviceOnlineAsync(int deviceId, bool online, string? model = null, string? serial = null);
