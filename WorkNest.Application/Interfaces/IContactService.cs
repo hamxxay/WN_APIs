@@ -10,7 +10,6 @@ namespace WorkNest.Application.Interfaces
         /// and inquiryCategory. <paramref name="category"/>: "tour" (also when null / empty) or "general" (Simple Inquiries, INQ_01).</summary>
         Task<(IEnumerable<object> Items, int Total)> GetContactsAsync(int page, int limit, string? search, string? inquiryType = null,
             BranchFilter? branch = null, string? category = null);
-        Task<IEnumerable<object>> GetRecentContactsAsync(int top, BranchFilter? branch = null);
         /// <summary>
         /// The branch of a new inquiry (<paramref name="change"/> false) or of an existing one being changed, by the
         /// branch rules of <paramref name="scope"/> (see <see cref="BranchScope.ForNew"/> / <see cref="BranchScope.ForChange"/>).

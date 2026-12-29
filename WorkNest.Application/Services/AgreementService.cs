@@ -616,9 +616,34 @@ namespace WorkNest.Application.Services
             return MapToAgreementDto(r);
         }
 
-        public async Task UpdateSignedPdfInfoAsync(int agreementId, string path, DateTime uploadedAtUtc)
+        public async Task AddSignedCopyAsync(int agreementId, string path, DateTime uploadedAtUtc, SignedCopyInfo info)
         {
+            if (await _db.AddAgreementSignedCopyDbAsync(agreementId, path, uploadedAtUtc, info.Source, info.UploadedById, info.UploadedByEmail, info.Reason))
+                return;
+            _logger.LogWarning("Signed-copy history is not set up (script AUD_04): agreement {AgreementId} now points to {File} ({Source}, reason: {Reason}); no history row.",
+                agreementId, Path.GetFileName(path), info.Source, info.Reason);
             await _db.UpdateAgreementSignedPdfDbAsync(agreementId, path, uploadedAtUtc);
+        }
+
+        public async Task<IReadOnlyList<AgreementSignedCopyDto>> GetSignedCopiesAsync(int agreementId)
+        {
+            var rows = await _db.GetAgreementSignedCopiesDbAsync(agreementId);
+            if (rows == null) return Array.Empty<AgreementSignedCopyDto>();
+            return rows.Select(r => new AgreementSignedCopyDto
+            {
+                Id = GetInt(r, "Id"),
+                UploadedAt = DateTime.SpecifyKind(GetDateTime(r, "UploadedAt"), DateTimeKind.Utc),
+                UploadedByName = GetString(r, "UploadedByName"),
+                UploadedByEmail = GetString(r, "UploadedByEmail"),
+                Source = GetString(r, "Source") ?? "",
+                Reason = GetString(r, "Reason"),
+                IsCurrent = r.TryGetValue("IsCurrent", out var cur) && cur is true,
+                ReplacedAt = GetNullableDateTime(r, "ReplacedAt") is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null,
+                VoidedAt = GetNullableDateTime(r, "VoidedAt") is { } vat ? DateTime.SpecifyKind(vat, DateTimeKind.Utc) : null,
+                VoidedByName = GetString(r, "VoidedByName"),
+                VoidReason = GetString(r, "VoidReason"),
+                FilePath = GetString(r, "FilePath") ?? ""
+            }).ToList();
         }
 
         /// <summary>
@@ -769,7 +794,7 @@ namespace WorkNest.Application.Services
         /// "Download Signed Agreement" for an e-signed agreement, built when downloaded: the agreement with the customer's
         /// e-signature (and WorkNest's, once signed) on page 1, followed by the e-signature certificate. The certificate keeps
         /// the SHA-256 recorded at signing, i.e. of the agreement as presented for signing (without the signatures).
-        /// Null when there is no e-signature (a scanned copy uploaded by hand is served as uploaded).
+        /// Null when there is no e-signature, or a file uploaded by hand has since replaced the e-signed copy (it is served as uploaded).
         /// </summary>
         public async Task<byte[]?> GetESignedAgreementPdfAsync(int agreementId)
         {
@@ -777,6 +802,8 @@ namespace WorkNest.Application.Services
             if (es == null || !(es.TryGetValue("SignatureImage", out var img) && img is byte[] sig && sig.Length > 0)) return null;
             var agreement = await GetAgreementByIdAsync(agreementId);
             if (agreement == null) return null;
+            var current = (await GetSignedCopiesAsync(agreementId)).FirstOrDefault(c => c.IsCurrent);
+            if (current?.Source is SignedCopySource.StaffUpload or SignedCopySource.CustomerUpload or SignedCopySource.Amendment) return null;
 
             var evidence = new AgreementESignatureEvidence
             {
@@ -1018,25 +1045,17 @@ namespace WorkNest.Application.Services
             var agreement = await GetAgreementByIdAsync(agreementId);
             if (agreement == null) return false;
 
-            if (!string.IsNullOrWhiteSpace(agreement.SignedPdfPath) && File.Exists(agreement.SignedPdfPath))
-            {
-                try { File.Delete(agreement.SignedPdfPath); } catch { }
-            }
-
             return await _db.DeleteAgreementDbAsync(agreementId);
         }
 
-        public async Task<bool> DeleteSignedPdfAsync(int agreementId)
+        /// <summary>Voids the agreement's signed copy: the slot is emptied; the file stays on disk and in the history, marked voided.</summary>
+        public async Task<bool> DeleteSignedPdfAsync(int agreementId, int? actorId, string? reason)
         {
             var agreement = await GetAgreementByIdAsync(agreementId);
             if (agreement == null) return false;
 
-            if (!string.IsNullOrWhiteSpace(agreement.SignedPdfPath) && File.Exists(agreement.SignedPdfPath))
-            {
-                try { File.Delete(agreement.SignedPdfPath); } catch { }
-            }
-
-            await _db.ClearAgreementSignedPdfDbAsync(agreementId);
+            if (!await _db.RemoveAgreementSignedCopyDbAsync(agreementId, actorId, reason))
+                await _db.ClearAgreementSignedPdfDbAsync(agreementId);
             return true;
         }
     }

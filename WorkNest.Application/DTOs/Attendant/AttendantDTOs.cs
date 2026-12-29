@@ -116,17 +116,6 @@ namespace WorkNest.Application.DTOs.Attendant
         public string? AddedBy { get; set; }
     }
 
-    public class AccessStatusExportDto
-    {
-        public Guid PersonGuid { get; set; }
-        public string Name { get; set; } = string.Empty;
-        public string Phone { get; set; } = string.Empty;
-        public string Email { get; set; } = string.Empty;
-        public bool IsEnabled { get; set; }
-        public int BookingDetailId { get; set; }
-        public int CustomerId { get; set; }
-    }
-
     public class CustomerActiveSpaceDto
     {
         public int BookingDetailId { get; set; }

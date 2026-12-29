@@ -154,14 +154,6 @@ namespace WorkNest.Application.Services
             return ApiResponse.Ok(new { outcome, followUpOn = followUp?.ToString("yyyy-MM-dd") }, "Feedback saved.");
         }
 
-        public async Task<IEnumerable<object>> GetRecentContactsAsync(int top, BranchFilter? branch = null)
-        {
-            // "Newest tour inquiries": Simple Inquiries (INQ_01) are left out.
-            var rows = (await _db.GetRecentContactsAsync(top, branch, InquiryCategories.Tour) ?? Enumerable.Empty<IDictionary<string, object?>>()).ToList();
-            foreach (var row in rows) InquiryRows.Annotate(row);   // Source / Key / IsNew, as the list
-            return rows.Cast<object>();
-        }
-
         public async Task<ApiResponse> CreateContactAsync(ContactRequest request, string contactType, string? userEmail, bool fromStaff = false,
             int? locationId = null)
         {

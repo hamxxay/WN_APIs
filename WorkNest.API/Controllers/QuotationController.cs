@@ -461,6 +461,50 @@ namespace WorkNest.API.Controllers
             }
         }
 
+        private const string RespondOnBehalfRoles = "admin,Admin,super_admin,SuperAdmin,sales_executive,SalesExecutive";
+
+        // Staff record the customer's answer for them (phone / walk-in). Same rules as the customer's own accept / decline; the
+        // activity names the staff member who did it.
+        [HttpPost("api/quotation/{id:int}/accept-on-behalf")]
+        [Authorize(Roles = RespondOnBehalfRoles)]
+        public Task<IActionResult> AcceptOnBehalf(int id, [FromBody] AcceptQuotationRequest? request) =>
+            RespondOnBehalfAsync(id, accept: true, request?.Note);
+
+        [HttpPost("api/quotation/{id:int}/decline-on-behalf")]
+        [Authorize(Roles = RespondOnBehalfRoles)]
+        public async Task<IActionResult> DeclineOnBehalf(int id, [FromBody] DeclineQuotationRequest request)
+        {
+            if (request == null || string.IsNullOrWhiteSpace(request.Note))
+                return BadRequest(ApiResponse.Fail("Decline reason note is mandatory."));
+            return await RespondOnBehalfAsync(id, accept: false, request.Note);
+        }
+
+        private async Task<IActionResult> RespondOnBehalfAsync(int id, bool accept, string? note)
+        {
+            var actor = ResolveUserEmail();
+            var actorId = await ResolveActorIdAsync();
+            if (string.IsNullOrWhiteSpace(actor) || actorId == null)
+                return Unauthorized(ApiResponse.Fail("User identity required."));
+            try
+            {
+                var q = await _quotations.GetQuotationByIdAsync(id);
+                if (q == null) return NotFound(ApiResponse.Fail("Quotation not found."));
+                if (QuotationApprovalRules.IsHeldBack(q.ApprovalStatus))
+                    return BadRequest(ApiResponse.Fail("This quotation's discount is not approved yet, so the customer has not received it."));
+
+                var version = q.Version > 1 ? q.Version : 1;
+                // The note is also shown with the customer's responses: say that staff entered it.
+                var stored = "Entered by WorkNest staff on the customer's behalf." + (string.IsNullOrWhiteSpace(note) ? "" : " " + note.Trim());
+                return accept
+                    ? Ok(ApiResponse.Ok(await _quotations.AcceptQuotationAsync(id, version, q.CustomerId, stored, actorId, actor), "Quotation accepted on the customer's behalf."))
+                    : Ok(ApiResponse.Ok(await _quotations.DeclineQuotationAsync(id, version, q.CustomerId, stored, actorId, actor), "Quotation declined on the customer's behalf."));
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(ApiResponse.Fail(ClientError.Message(ex)));
+            }
+        }
+
         [HttpPost("api/quotation/{id:int}/create-version")]
         [Authorize(Roles = StaffRoles)]
         [HttpPost("api/quotation/{id:int}/versions")]
@@ -527,7 +571,6 @@ namespace WorkNest.API.Controllers
         // Was anonymous: activity feed across all quotations, staff only.
         [HttpGet("api/quotation/activities")]
         [Authorize(Roles = StaffRoles)]
-        [HttpGet("api/quotations/activities")]
         [RecordScope(RecordKind.Quotation, "quotationId", FromQuery = true)]
         public async Task<IActionResult> GetActivities([FromQuery] int? quotationId = null, [FromQuery] int limit = 20)
         {

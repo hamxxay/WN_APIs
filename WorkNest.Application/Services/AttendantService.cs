@@ -540,21 +540,6 @@ namespace WorkNest.Application.Services
             );
         }
 
-        public async Task<IEnumerable<AccessStatusExportDto>> GetAccessStatusExportAsync()
-        {
-            var rows = await _db.GetAccessStatusExportDbAsync();
-            return rows.Select(r => new AccessStatusExportDto
-            {
-                PersonGuid = r.ContainsKey("PersonGuid") && r["PersonGuid"] is Guid g ? g : Guid.Empty,
-                Name = r.ContainsKey("Name") ? Convert.ToString(r["Name"]) ?? "" : "",
-                Phone = r.ContainsKey("Phone") ? Convert.ToString(r["Phone"]) ?? "" : "",
-                Email = r.ContainsKey("Email") ? Convert.ToString(r["Email"]) ?? "" : "",
-                IsEnabled = r.ContainsKey("IsEnabled") && r["IsEnabled"] != null && Convert.ToBoolean(r["IsEnabled"]),
-                BookingDetailId = r.ContainsKey("BookingDetailId") && r["BookingDetailId"] != null ? Convert.ToInt32(r["BookingDetailId"]) : 0,
-                CustomerId = r.ContainsKey("CustomerId") && r["CustomerId"] != null ? Convert.ToInt32(r["CustomerId"]) : 0
-            });
-        }
-
         public async Task<IEnumerable<CustomerActiveSpaceDto>> GetCustomerActiveSpacesAsync(int customerId)
         {
             var rows = await _db.GetCustomerActiveSpacesDbAsync(customerId);

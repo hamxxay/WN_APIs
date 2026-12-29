@@ -168,8 +168,8 @@ namespace WorkNest.Application.Interfaces
             int quotationId,
             int? createdById
         );
-        Task<IDictionary<string, object?>> AcceptQuotationAsync(int quotationId, int version, int customerId, string? note, int? userId);
-        Task<IDictionary<string, object?>> DeclineQuotationAsync(int quotationId, int version, int customerId, string note, int? userId);
+        Task<IDictionary<string, object?>> AcceptQuotationAsync(int quotationId, int version, int customerId, string? note, int? userId, string? enteredByStaff = null);
+        Task<IDictionary<string, object?>> DeclineQuotationAsync(int quotationId, int version, int customerId, string note, int? userId, string? enteredByStaff = null);
         Task<IDictionary<string, object?>> CreateQuotationNewVersionAsync(int quotationId, int? createdById);
         /// <summary>The next version number of the quotation number the given quotation belongs to.</summary>
         Task<int> GetNextQuotationVersionAsync(int quotationId);
@@ -200,11 +200,7 @@ namespace WorkNest.Application.Interfaces
         // --- PricingPlan ---
         Task<IEnumerable<IDictionary<string, object?>>> GetAllPricingPlansAsync();
         Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetPricingPlansAsync(int page, int limit);
-        Task<IDictionary<string, object?>?> GetPricingPlanSummaryAsync(int id);
         Task<(int? Id, string? PublicId)> InsertPricingPlanAsync(string name, string? description, byte billingPeriodId, decimal price, int? includesHours, string currencyCode, int? createdById);
-        Task UpdatePricingPlanAsync(int id, string? name, string? description, byte? billingPeriodId, decimal? price, int? includesHours, string? currencyCode);
-        Task DeletePricingPlanAsync(int id);
-
         // --- PlanFeature ---
         Task<IEnumerable<IDictionary<string, object?>>> GetPlanFeaturesByPlanIdAsync(int planId);
         Task<(int? Id, string? PublicId)> InsertPlanFeatureAsync(int planId, string featureName, string? featureValue, short sortOrder);
@@ -277,9 +273,6 @@ namespace WorkNest.Application.Interfaces
         /// tour inquiry there); "general" returns no rows.
         Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetContactsAsync(int page, int limit, string? search, string? inquiryType = null,
             WorkNest.Application.Helpers.BranchFilter? branch = null, string? category = null);
-        /// <summary>Newest inquiries (with LocationId / LocationName); <paramref name="branch"/> / <paramref name="category"/> as in <see cref="GetContactsAsync"/>.</summary>
-        Task<IEnumerable<IDictionary<string, object?>>> GetRecentContactsAsync(int top, WorkNest.Application.Helpers.BranchFilter? branch = null,
-            string? category = null);
         /// <summary><paramref name="locationId"/>: the branch (BR_01); saved without it on a database without BR_01.</summary>
         Task<(int? Id, string? PublicId)> InsertContactAsync(string contactType, int? userId, string name, string email, string? phone, string? message,
             string? inquiryType = null, string? referenceName = null, int? locationId = null);
@@ -392,13 +385,6 @@ namespace WorkNest.Application.Interfaces
         Task<(IDictionary<string, object?>? ChallanHeader, IEnumerable<IDictionary<string, object?>> Lines)> GetChallanWithDetailsAsync(int bookingId);
         /// <summary>GetChallanWithDetailsAsync for several bookings in one round trip (same procedure). Key = booking id.</summary>
         Task<IDictionary<int, (IDictionary<string, object?>? ChallanHeader, IEnumerable<IDictionary<string, object?>> Lines)>> GetChallansWithDetailsAsync(IEnumerable<int> bookingIds);
-        // --- AccessCard ---
-        Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetAccessCardsAsync(int page, int limit, string? search, int? bookingId, int? customerId, int? spaceId, int? status);
-        Task<IDictionary<string, object?>?> GetAccessCardByIdAsync(string id);
-        Task<IDictionary<string, object?>> CreateAccessCardAsync(int locationId, int customerId, int bookingId, int spaceId, string? cardNumber, DateTime startDate, DateTime endDate, int status, int? createdById);
-        Task UpdateAccessCardAsync(string id, int? locationId, int? customerId, int? bookingId, int? spaceId, string? cardNumber, DateTime? startDate, DateTime? endDate, int? status, int? updatedById);
-        Task DeleteAccessCardAsync(string id);
-        Task GenerateAccessCardsForBookingDbAsync(int bookingId, int? createdById = null);
         Task InsertQuotationDetailsAsync(int quotationId, IEnumerable<QuotationDetailDto> details, int? createdById);
         Task GenerateBookingMeetingRoomEntitlementsIfPrivateAsync(int bookingId);
 
@@ -440,7 +426,6 @@ namespace WorkNest.Application.Interfaces
         Task<IDictionary<string, object?>> AssignAttendantToBookingSpAsync(int bookingDetailId, int personId, int customerId, DateTime assignedFrom, bool allowOverCapacity = true);
         Task SoftRemoveAttendantFromBookingDbAsync(int bookingDetailId, int personId);
         Task<int> ToggleAccessStatusSpAsync(int bookingDetailId, int customerId, int? personId, bool isEnabled);
-        Task<IEnumerable<IDictionary<string, object?>>> GetAccessStatusExportDbAsync();
         Task<(decimal TaxPercentage, bool TaxApplicable)> GetSupportTaxRateAsync(int? locationId = null, int? spaceId = null);
         Task<IEnumerable<IDictionary<string, object?>>> GetCustomerActiveSpacesDbAsync(int customerId);
         Task<IDictionary<string, object?>?> GetBookingDetailSummaryDbAsync(int bookingDetailId);
@@ -459,6 +444,12 @@ namespace WorkNest.Application.Interfaces
         Task SetAgreementBookingIdAsync(int agreementId, int bookingId);
         Task UpdateAgreementSignedPdfDbAsync(int agreementId, string signedPdfPath, DateTime uploadedAt);
         Task ClearAgreementSignedPdfDbAsync(int agreementId);
+        /// <summary>WN_AgreementSignedCopies_Add (also repoints WN_Agreements); false before script AUD_04.</summary>
+        Task<bool> AddAgreementSignedCopyDbAsync(int agreementId, string path, DateTime uploadedAt, string source, int? uploadedById, string? uploadedByEmail, string? reason);
+        /// <summary>WN_AgreementSignedCopies_Remove (empties the agreement's slot, keeps the history); false before script AUD_04.</summary>
+        Task<bool> RemoveAgreementSignedCopyDbAsync(int agreementId, int? removedById, string? reason);
+        /// <summary>WN_AgreementSignedCopies_List, newest first; null before script AUD_04.</summary>
+        Task<List<IDictionary<string, object?>>?> GetAgreementSignedCopiesDbAsync(int agreementId);
         Task<bool> DeleteAgreementDbAsync(int agreementId);
         Task UpdateCustomerAgreementDetailsDbAsync(int customerId, string? fullName, string? phone, string? cnic, string? address, string? company, string? ntn, string? secp);
         Task UpdateQuotationStatusAsync(int quotationId, string status);
@@ -697,15 +688,6 @@ namespace WorkNest.Application.Interfaces
         /// <summary>Active spaces of a space type with their state now (list "type"), or the spaces in use in a month (list "occupied").</summary>
         Task<List<List<IDictionary<string, object?>>>?> GetOverviewDetailSpacesDbAsync(IReadOnlyCollection<int>? locationIds, DateTime businessNow,
             string list, string? spaceType, DateTime? monthStart, int top);
-
-        // --- Location scope of access cards / attendants / agreements (SEC_LOC_01) ---
-        /// <summary>Access card list (same columns as WN_AccessCards_GetList) limited to cards of these locations.</summary>
-        Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetAccessCardsInLocationsAsync(int page, int limit, string? search,
-            int? bookingId, int? customerId, int? spaceId, int? status, IReadOnlyCollection<int> locationIds);
-        /// <summary>True when the customer is the booking's customer (customer code, user or user email, as WN_AccessCards_PopulateAllBookings).</summary>
-        Task<bool> IsCustomerOfBookingAsync(int bookingId, int customerId);
-        /// <summary>True when the space is the booking's space (or one of its booked spaces by code).</summary>
-        Task<bool> IsSpaceOfBookingAsync(int bookingId, int spaceId);
         /// <summary>True when the customer is the customer of the booking behind this booking detail.</summary>
         Task<bool> IsCustomerOfBookingDetailAsync(int bookingDetailId, int customerId);
         /// <summary>True when the person is an active attendant of the customer (WN_CustomerAttendants).</summary>

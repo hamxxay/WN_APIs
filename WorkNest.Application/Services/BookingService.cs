@@ -1299,7 +1299,7 @@ namespace WorkNest.Application.Services
             return dto;
         }
 
-        public async Task<ApiResponse> SendChallanEmailAsync(int bookingId, byte[]? pdfBytes = null)
+        public async Task<ApiResponse> SendChallanEmailAsync(int bookingId, byte[]? pdfBytes = null, bool customerRequested = false)
         {
             var challanResult = await GetChallanAsync(bookingId);
             if (!challanResult.IsSuccessful) return challanResult;
@@ -1331,7 +1331,8 @@ namespace WorkNest.Application.Services
                     dto.SecurityDeposit,
                     dto.TaxAmount,
                     dto.DiscountAmount,
-                    pdf);
+                    pdf,
+                    customerRequested: customerRequested);
             }
             catch (Exception ex)
             {
@@ -1341,172 +1342,6 @@ namespace WorkNest.Application.Services
             return ApiResponse.Ok("Challan email sent successfully.");
         }
 
-        public async Task<byte[]> GenerateAdvanceInvoicePdfAsync(int bookingId, int advanceMonths, int? secDepositMonths, decimal monthlyRate, decimal discountAmount)
-        {
-            var challanResult = await GetChallanAsync(bookingId);
-            var dto = challanResult.IsSuccessful ? (ChallanResponseDto)challanResult.Data! : null;
-
-            var start = dto?.StartOn ?? _clock.Today;
-            var months = new List<AdvanceInvoiceMonthDto>();
-            decimal advTotal = 0m;
-
-            if (start.Day > 1 && monthlyRate > 0)
-            {
-                int startDay = start.Day;
-                // 30-day calendar, same as the invoice: from the day after the start day (signed on the 9th = 21/30).
-                int daysInMonth = InvoiceCalculationEngine.ProrationDaysPerMonth;
-                int remainingDays = daysInMonth - Math.Min(startDay, daysInMonth);
-                decimal proratedMonth1 = Math.Round(((decimal)remainingDays / daysInMonth) * monthlyRate, 2);
-
-                months.Add(new AdvanceInvoiceMonthDto
-                {
-                    MonthName = $"{start:MMMM yyyy} (Prorated: {remainingDays}/{daysInMonth} days)",
-                    Amount    = proratedMonth1
-                });
-
-                if (startDay < 15)
-                {
-                    // Current month counts as first billing month: 1 prorated + (advanceMonths - 1) full months
-                    int fullMonths = Math.Max(0, advanceMonths - 1);
-                    for (int i = 1; i <= fullMonths; i++)
-                    {
-                        var d = new DateTime(start.Year, start.Month, 1).AddMonths(i);
-                        months.Add(new AdvanceInvoiceMonthDto
-                        {
-                            MonthName = d.ToString("MMMM yyyy"),
-                            Amount    = monthlyRate
-                        });
-                    }
-                    advTotal = proratedMonth1 + (fullMonths * monthlyRate);
-                }
-                else
-                {
-                    // Current month is separate prorated period: 1 prorated + advanceMonths full months
-                    for (int i = 1; i <= advanceMonths; i++)
-                    {
-                        var d = new DateTime(start.Year, start.Month, 1).AddMonths(i);
-                        months.Add(new AdvanceInvoiceMonthDto
-                        {
-                            MonthName = d.ToString("MMMM yyyy"),
-                            Amount    = monthlyRate
-                        });
-                    }
-                    advTotal = proratedMonth1 + (advanceMonths * monthlyRate);
-                }
-            }
-            else
-            {
-                for (int i = 0; i < advanceMonths; i++)
-                {
-                    var d = start.AddMonths(i);
-                    months.Add(new AdvanceInvoiceMonthDto
-                    {
-                        MonthName = d.ToString("MMMM yyyy"),
-                        Amount    = monthlyRate
-                    });
-                }
-                advTotal = monthlyRate * advanceMonths;
-            }
-
-            // Security deposit (never prorated, SecurityDepositRules): the booking's stored months and stored deposit;
-            // months asked for explicitly (0-3) are worked out with the rent's discount. No default months.
-            var depositKind = SecurityDepositRules.KindOf(dto?.SpaceType, dto?.SpaceTypeName);
-            int storedMonths = 0;
-            var summaryRow = await _db.GetBookingSummaryRowDbAsync(bookingId);
-            if (summaryRow is not null && summaryRow.TryGetValue("SecurityDepositMonths", out var sdmVal) && sdmVal is not null && sdmVal is not DBNull)
-                storedMonths = Convert.ToInt32(sdmVal);
-            decimal storedDeposit = dto?.SecurityDeposit ?? 0m;
-            decimal depositDiscountPct = (dto?.DiscountPercentage > 0)
-                ? dto.DiscountPercentage
-                : ((monthlyRate > 0 && discountAmount > 0 && advanceMonths > 0)
-                    ? Math.Min(100m, (discountAmount / (monthlyRate * advanceMonths)) * 100m)
-                    : 0m);
-            int secMonthsShown;
-            decimal secTotal;
-            if (secDepositMonths is null || secDepositMonths.Value == storedMonths)
-            {
-                secTotal = storedDeposit > 0 ? storedDeposit : 0m;
-                secMonthsShown = secTotal > 0 ? storedMonths : 0;
-            }
-            else
-            {
-                secMonthsShown = depositKind != DepositSpaceKind.MeetingRoom
-                    ? Math.Clamp(secDepositMonths.Value, SecurityDepositRules.MinMonths, SecurityDepositRules.MaxMonths)
-                    : 0;
-                secTotal = SecurityDepositRules.AmountForPercent(secMonthsShown, monthlyRate, depositDiscountPct);
-                if (secTotal <= 0) secMonthsShown = 0;
-            }
-
-            // Task 2: Support charge and PST
-            int capacity = dto?.SpaceCapacity > 0 ? dto.SpaceCapacity : 1;
-            decimal perSeatSupportRate = 2000.00m;
-            decimal taxPercentage = dto?.AppliedTaxPercentage >= 0 ? dto.AppliedTaxPercentage : 16.00m;
-            decimal supportChargeTotal = Math.Round(perSeatSupportRate * capacity * advanceMonths, 2);
-            decimal taxTotal = Math.Round(supportChargeTotal * (taxPercentage / 100.0m), 2);
-
-            decimal totalPay = Math.Max(0, advTotal + secTotal + taxTotal - discountAmount);
-
-            var invDto = new AdvanceInvoicePdfDto
-            {
-                InvoiceNumber         = $"ADV-{bookingId}-{_clock.Today:yyyyMMdd}",
-                CustomerName          = dto?.CustomerName ?? "Customer",
-                CustomerEmail         = dto?.CustomerEmail ?? "",
-                SpaceName             = dto?.SpaceName ?? dto?.SpaceCode ?? "",
-                SpaceTypeName         = dto?.SpaceTypeName ?? "",
-                LocationName          = dto?.LocationName ?? "",
-                StartOn               = dto?.StartOn ?? _clock.Today,
-                EndOn                 = dto?.EndOn ?? _clock.Today,
-                DueOn                 = _clock.Today.AddDays(7), // invoice date + 7 days, like every invoice
-                AdvanceRentMonths     = advanceMonths,
-                SecurityDepositMonths = secMonthsShown,
-                AdvanceRentTotal      = advTotal,
-                SecurityDepositTotal  = secTotal,
-                SupportChargeTotal    = supportChargeTotal,
-                AppliedTaxPercentage  = taxPercentage,
-                TaxTotal              = taxTotal,
-                DiscountAmount        = discountAmount,
-                TotalPayable          = totalPay,
-                WithholdingTaxRate    = dto?.WithholdingTaxRate ?? 15.00m,
-                MonthsBreakdown       = months,
-                IssuedOn              = _clock.Today
-            };
-
-            return _pdf.GenerateAdvanceInvoicePdf(invDto);
-        }
-
-        public async Task<ApiResponse> SendBookingConfirmationEmailAsync(int bookingId)
-        {
-            var challanResult = await GetChallanAsync(bookingId);
-            if (!challanResult.IsSuccessful) return challanResult;
-
-            var dto = (ChallanResponseDto)challanResult.Data!;
-
-            if (string.IsNullOrWhiteSpace(dto.CustomerEmail))
-                return ApiResponse.Fail("Customer email not found on booking.");
-
-            var pdf = _pdf.GenerateBookingConfirmationPdf(dto);
-
-            await _email.SendBookingConfirmationAsync(
-                dto.CustomerEmail,
-                dto.CustomerName ?? "Customer",
-                dto.ChallanNumber,
-                dto.SpaceName ?? dto.SpaceCode ?? "",
-                dto.StartOn,
-                dto.EndOn,
-                dto.BillingPeriodLabel ?? dto.BillingPeriod ?? "",
-                dto.TotalPayable,
-                dto.CurrentCycleAmount,
-                dto.SecurityDeposit,
-                dto.TaxAmount,
-                dto.DiscountAmount,
-                dto.TotalContractAmount,
-                dto.NextBillDueDate,
-                dto.BalanceLeft,
-                pdf);
-
-            return ApiResponse.Ok("Booking confirmation email sent successfully.");
-        }
-
         // --- Helpers ---
 
         private async Task<int> ResolvePricingIdAsync(int spaceId)
@@ -1514,38 +1349,6 @@ namespace WorkNest.Application.Services
             var pricing = await _db.GetActivePricingForSpaceAsync(spaceId);
             return pricing?.TryGetValue("PricingId", out var pid) == true && pid is not null
                 ? Convert.ToInt32(pid) : 0;
-        }
-
-        public async Task<ApiResponse> GetBookingFinancialBreakdownAsync(int bookingId)
-        {
-            var challanRes = await GetChallanAsync(bookingId);
-            if (!challanRes.IsSuccessful || challanRes.Data is not ChallanResponseDto dto)
-                return ApiResponse.Fail("Booking/Challan not found");
-
-            double durationHours = dto.StartOn.HasValue && dto.EndOn.HasValue ? (dto.EndOn.Value - dto.StartOn.Value).TotalHours : 0;
-            decimal quantity = dto.IsMeetingRoom ? (decimal)(durationHours >= 24 ? Math.Ceiling(durationHours / 24.0) : Math.Ceiling(durationHours)) : dto.BillingPeriodMonths;
-            if (quantity <= 0) quantity = 1;
-            decimal unitPrice = dto.SubtotalAmount > 0 && quantity > 0 ? Math.Round(dto.SubtotalAmount / quantity, 2) : dto.SubtotalAmount;
-            decimal supportAmt = dto.SupportChargeAmount > 0 ? dto.SupportChargeAmount : (dto.IsMeetingRoom ? Math.Round(dto.SubtotalAmount * 0.10m, 2) : Math.Round(2000.00m * (dto.SpaceCapacity > 0 ? dto.SpaceCapacity : 1) * dto.BillingPeriodMonths, 2));
-
-            var breakdown = new
-            {
-                bookingGuid = dto.BookingPublicId ?? dto.ChallanPublicId,
-                challanNumber = dto.ChallanNumber,
-                startDateTime = dto.StartOn,
-                endDateTime = dto.EndOn,
-                calculatedDuration = dto.IsMeetingRoom ? (durationHours >= 24 ? $"{quantity} Days" : $"{durationHours} Hours") : $"{dto.BillingPeriodMonths} Months",
-                quantity = quantity,
-                unitPrice = unitPrice,
-                baseAmount = dto.SubtotalAmount,
-                supportServiceAmount = supportAmt,
-                taxableAmount = supportAmt,
-                pstRate = dto.AppliedTaxPercentage >= 0 ? dto.AppliedTaxPercentage : 16.00m,
-                pstAmount = dto.TaxAmount,
-                totalAmount = dto.TotalPayable
-            };
-
-            return ApiResponse.Ok(breakdown);
         }
 
         private static DateTime ParseFlexibleDate(string? dateStr)

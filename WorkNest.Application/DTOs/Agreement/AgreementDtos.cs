@@ -2,6 +2,37 @@ using System;
 
 namespace WorkNest.Application.DTOs.Agreement
 {
+    /// <summary>Where a version of an agreement's signed copy came from (WN_AgreementSignedCopies.Source).</summary>
+    public static class SignedCopySource
+    {
+        public const string StaffUpload = "StaffUpload";
+        public const string CustomerUpload = "CustomerUpload";
+        public const string ESign = "ESign";
+        public const string Amendment = "Amendment";
+    }
+
+    /// <summary>Who stored a new signed copy and why.</summary>
+    public sealed record SignedCopyInfo(string Source, int? UploadedById, string? UploadedByEmail, string? Reason = null);
+
+    /// <summary>One version in the signed-copy history of an agreement.</summary>
+    public class AgreementSignedCopyDto
+    {
+        public int Id { get; set; }
+        public DateTime UploadedAt { get; set; }
+        public string? UploadedByName { get; set; }
+        public string? UploadedByEmail { get; set; }
+        public string Source { get; set; } = "";
+        public string? Reason { get; set; }
+        public bool IsCurrent { get; set; }
+        public DateTime? ReplacedAt { get; set; }
+        /// <summary>Set when a super admin voided this copy; it stays on record.</summary>
+        public DateTime? VoidedAt { get; set; }
+        public string? VoidedByName { get; set; }
+        public string? VoidReason { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore]
+        public string FilePath { get; set; } = "";
+    }
+
     public class SendAgreementRequest
     {
         /// <summary>Server-set from the quotation's offer snapshot (never read from the body): one line printed on page 1, e.g. "Spring offer: 15% off room rent on the first invoice".</summary>

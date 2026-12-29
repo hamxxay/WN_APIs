@@ -22,13 +22,6 @@ namespace WorkNest.API.Controllers
         private const string StaffRoles = "admin,Admin,super_admin,SuperAdmin,receptionist,Receptionist,sales_executive,SalesExecutive";
         private const string AdminRoles = "admin,Admin,super_admin,SuperAdmin";
 
-        /// <summary>Newest tour inquiries (with locationId / locationName). Location-bound staff: their branches + those without one.</summary>
-        [ReceptionistAllowed]
-        [HttpGet("api/contact/recent")]
-        [Authorize(Roles = StaffRoles)]
-        public async Task<IActionResult> Recent([FromQuery] int top = 10) =>
-            Ok(ApiResponse.Ok(await _contacts.GetRecentContactsAsync(top, User.GetBranchScope().ForList(null))));
-
         /// <summary>
         /// Tour inquiries; every row has locationId / locationName (null = no branch). Location-bound staff (admin, sales
         /// executive) see their branches plus the inquiries without a branch; others see all. locationId: only that branch

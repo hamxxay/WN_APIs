@@ -24,8 +24,8 @@ namespace WorkNest.Application.Interfaces
         /// <summary>The room names of a stored multi-room quotation in sort order ("Room 101, Room 204"); null for a single-room quotation or before MRQ_01.</summary>
         Task<string?> GetRoomsLabelAsync(int quotationId);
         Task SendQuotationEmailAsync(int quotationId, string? overrideEmail);
-        Task<QuotationResponse> AcceptQuotationAsync(int quotationId, int version, int customerId, string? note, int? userId);
-        Task<QuotationResponse> DeclineQuotationAsync(int quotationId, int version, int customerId, string note, int? userId);
+        Task<QuotationResponse> AcceptQuotationAsync(int quotationId, int version, int customerId, string? note, int? userId, string? enteredByStaff = null);
+        Task<QuotationResponse> DeclineQuotationAsync(int quotationId, int version, int customerId, string note, int? userId, string? enteredByStaff = null);
         /// <summary>request null = a copy of the source version; with the staff form = the new version is built from the form.</summary>
         Task<QuotationResponse> CreateNewVersionAsync(int quotationId, int? createdById, QuotationRequest? request = null);
         Task<IEnumerable<QuotationResponse>> GetVersionsAsync(int quotationId);

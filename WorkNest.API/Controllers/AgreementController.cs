@@ -314,6 +314,7 @@ namespace WorkNest.API.Controllers
         [RequestSizeLimit(10 * 1024 * 1024)]
         public async Task<IActionResult> UploadMySignedAgreement(int id, IFormFile? file, [FromForm] DateTime? signedDate)
         {
+            System.Threading.SemaphoreSlim? gate = null;
             try
             {
                 var email = CurrentUserEmail();
@@ -325,17 +326,35 @@ namespace WorkNest.API.Controllers
                 if (date > _clock.Today)
                     return BadRequest(new { isSuccessful = false, message = "The signed date cannot be in the future." });
 
+                // Same lock as e-signing: one signature of an agreement at a time.
+                gate = ESignLocks.GetOrAdd(id, _ => new System.Threading.SemaphoreSlim(1, 1));
+                if (!await gate.WaitAsync(0))
+                {
+                    gate = null;
+                    return Conflict(new { isSuccessful = false, message = "Your signature is already being processed. Please wait a moment." });
+                }
+
                 var agreement = await _agreement.GetAgreementByIdAsync(id);
                 if (agreement == null) return NotFound(new { isSuccessful = false, message = "Agreement not found." });
                 if (agreement.BookingId != null)
                     return BadRequest(new { isSuccessful = false, message = "This agreement is already signed and your booking has been created." });
+                // Same rules as e-sign. Staff removing a copy from a "SignedUploaded" agreement lets the customer send it again.
+                var status = (agreement.Status ?? "").Trim();
+                bool waiting = status.Equals("SignedUploaded", StringComparison.OrdinalIgnoreCase);
+                if (waiting && !string.IsNullOrWhiteSpace(agreement.SignedPdfPath))
+                    return BadRequest(new { isSuccessful = false, message = "Your signed agreement is already with our team. We will confirm your booking shortly." });
+                if (!waiting && !IsSignableStatus(status))
+                    return BadRequest(new { isSuccessful = false, message = "This agreement can no longer be signed online. Please contact us." });
+                if (await IsSupersededAsync(email, agreement))
+                    return BadRequest(new { isSuccessful = false, message = "A newer version of this agreement was sent to you. Please sign the latest one." });
                 if (agreement.SentDate != default && date < agreement.SentDate.Date)
                     return BadRequest(new { isSuccessful = false, message = $"The signed date cannot be before the agreement was sent ({agreement.SentDate:d MMM yyyy})." });
                 // Multi-room before MRQ_03 to MRQ_14: refused before the copy is stored or the status changes.
                 if (await MultiRoomRefusalAsync(agreement.QuotationId) is string multiRoom)
                     return BadRequest(new { isSuccessful = false, message = multiRoom });
 
-                var upload = await SaveSignedPdfAsync(id, file);
+                var upload = await SaveSignedPdfAsync(id, file,
+                    new SignedCopyInfo(SignedCopySource.CustomerUpload, await ResolveActorIdAsync(), Truncate(email, 256)));
                 if (upload.Error != null)
                     return BadRequest(new { isSuccessful = false, message = upload.Error });
 
@@ -345,6 +364,10 @@ namespace WorkNest.API.Controllers
             catch (Exception ex)
             {
                 return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
+            }
+            finally
+            {
+                gate?.Release();
             }
         }
 
@@ -437,7 +460,8 @@ namespace WorkNest.API.Controllers
                 }
 
                 // 4. Store it as the signed copy (same folder + DB update as upload-signed)
-                await StoreSignedPdfBytesAsync(id, signedPdf);
+                await StoreSignedPdfBytesAsync(id, signedPdf,
+                    new SignedCopyInfo(SignedCopySource.ESign, await ResolveActorIdAsync(), evidence.SignerEmail));
 
                 // 5. Evidence, activity and booking
                 var result = await _agreement.CompleteESignatureAsync(evidence, await ResolveActorIdAsync());
@@ -683,11 +707,11 @@ namespace WorkNest.API.Controllers
         }
 
         /// <summary>Stores a generated signed agreement PDF the same way as an uploaded one; records its path on the agreement.</summary>
-        private async Task StoreSignedPdfBytesAsync(int id, byte[] pdf)
+        private async Task StoreSignedPdfBytesAsync(int id, byte[] pdf, SignedCopyInfo info)
         {
             var fullFilePath = Path.Combine(SignedAgreementsDirectory(), $"{id}_{Guid.NewGuid():N}.pdf");
             await System.IO.File.WriteAllBytesAsync(fullFilePath, pdf);
-            await _agreement.UpdateSignedPdfInfoAsync(id, fullFilePath, DateTime.UtcNow);
+            await _agreement.AddSignedCopyAsync(id, fullFilePath, DateTime.UtcNow, info);
         }
 
         /// <summary>
@@ -734,7 +758,8 @@ namespace WorkNest.API.Controllers
                 bool customerCopyOnFile = !string.IsNullOrWhiteSpace(agreement.SignedPdfPath);
                 if (file != null || !customerCopyOnFile)
                 {
-                    var upload = await SaveSignedPdfAsync(id, file);
+                    var upload = await SaveSignedPdfAsync(id, file,
+                        new SignedCopyInfo(SignedCopySource.StaffUpload, await ResolveActorIdAsync(), User.GetEmail()));
                     if (upload.Error != null)
                         return BadRequest(new { isSuccessful = false, message = upload.Error });
                 }
@@ -777,8 +802,8 @@ namespace WorkNest.API.Controllers
             return answer;
         }
 
-        /// <summary>Validates and stores a signed agreement PDF; records its path on the agreement.</summary>
-        private async Task<(string? Error, string? FileName, DateTime UploadedAtUtc)> SaveSignedPdfAsync(int id, IFormFile? file)
+        /// <summary>Validates and stores a signed agreement PDF as the agreement's current copy (earlier copies are kept).</summary>
+        private async Task<(string? Error, string? FileName, DateTime UploadedAtUtc)> SaveSignedPdfAsync(int id, IFormFile? file, SignedCopyInfo info)
         {
             if (file == null || file.Length == 0) return ("Attach the signed agreement (PDF).", null, default);
             var ext = Path.GetExtension(file.FileName);
@@ -792,15 +817,12 @@ namespace WorkNest.API.Controllers
                 if (read < 5 || Encoding.ASCII.GetString(header) != "%PDF-")
                     return ("Invalid file signature. Uploaded file is not a valid PDF document.", null, default);
             }
-            var configPath = string.IsNullOrWhiteSpace(_storageSettings.SignedAgreementsPath) ? "App_Data/SignedAgreements" : _storageSettings.SignedAgreementsPath;
-            var targetDir = Path.IsPathRooted(configPath) ? configPath : Path.Combine(_env.ContentRootPath, configPath);
-            if (!Directory.Exists(targetDir)) Directory.CreateDirectory(targetDir);
             var fileName = $"{id}_{Guid.NewGuid():N}.pdf";
-            var fullFilePath = Path.Combine(targetDir, fileName);
-            await using (var destStream = new FileStream(fullFilePath, FileMode.Create, FileAccess.Write, FileShare.None))
+            var fullFilePath = Path.Combine(SignedAgreementsDirectory(), fileName);
+            await using (var destStream = new FileStream(fullFilePath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 await file.CopyToAsync(destStream);
             var uploadedAtUtc = DateTime.UtcNow;
-            await _agreement.UpdateSignedPdfInfoAsync(id, fullFilePath, uploadedAtUtc);
+            await _agreement.AddSignedCopyAsync(id, fullFilePath, uploadedAtUtc, info);
             return (null, fileName, uploadedAtUtc);
         }
 
@@ -811,82 +833,95 @@ namespace WorkNest.API.Controllers
         {
             try
             {
-                if (file == null || file.Length == 0)
-                {
-                    return BadRequest(new { isSuccessful = false, message = "No file uploaded or file is empty." });
-                }
-
-                // 1. Validate file extension
-                var ext = Path.GetExtension(file.FileName);
-                if (string.IsNullOrWhiteSpace(ext) || !ext.Equals(".pdf", StringComparison.OrdinalIgnoreCase))
-                {
-                    return BadRequest(new { isSuccessful = false, message = "Only PDF files (.pdf) are allowed." });
-                }
-
-                // 2. Validate max file size (10 MB)
-                const long maxSizeBytes = 10 * 1024 * 1024;
-                if (file.Length > maxSizeBytes)
-                {
-                    return BadRequest(new { isSuccessful = false, message = "File size exceeds the 10MB limit." });
-                }
-
-                // 3. Validate PDF magic bytes (%PDF-)
-                await using (var stream = file.OpenReadStream())
-                {
-                    var header = new byte[5];
-                    int read = await stream.ReadAsync(header, 0, 5);
-                    if (read < 5 || Encoding.ASCII.GetString(header) != "%PDF-")
-                    {
-                        return BadRequest(new { isSuccessful = false, message = "Invalid file signature. Uploaded file is not a valid PDF document." });
-                    }
-                }
-
-                // 4. Verify Agreement exists
                 var agreement = await _agreement.GetAgreementByIdAsync(id);
                 if (agreement == null)
-                {
                     return NotFound(new { isSuccessful = false, message = $"Agreement #{id} not found." });
-                }
+                if (agreement.BookingId != null)
+                    return BadRequest(new { isSuccessful = false, message = $"This agreement is linked to booking #{agreement.BookingId}. Use Amend signed copy." });
                 // Multi-room before MRQ_03 to MRQ_14: refused before the copy is stored.
                 if (await MultiRoomRefusalAsync(agreement.QuotationId) is string multiRoom)
                     return BadRequest(new { isSuccessful = false, message = multiRoom });
 
-                // 5. Resolve storage path
-                var configPath = _storageSettings.SignedAgreementsPath;
-                if (string.IsNullOrWhiteSpace(configPath))
-                    configPath = "App_Data/SignedAgreements";
-
-                var targetDir = Path.IsPathRooted(configPath)
-                    ? configPath
-                    : Path.Combine(_env.ContentRootPath, configPath);
-
-                if (!Directory.Exists(targetDir))
-                {
-                    Directory.CreateDirectory(targetDir);
-                }
-
-                var fileName = $"{id}_{Guid.NewGuid():N}.pdf";
-                var fullFilePath = Path.Combine(targetDir, fileName);
-
-                await using (var destStream = new FileStream(fullFilePath, FileMode.Create, FileAccess.Write, FileShare.None))
-                {
-                    await file.CopyToAsync(destStream);
-                }
-
-                var uploadedAtUtc = DateTime.UtcNow;
-                await _agreement.UpdateSignedPdfInfoAsync(id, fullFilePath, uploadedAtUtc);
+                var upload = await SaveSignedPdfAsync(id, file,
+                    new SignedCopyInfo(SignedCopySource.StaffUpload, await ResolveActorIdAsync(), User.GetEmail()));
+                if (upload.Error != null)
+                    return BadRequest(new { isSuccessful = false, message = upload.Error });
 
                 return Ok(new
                 {
                     isSuccessful = true,
-                    data = new
-                    {
-                        agreementId = id,
-                        signedPdfUploadedAt = uploadedAtUtc,
-                        fileName = fileName
-                    },
+                    data = new { agreementId = id, signedPdfUploadedAt = upload.UploadedAtUtc, fileName = upload.FileName },
                     message = "Signed agreement uploaded successfully."
                 });
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
+            }
+        }
+
+        /// <summary>A new version of the signed copy, with the reason for it. The earlier versions are kept in the history.</summary>
+        [HttpPost("{id:int}/amend-signed")]
+        [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin,sales_executive,SalesExecutive")]
+        [RequestSizeLimit(10 * 1024 * 1024)]
+        public async Task<IActionResult> AmendSignedAgreement(int id, IFormFile? file, [FromForm] string? reason)
+        {
+            try
+            {
+                var why = (reason ?? "").Trim();
+                if (why.Length == 0)
+                    return BadRequest(new { isSuccessful = false, message = "Enter the reason for amending the signed copy." });
+                if (why.Length > 500)
+                    return BadRequest(new { isSuccessful = false, message = "The reason can be at most 500 characters." });
+                if (await _agreement.GetAgreementByIdAsync(id) == null)
+                    return NotFound(new { isSuccessful = false, message = $"Agreement #{id} not found." });
+
+                var upload = await SaveSignedPdfAsync(id, file,
+                    new SignedCopyInfo(SignedCopySource.Amendment, await ResolveActorIdAsync(), User.GetEmail(), why));
+                if (upload.Error != null)
+                    return BadRequest(new { isSuccessful = false, message = upload.Error });
+
+                return Ok(new
+                {
+                    isSuccessful = true,
+                    data = new { agreementId = id, signedPdfUploadedAt = upload.UploadedAtUtc, fileName = upload.FileName },
+                    message = "Signed copy amended."
+                });
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
+            }
+        }
+
+        /// <summary>Staff: every version of the signed copy, newest first.</summary>
+        [HttpGet("{id:int}/signed-copies")]
+        [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin,sales_executive,SalesExecutive")]
+        public async Task<IActionResult> GetSignedCopies(int id)
+        {
+            try
+            {
+                return Ok(new { isSuccessful = true, data = await _agreement.GetSignedCopiesAsync(id) });
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
+            }
+        }
+
+        [HttpGet("{id:int}/signed-copies/{copyId:int}/download")]
+        [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin,sales_executive,SalesExecutive")]
+        public async Task<IActionResult> DownloadSignedCopy(int id, int copyId)
+        {
+            try
+            {
+                var copy = (await _agreement.GetSignedCopiesAsync(id)).FirstOrDefault(c => c.Id == copyId);
+                if (copy == null)
+                    return NotFound(new { isSuccessful = false, message = "Signed copy not found." });
+                var path = Path.IsPathRooted(copy.FilePath) ? copy.FilePath : Path.Combine(_env.ContentRootPath, copy.FilePath);
+                if (!System.IO.File.Exists(path))
+                    return NotFound(new { isSuccessful = false, message = "Signed copy is missing on the server." });
+                return File(await System.IO.File.ReadAllBytesAsync(path), "application/pdf", $"signed-lease-{id}-copy-{copyId}.pdf");
             }
             catch (Exception ex)
             {
@@ -934,12 +969,26 @@ namespace WorkNest.API.Controllers
             }
         }
 
+        /// <summary>Why the agreement or its signed copy may not be deleted (a booking depends on it, or it is signed), else null.</summary>
+        private async Task<string?> DeleteRefusalAsync(int id)
+        {
+            var a = await _agreement.GetAgreementByIdAsync(id);
+            if (a == null) return null;   // the delete itself answers 404
+            if (a.BookingId != null) return $"This agreement is linked to booking #{a.BookingId} and cannot be deleted.";
+            var status = (a.Status ?? "").Trim();
+            return status.Equals("Signed", StringComparison.OrdinalIgnoreCase) || status.Equals("Converted", StringComparison.OrdinalIgnoreCase)
+                ? "This agreement is signed and cannot be deleted."
+                : null;
+        }
+
         [HttpDelete("{id:int}")]
         [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin")]
         public async Task<IActionResult> DeleteAgreement(int id)
         {
             try
             {
+                if (await DeleteRefusalAsync(id) is string refusal)
+                    return BadRequest(new { isSuccessful = false, message = refusal });
                 var success = await _agreement.DeleteAgreementAsync(id);
                 if (!success)
                 {
@@ -954,19 +1003,27 @@ namespace WorkNest.API.Controllers
             }
         }
 
+        public sealed class VoidSignedCopyRequest { public string? Reason { get; set; } }
+
+        /// <summary>Voids the signed copy (super admin only). The file and its history row stay on record, marked voided.</summary>
         [HttpDelete("{id:int}/signed-pdf")]
-        [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin")]
-        public async Task<IActionResult> DeleteSignedPdf(int id)
+        [Authorize(Roles = "super_admin,SuperAdmin")]
+        public async Task<IActionResult> DeleteSignedPdf(int id, [FromBody] VoidSignedCopyRequest? body)
         {
             try
             {
-                var success = await _agreement.DeleteSignedPdfAsync(id);
+                var reason = body?.Reason?.Trim();
+                if (string.IsNullOrWhiteSpace(reason))
+                    return BadRequest(new { isSuccessful = false, message = "Enter the reason for voiding the signed copy." });
+                if (await DeleteRefusalAsync(id) is string refusal)
+                    return BadRequest(new { isSuccessful = false, message = refusal });
+                var success = await _agreement.DeleteSignedPdfAsync(id, await ResolveActorIdAsync(), Truncate(reason, 500));
                 if (!success)
                 {
                     return NotFound(new { isSuccessful = false, message = $"Agreement #{id} not found." });
                 }
 
-                return Ok(new { isSuccessful = true, message = $"Signed copy PDF for Agreement #{id} deleted successfully." });
+                return Ok(new { isSuccessful = true, message = $"Signed copy of Agreement #{id} voided. It stays on record." });
             }
             catch (Exception ex)
             {

@@ -1646,21 +1646,21 @@ namespace WorkNest.Application.Services
             return result;
         }
 
-        public async Task<QuotationResponse> AcceptQuotationAsync(int quotationId, int version, int customerId, string? note, int? userId)
+        public async Task<QuotationResponse> AcceptQuotationAsync(int quotationId, int version, int customerId, string? note, int? userId, string? enteredByStaff = null)
         {
             await EnsureNotExpiredAsync(quotationId);
-            await _db.AcceptQuotationAsync(quotationId, version, customerId, note, userId);
+            await _db.AcceptQuotationAsync(quotationId, version, customerId, note, userId, enteredByStaff);
             var res = await GetQuotationByIdAsync(quotationId);
             return res ?? throw new InvalidOperationException("Failed to load accepted quotation.");
         }
 
-        public async Task<QuotationResponse> DeclineQuotationAsync(int quotationId, int version, int customerId, string note, int? userId)
+        public async Task<QuotationResponse> DeclineQuotationAsync(int quotationId, int version, int customerId, string note, int? userId, string? enteredByStaff = null)
         {
             if (string.IsNullOrWhiteSpace(note))
                 throw new ArgumentException("Decline reason note is mandatory.");
 
             await EnsureNotExpiredAsync(quotationId);
-            await _db.DeclineQuotationAsync(quotationId, version, customerId, note, userId);
+            await _db.DeclineQuotationAsync(quotationId, version, customerId, note, userId, enteredByStaff);
             var res = await GetQuotationByIdAsync(quotationId);
             return res ?? throw new InvalidOperationException("Failed to load declined quotation.");
         }

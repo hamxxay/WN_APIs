@@ -50,8 +50,29 @@ namespace WorkNest.Application.DTOs.Booking
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? SpaceCode { get; set; }
     }
 
+    /// <summary>How to pay a challan: the booking location's published invoice content (CMS "Invoice content"). 1Bill only where the location's switch is on.</summary>
+    public class ChallanPaymentInstructionsDto
+    {
+        public bool OneBillEnabled { get; set; }
+        public string? OneBillLine { get; set; }
+        public string? BankIntro { get; set; }
+        public string? BankName { get; set; }
+        public string? AccountTitle { get; set; }
+        public string? AccountNumber { get; set; }
+        public string? Iban { get; set; }
+        public string? BankBranch { get; set; }
+        public string? BranchCode { get; set; }
+        public string? SwiftCode { get; set; }
+        public string? BankAddress { get; set; }
+        public string? ReceiptLeadIn { get; set; }
+        public string? ReceiptContact { get; set; }
+    }
+
     public class ChallanResponseDto
     {
+        /// <summary>Filled by GET api/booking/{id}/challan from the booking's location.</summary>
+        public ChallanPaymentInstructionsDto? PaymentInstructions { get; set; }
+
         public int ChallanId { get; set; }
         public string? ChallanPublicId { get; set; }
         public string ChallanNumber { get; set; } = string.Empty;

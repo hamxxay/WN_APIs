@@ -8,7 +8,6 @@ namespace WorkNest.Application.Interfaces
     {
         byte[] GenerateQuotationPdf(QuotationResponse quotation);
         byte[] GenerateBookingConfirmationPdf(ChallanResponseDto challan);
-        byte[] GenerateAdvanceInvoicePdf(WorkNest.Application.DTOs.Payment.AdvanceInvoicePdfDto inv);
         byte[] GenerateSalesTaxInvoicePdf(CustomerSTInvoiceDto dto);
         /// <summary>
         /// Agreement page 1. <paramref name="securityDepositMonths"/> labels the deposit ("PKR 126,000 (2 months)"; 0 = amount

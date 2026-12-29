@@ -538,7 +538,7 @@ namespace WorkNest.Infrastructure.Repositories
 
 
 
-        public async Task<IDictionary<string, object?>> AcceptQuotationAsync(int quotationId, int version, int customerId, string? note, int? userId)
+        public async Task<IDictionary<string, object?>> AcceptQuotationAsync(int quotationId, int version, int customerId, string? note, int? userId, string? enteredByStaff = null)
         {
             await using var c = await Open();
 
@@ -567,7 +567,7 @@ namespace WorkNest.Infrastructure.Repositories
                 await respCmd.ExecuteNonQueryAsync();
             }
 
-            string msg = $"Quotation {qNo} (Version {version}) was accepted by the customer.";
+            string msg = $"Quotation {qNo} (Version {version}) was accepted " + (enteredByStaff == null ? "by the customer." : $"on the customer's behalf by {enteredByStaff}.");
             await AddQuotationActivityAsync(quotationId, version, "Accepted", msg, userId, note);
 
             return new Dictionary<string, object?>
@@ -579,7 +579,7 @@ namespace WorkNest.Infrastructure.Repositories
             };
         }
 
-        public async Task<IDictionary<string, object?>> DeclineQuotationAsync(int quotationId, int version, int customerId, string note, int? userId)
+        public async Task<IDictionary<string, object?>> DeclineQuotationAsync(int quotationId, int version, int customerId, string note, int? userId, string? enteredByStaff = null)
         {
             if (string.IsNullOrWhiteSpace(note))
                 throw new ArgumentException("Decline reason note is mandatory.");
@@ -611,7 +611,7 @@ namespace WorkNest.Infrastructure.Repositories
                 await respCmd.ExecuteNonQueryAsync();
             }
 
-            string msg = $"Quotation {qNo} (Version {version}) was declined by the customer.";
+            string msg = $"Quotation {qNo} (Version {version}) was declined " + (enteredByStaff == null ? "by the customer." : $"on the customer's behalf by {enteredByStaff}.");
             await AddQuotationActivityAsync(quotationId, version, "Declined", msg, userId, note);
 
             return new Dictionary<string, object?>
@@ -2041,15 +2041,6 @@ namespace WorkNest.Infrastructure.Repositories
             return (rows, total);
         }
 
-        public async Task<IDictionary<string, object?>?> GetPricingPlanSummaryAsync(int id)
-        {
-            await using var c = await Open();
-            await using var cmd = SP("dbo.WN_MembershipPlans_GetSummary", c);
-            cmd.Parameters.AddWithValue("@Id", id);
-            await using var r = await cmd.ExecuteReaderAsync();
-            return await r.ReadAsync() ? ToDict(r) : null;
-        }
-
         public async Task<(int? Id, string? PublicId)> InsertPricingPlanAsync(string name, string? description, byte billingPeriodId, decimal price, int? includesHours, string currencyCode, int? createdById)
         {
             await using var c = await Open();
@@ -2069,28 +2060,6 @@ namespace WorkNest.Infrastructure.Repositories
                         row.TryGetValue("PublicId", out var g) ? g?.ToString() : null);
             }
             return (null, null);
-        }
-
-        public async Task UpdatePricingPlanAsync(int id, string? name, string? description, byte? billingPeriodId, decimal? price, int? includesHours, string? currencyCode)
-        {
-            await using var c = await Open();
-            await using var cmd = SP("dbo.WN_MembershipPlans_Update", c);
-            cmd.Parameters.AddWithValue("@Id", id);
-            cmd.Parameters.AddWithValue("@Name", (object?)name ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@Description", (object?)description ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@BillingPeriodId", (object?)billingPeriodId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@Price", (object?)price ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@IncludesHours", (object?)includesHours ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@CurrencyCode", (object?)currencyCode ?? DBNull.Value);
-            await cmd.ExecuteNonQueryAsync();
-        }
-
-        public async Task DeletePricingPlanAsync(int id)
-        {
-            await using var c = await Open();
-            await using var cmd = SP("dbo.WN_MembershipPlans_Delete", c);
-            cmd.Parameters.AddWithValue("@Id", id);
-            await cmd.ExecuteNonQueryAsync();
         }
 
         // --- PlanFeature ---
@@ -2775,31 +2744,6 @@ namespace WorkNest.Infrastructure.Repositories
                 if (!row.ContainsKey("LocationName")) row["LocationName"] = null;
                 if (!row.TryGetValue("InquiryCategory", out var cat) || cat is null or DBNull) row["InquiryCategory"] = InquiryCategories.Tour;
             }
-        }
-
-        public async Task<IEnumerable<IDictionary<string, object?>>> GetRecentContactsAsync(int top, BranchFilter? branch = null, string? category = null)
-        {
-            var scoped = branch is { IsNone: false } ? branch : null;
-            List<IDictionary<string, object?>> rows;
-            try
-            {
-                rows = await ReadRecentContactsByCategoryAsync(top, scoped, category);   // INQ_01
-            }
-            catch (SqlException ex) when (ex.Number == 2812)
-            {
-                // No INQ_01 yet: every inquiry is a tour inquiry; nothing is "general".
-                if (category == InquiryCategories.General) return new List<IDictionary<string, object?>>();
-                try
-                {
-                    rows = await ReadRecentContactsAsync(top, scoped);
-                }
-                catch (SqlException ex2) when (ex2.Number == 8144 && scoped is not null)
-                {
-                    rows = await ReadRecentContactsAsync(top, null);   // no BR_01 yet: every inquiry, as before
-                }
-            }
-            AddLocationColumns(rows);
-            return rows;
         }
 
         private async Task<List<IDictionary<string, object?>>> ReadRecentContactsByCategoryAsync(int top, BranchFilter? branch, string? category)
@@ -3763,86 +3707,6 @@ END";
                 return await ReadAll(r);
             });
 
-        // --- AccessCard ---
-        public async Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetAccessCardsAsync(int page, int limit, string? search, int? bookingId, int? customerId, int? spaceId, int? status)
-        {
-            await using var c = await Open();
-            await using var cmd = SP("dbo.WN_AccessCards_GetList", c);
-            cmd.Parameters.AddWithValue("@Page", page < 1 ? 1 : page);
-            cmd.Parameters.AddWithValue("@Limit", limit < 1 ? 20 : limit);
-            cmd.Parameters.AddWithValue("@Search", (object?)search ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@BookingId", (object?)bookingId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@CustomerId", (object?)customerId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@SpaceId", (object?)spaceId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@Status", (object?)status ?? DBNull.Value);
-
-            await using var r = await cmd.ExecuteReaderAsync();
-            var rows = await ReadAll(r);
-            int total = rows.Count > 0 && rows[0].TryGetValue("TotalCount", out var t) ? Convert.ToInt32(t) : rows.Count;
-            return (rows, total);
-        }
-
-        public async Task<IDictionary<string, object?>?> GetAccessCardByIdAsync(string id)
-        {
-            await using var c = await Open();
-            await using var cmd = SP("dbo.WN_AccessCards_GetById", c);
-            cmd.Parameters.AddWithValue("@Id", id);
-            await using var r = await cmd.ExecuteReaderAsync();
-            return await r.ReadAsync() ? ToDict(r) : null;
-        }
-
-        public async Task<IDictionary<string, object?>> CreateAccessCardAsync(int locationId, int customerId, int bookingId, int spaceId, string? cardNumber, DateTime startDate, DateTime endDate, int status, int? createdById)
-        {
-            await using var c = await Open();
-            await using var cmd = SP("dbo.WN_AccessCards_Insert", c);
-            cmd.Parameters.AddWithValue("@LocationId", locationId);
-            cmd.Parameters.AddWithValue("@CustomerId", customerId);
-            cmd.Parameters.AddWithValue("@BookingId", bookingId);
-            cmd.Parameters.AddWithValue("@SpaceId", spaceId);
-            cmd.Parameters.AddWithValue("@CardNumber", (object?)cardNumber ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@StartDate", startDate);
-            cmd.Parameters.AddWithValue("@EndDate", endDate);
-            cmd.Parameters.AddWithValue("@Status", status);
-            cmd.Parameters.AddWithValue("@CreatedById", (object?)createdById ?? DBNull.Value);
-
-            await using var r = await cmd.ExecuteReaderAsync();
-            return await r.ReadAsync() ? ToDict(r) : new Dictionary<string, object?>();
-        }
-
-        public async Task UpdateAccessCardAsync(string id, int? locationId, int? customerId, int? bookingId, int? spaceId, string? cardNumber, DateTime? startDate, DateTime? endDate, int? status, int? updatedById)
-        {
-            await using var c = await Open();
-            await using var cmd = SP("dbo.WN_AccessCards_Update", c);
-            cmd.Parameters.AddWithValue("@Id", id);
-            cmd.Parameters.AddWithValue("@LocationId", (object?)locationId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@CustomerId", (object?)customerId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@BookingId", (object?)bookingId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@SpaceId", (object?)spaceId ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@CardNumber", (object?)cardNumber ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@StartDate", (object?)startDate ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@EndDate", (object?)endDate ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@Status", (object?)status ?? DBNull.Value);
-            cmd.Parameters.AddWithValue("@UpdatedById", (object?)updatedById ?? DBNull.Value);
-
-            await cmd.ExecuteNonQueryAsync();
-        }
-
-        public async Task DeleteAccessCardAsync(string id)
-        {
-            await using var c = await Open();
-            await using var cmd = SP("dbo.WN_AccessCards_Delete", c);
-            cmd.Parameters.AddWithValue("@Id", id);
-            await cmd.ExecuteNonQueryAsync();
-        }
-
-        public async Task GenerateAccessCardsForBookingDbAsync(int bookingId, int? createdById = null)
-        {
-            await using var c = await Open();
-            await using var cmd = SP("dbo.WN_AccessCards_PopulateAllBookings", c);
-            cmd.Parameters.AddWithValue("@TargetBookingId", bookingId);
-            await cmd.ExecuteNonQueryAsync();
-        }
-
         // --- Attendants & Access Control Implementation ---
 
         public async Task<(int PersonId, Guid PersonGuid)> AddAttendantSpAsync(string name, string email, string phone, string idType, string idNumber, int customerId)
@@ -4116,14 +3980,6 @@ END";
                 return Convert.ToInt32(r["RowsUpdated"]);
             }
             return 0;
-        }
-
-        public async Task<IEnumerable<IDictionary<string, object?>>> GetAccessStatusExportDbAsync()
-        {
-            await using var c = await Open();
-            await using var cmd = SP("dbo.WN_AccessStatus_GetExport", c);
-            await using var r = await cmd.ExecuteReaderAsync();
-            return await ReadAllRowsAsync(r);
         }
 
         public async Task<IEnumerable<IDictionary<string, object?>>> GetCustomerActiveSpacesDbAsync(int customerId)
@@ -4702,6 +4558,55 @@ END";
             await using var cmd = SP("dbo.WN_Agreements_ClearSignedPdf", c);
             cmd.Parameters.AddWithValue("@AgreementId", agreementId);
             await cmd.ExecuteNonQueryAsync();
+        }
+
+        public async Task<bool> AddAgreementSignedCopyDbAsync(int agreementId, string path, DateTime uploadedAt, string source, int? uploadedById, string? uploadedByEmail, string? reason)
+        {
+            try
+            {
+                await using var c = await Open();
+                await using var cmd = SP("dbo.WN_AgreementSignedCopies_Add", c);
+                cmd.Parameters.AddWithValue("@AgreementId", agreementId);
+                cmd.Parameters.AddWithValue("@FilePath", path);
+                cmd.Parameters.AddWithValue("@Source", source);
+                cmd.Parameters.AddWithValue("@UploadedAt", uploadedAt);
+                cmd.Parameters.AddWithValue("@UploadedById", (object?)uploadedById ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@UploadedByEmail", (object?)uploadedByEmail ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@Reason", (object?)reason ?? DBNull.Value);
+                await cmd.ExecuteNonQueryAsync();
+                return true;
+            }
+            catch (SqlException ex) when (ex.Number is 2812 or 208) { return false; } // AUD_04 not run
+        }
+
+        public async Task<bool> RemoveAgreementSignedCopyDbAsync(int agreementId, int? removedById, string? reason)
+        {
+            try
+            {
+                await using var c = await Open();
+                await using var cmd = SP("dbo.WN_AgreementSignedCopies_Remove", c);
+                cmd.Parameters.AddWithValue("@AgreementId", agreementId);
+                cmd.Parameters.AddWithValue("@RemovedById", (object?)removedById ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@Reason", (object?)reason ?? DBNull.Value);
+                await cmd.ExecuteNonQueryAsync();
+                return true;
+            }
+            catch (SqlException ex) when (ex.Number is 2812 or 208) { return false; }
+        }
+
+        public async Task<List<IDictionary<string, object?>>?> GetAgreementSignedCopiesDbAsync(int agreementId)
+        {
+            try
+            {
+                await using var c = await Open();
+                await using var cmd = SP("dbo.WN_AgreementSignedCopies_List", c);
+                cmd.Parameters.AddWithValue("@AgreementId", agreementId);
+                var rows = new List<IDictionary<string, object?>>();
+                await using var r = await cmd.ExecuteReaderAsync();
+                while (await r.ReadAsync()) rows.Add(ToDict(r));
+                return rows;
+            }
+            catch (SqlException ex) when (ex.Number is 2812 or 208) { return null; }
         }
 
         public async Task<bool> DeleteAgreementDbAsync(int agreementId)
@@ -6867,30 +6772,6 @@ END";
 
         // --- Location scope of access cards / attendants / agreements (SEC_LOC_01) ---
 
-        public async Task<(IEnumerable<IDictionary<string, object?>> Rows, int Total)> GetAccessCardsInLocationsAsync(int page, int limit, string? search,
-            int? bookingId, int? customerId, int? spaceId, int? status, IReadOnlyCollection<int> locationIds)
-        {
-            page = page < 1 ? 1 : page;
-            limit = limit < 1 ? 20 : limit;
-            await using var c = await Open();
-            // Same columns / filters as dbo.WN_AccessCards_GetList, plus the card's location (own, else its space's,
-            // else its booking's space's: same rule as RecordScope AccessCard).
-            await using var cmd = SP("dbo.WN_AccessCards_GetListInLocations", c);
-            // Positive, distinct ids; none = "" = no rows, as the former IN (NULL) list.
-            cmd.Parameters.Add("@LocationIds", SqlDbType.VarChar, -1).Value = string.Join(",", locationIds.Where(i => i > 0).Distinct());
-            cmd.Parameters.Add("@Page", SqlDbType.Int).Value = page;
-            cmd.Parameters.Add("@Limit", SqlDbType.Int).Value = limit;
-            cmd.Parameters.Add("@Search", SqlDbType.NVarChar, 255).Value = (object?)search ?? DBNull.Value;
-            cmd.Parameters.Add("@BookingId", SqlDbType.Int).Value = (object?)bookingId ?? DBNull.Value;
-            cmd.Parameters.Add("@CustomerId", SqlDbType.Int).Value = (object?)customerId ?? DBNull.Value;
-            cmd.Parameters.Add("@SpaceId", SqlDbType.Int).Value = (object?)spaceId ?? DBNull.Value;
-            cmd.Parameters.Add("@Status", SqlDbType.Int).Value = (object?)status ?? DBNull.Value;
-            await using var r = await cmd.ExecuteReaderAsync();
-            var rows = await ReadAll(r);
-            int total = rows.Count > 0 && rows[0].TryGetValue("TotalCount", out var t) && t != null ? Convert.ToInt32(t) : rows.Count;
-            return (rows, total);
-        }
-
         /// <summary>Runs a yes/no check procedure (SQLMOVE_02): true when it returns 1.</summary>
         private async Task<bool> SecLocExistsAsync(string procedure, Action<SqlParameterCollection> addParams)
         {
@@ -6900,18 +6781,6 @@ END";
             var v = await cmd.ExecuteScalarAsync();
             return v is not null && v is not DBNull && Convert.ToInt32(v) == 1;
         }
-
-        public Task<bool> IsCustomerOfBookingAsync(int bookingId, int customerId) => SecLocExistsAsync("dbo.WN_Bookings_IsOfCustomer", p =>
-            {
-                p.Add("@BookingId", SqlDbType.Int).Value = bookingId;
-                p.Add("@CustomerId", SqlDbType.Int).Value = customerId;
-            });
-
-        public Task<bool> IsSpaceOfBookingAsync(int bookingId, int spaceId) => SecLocExistsAsync("dbo.WN_Bookings_IsOfSpace", p =>
-            {
-                p.Add("@BookingId", SqlDbType.Int).Value = bookingId;
-                p.Add("@SpaceId", SqlDbType.Int).Value = spaceId;
-            });
 
         public Task<bool> IsCustomerOfBookingDetailAsync(int bookingDetailId, int customerId) => SecLocExistsAsync("dbo.WN_BookingDetails_IsOfCustomer", p =>
             {

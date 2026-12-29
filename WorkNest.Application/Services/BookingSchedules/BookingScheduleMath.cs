@@ -408,7 +408,7 @@ namespace WorkNest.Application.Services.BookingSchedules
         }
 
         /// <summary>
-        /// One projected month priced like today's recurring invoice (GenerateNextInvoiceCoreAsync / WN_Invoice_CreateRecurring):
+        /// One projected month priced like today's recurring invoice (WN_Invoice_CreateRecurring):
         /// gross = round2(monthly x fraction); a percentage discount = round2(gross x % / 100) (of the whole rent, service charge included);
         /// a flat amount discount is per month = amount x fraction, never above the gross; service charge = rate x seats x fraction.
         /// The discount is stored as an Amount equal to what today's invoice takes off.

@@ -293,7 +293,8 @@ namespace WorkNest.Infrastructure.ExternalServices.Email
             string toEmail, string customerName, string challanNumber, string spaceName, string billingPeriod,
             decimal totalPayable = 0, DateTime? startOn = null, DateTime? endOn = null, decimal totalContractAmount = 0,
             DateTime? nextBillDueDate = null, decimal balanceLeft = 0, decimal currentCycleAmount = 0,
-            decimal securityDeposit = 0, decimal taxAmount = 0, decimal discountAmount = 0, byte[]? pdfBytes = null, string? oneBillNumber = null)
+            decimal securityDeposit = 0, decimal taxAmount = 0, decimal discountAmount = 0, byte[]? pdfBytes = null, string? oneBillNumber = null,
+            bool customerRequested = false)
         {
             var route = await RouteAsync(EmailTypes.Invoice);
             var (fromEmail, password, host, port) = GetEmailSettings(route.Notifications);
@@ -364,83 +365,15 @@ namespace WorkNest.Infrastructure.ExternalServices.Email
                 }
 
                 using var smtp = CreateSmtpClient(fromEmail, password, host, port);
-                await DeliverAsync(smtp, mailMessage, "Invoice / challan e-mail", route.Notifications);   // Email Sending off: held in Pending emails
+                // The customer pressed "Email Challan" for their own booking: send now, whatever the Email Sending switch says
+                // (the switch is for e-mails the system sends on its own). Everything else: Email Sending off = held in Pending emails.
+                if (customerRequested) await smtp.SendMailAsync(mailMessage);
+                else await DeliverAsync(smtp, mailMessage, "Invoice / challan e-mail", route.Notifications);
                 _logger.LogInformation("[EMAIL] Challan email sent to {To} via {Host}:{Port}", toEmail, host, port);
             }
             catch (Exception ex) when (ex is not EmailHeldException and not EmailSendingOffException)
             {
                 _logger.LogError(ex, "[EMAIL] Failed to send challan email.");
-                throw;
-            }
-        }
-
-        public async Task SendBookingConfirmationAsync(
-            string toEmail, string customerName, string bookingNumber, string spaceName,
-            DateTime? startOn = null, DateTime? endOn = null, string? billingPeriod = null,
-            decimal totalPayable = 0, decimal currentCycleAmount = 0, decimal securityDeposit = 0,
-            decimal taxAmount = 0, decimal discountAmount = 0, decimal totalContractAmount = 0,
-            DateTime? nextBillDueDate = null, decimal balanceLeft = 0, byte[]? pdfBytes = null)
-        {
-            var route = await RouteAsync(EmailTypes.BookingConfirmation);
-            var (fromEmail, password, host, port) = GetEmailSettings(route.Notifications);
-
-            if (string.IsNullOrWhiteSpace(fromEmail) || string.IsNullOrWhiteSpace(toEmail) || string.IsNullOrWhiteSpace(password))
-            {
-                _logger.LogWarning("[EMAIL] Missing email credentials or recipient. Booking confirmation email skipped.");
-                return;
-            }
-
-            try
-            {
-                bool isContract = nextBillDueDate.HasValue;
-                string cycleLabel = isContract ? "Billing Cycle" : "Billing Basis";
-
-                var sb = new StringBuilder();
-                sb.AppendLine($"Dear {customerName},");
-                sb.AppendLine();
-                sb.AppendLine("Your booking has been confirmed at WorkNest.");
-                sb.AppendLine();
-                sb.AppendLine($"Booking Reference       : {bookingNumber}");
-                sb.AppendLine($"Space                   : {spaceName}");
-                if (startOn.HasValue)
-                    sb.AppendLine($"{(isContract ? "Contract Start Date    " : "Start Date             ")}: {startOn:dd MMM yyyy}");
-                if (endOn.HasValue)
-                    sb.AppendLine($"{(isContract ? "Contract End Date      " : "End Date               ")}: {endOn:dd MMM yyyy}");
-                if (nextBillDueDate.HasValue)
-                    sb.AppendLine($"Next Bill Due Date      : {nextBillDueDate.Value:dd MMM yyyy}");
-                sb.AppendLine($"{cycleLabel.PadRight(24)}: {billingPeriod ?? "N/A"}");
-                sb.AppendLine();
-                sb.AppendLine("Please find the attachment below.");
-                sb.AppendLine();
-                sb.AppendLine("Thank you for choosing WorkNest.");
-                sb.AppendLine();
-                sb.AppendLine("Best regards,");
-                sb.AppendLine("WorkNest Team");
-
-                var body = sb.ToString();
-
-                var mailMessage = new MailMessage
-                {
-                    From       = new MailAddress(fromEmail, route.From("WorkNest Bookings")),
-                    Subject    = $"Booking Confirmation - {spaceName} | WorkNest",
-                    Body       = body,
-                    IsBodyHtml = false,
-                };
-                mailMessage.To.Add(toEmail);
-
-                if (pdfBytes != null && pdfBytes.Length > 0)
-                {
-                    var attachment = new Attachment(new MemoryStream(pdfBytes), $"Booking-{bookingNumber}.pdf", "application/pdf");
-                    mailMessage.Attachments.Add(attachment);
-                }
-
-                using var smtp = CreateSmtpClient(fromEmail, password, host, port);
-                await DeliverAsync(smtp, mailMessage, "Booking confirmation e-mail", route.Notifications);   // Email Sending off: held in Pending emails
-                _logger.LogInformation("[EMAIL] Booking confirmation email sent to {To} via {Host}:{Port}", toEmail, host, port);
-            }
-            catch (Exception ex) when (ex is not EmailHeldException and not EmailSendingOffException)
-            {
-                _logger.LogError(ex, "[EMAIL] Failed to send booking confirmation email.");
                 throw;
             }
         }

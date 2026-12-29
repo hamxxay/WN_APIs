@@ -32,7 +32,6 @@ namespace WorkNest.Application.Interfaces
         /// </summary>
         Task<HikAccessSyncResultDto> RemoveAttendantAndRevokeAccessAsync(int bookingDetailId, int personId);
         Task<int> ToggleAccessStatusAsync(ToggleAccessStatusRequest request);
-        Task<IEnumerable<AccessStatusExportDto>> GetAccessStatusExportAsync();
         Task<IEnumerable<CustomerActiveSpaceDto>> GetCustomerActiveSpacesAsync(int customerId);
         Task<MobileAccessVerifyResult> VerifyMobileAccessAsync(MobileAccessVerifyRequest request);
     }

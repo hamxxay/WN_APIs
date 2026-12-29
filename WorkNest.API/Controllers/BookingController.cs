@@ -232,7 +232,44 @@ namespace WorkNest.API.Controllers
                     return Forbid();
                 }
             }
+            if (result.Data is WorkNest.Application.DTOs.Booking.ChallanResponseDto challan)
+                challan.PaymentInstructions = await PaymentInstructionsAsync(id);
             return Ok(result);
+        }
+
+        /// <summary>The booking location's payment instructions (CMS invoice content); null when they cannot be read.</summary>
+        private async Task<WorkNest.Application.DTOs.Booking.ChallanPaymentInstructionsDto?> PaymentInstructionsAsync(int bookingId)
+        {
+            try
+            {
+                var services = HttpContext?.RequestServices;
+                var resolver = services?.GetService(typeof(WorkNest.Application.InvoiceContent.IInvoiceContentResolver)) as WorkNest.Application.InvoiceContent.IInvoiceContentResolver;
+                var scope = services?.GetService(typeof(IRecordScopeRepository)) as IRecordScopeRepository;
+                if (resolver == null || scope == null) return null;
+                var locations = await scope.GetLocationIdsAsync(RecordKind.Booking, bookingId.ToString());
+                int? locationId = locations?.FirstOrDefault(l => l > 0);
+                if (locationId is not > 0) return null;
+                var content = await resolver.ResolveForLocationAsync(locationId);
+                var f = content.Fields;
+                static string? T(string s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+                return new WorkNest.Application.DTOs.Booking.ChallanPaymentInstructionsDto
+                {
+                    OneBillEnabled = content.OneBillEnabled,
+                    OneBillLine = content.OneBillEnabled ? T(f.Get(WorkNest.Application.InvoiceContent.InvoiceContentKeys.OneBillWithoutNumber)) : null,
+                    BankIntro = T(f.Get(WorkNest.Application.InvoiceContent.InvoiceContentKeys.BankIntro)),
+                    BankName = T(f.Get(WorkNest.Application.InvoiceContent.InvoiceContentKeys.BankName)),
+                    AccountTitle = T(f.Get(WorkNest.Application.InvoiceContent.InvoiceContentKeys.AccountTitle)),
+                    AccountNumber = T(f.Get(WorkNest.Application.InvoiceContent.InvoiceContentKeys.AccountNumber)),
+                    Iban = T(f.Get(WorkNest.Application.InvoiceContent.InvoiceContentKeys.Iban)),
+                    BankBranch = T(f.Get(WorkNest.Application.InvoiceContent.InvoiceContentKeys.BankBranch)),
+                    BranchCode = T(f.Get(WorkNest.Application.InvoiceContent.InvoiceContentKeys.BranchCode)),
+                    SwiftCode = T(f.Get(WorkNest.Application.InvoiceContent.InvoiceContentKeys.SwiftCode)),
+                    BankAddress = T(f.Get(WorkNest.Application.InvoiceContent.InvoiceContentKeys.BankAddress)),
+                    ReceiptLeadIn = T(f.Get(WorkNest.Application.InvoiceContent.InvoiceContentKeys.ReceiptLeadIn)),
+                    ReceiptContact = T(f.Get(WorkNest.Application.InvoiceContent.InvoiceContentKeys.ReceiptContact)),
+                };
+            }
+            catch (Exception) { return null; }
         }
 
         [HttpPost("api/booking/create-admin")]
@@ -400,27 +437,34 @@ namespace WorkNest.API.Controllers
             return File(pdfBytes, "application/pdf", filename);
         }
 
+        // Staff: any booking, optionally with their own PDF. A customer: only their own booking (404 otherwise, as for a missing
+        // one); the body is ignored, so the PDF is built here and goes to the booking's registered e-mail only.
+        [EnableRateLimiting("pdf")]
         [HttpPost("api/booking/{id:int}/send-challan-email")]
-        [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin,receptionist,Receptionist,sales_executive,SalesExecutive")]
         public async Task<IActionResult> SendChallanEmail(int id, [FromBody] SendChallanEmailRequest? request)
         {
             byte[]? pdfBytes = null;
-            if (!string.IsNullOrWhiteSpace(request?.PdfBase64))
+            if (!User.IsStaff())
             {
-                try { pdfBytes = Convert.FromBase64String(request.PdfBase64); }
-                catch { return BadRequest(new { isSuccessful = false, message = "Invalid base64 PDF data." }); }
+                var email = ResolveUserEmail();
+                var challan = string.IsNullOrWhiteSpace(email) ? null : await _bookings.GetChallanAsync(id);
+                if (challan is not { IsSuccessful: true } || challan.Data is not ChallanResponseDto own
+                    || !string.Equals(own.CustomerEmail, email, StringComparison.OrdinalIgnoreCase))
+                    return NotFound(ApiResponse.Fail("Booking not found."));
             }
-            var result = await _bookings.SendChallanEmailAsync(id, pdfBytes);
-            if (!result.IsSuccessful) return NotFound(result);
-            return Ok(result);
-        }
-
-        [HttpPost("api/booking/{id:int}/send-confirmation-email")]
-        [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin,receptionist,Receptionist,sales_executive,SalesExecutive")]
-        public async Task<IActionResult> SendConfirmationEmail(int id)
-        {
-            var result = await _bookings.SendBookingConfirmationEmailAsync(id);
-            if (!result.IsSuccessful) return NotFound(result);
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(request?.PdfBase64))
+                {
+                    try { pdfBytes = Convert.FromBase64String(request.PdfBase64); }
+                    catch { return BadRequest(new { isSuccessful = false, message = "Invalid base64 PDF data." }); }
+                }
+                if (await _bookings.GetChallanAsync(id) is not { IsSuccessful: true })
+                    return NotFound(ApiResponse.Fail("Booking not found."));
+            }
+            // The booking exists here, so a failure is the sending itself (e.g. Email Sending switched off): say so, not "not found".
+            var result = await _bookings.SendChallanEmailAsync(id, pdfBytes, customerRequested: !User.IsStaff());
+            if (!result.IsSuccessful) return BadRequest(result);
             return Ok(result);
         }
 
@@ -449,48 +493,6 @@ namespace WorkNest.API.Controllers
             var result = await _bookings.ReassignBookingAsync(id, request, email);
             if (!result.IsSuccessful) return NotFound(result);
             return Ok(result);
-        }
-
-        // Was open to any logged-in user with amounts taken from the query string: now staff only,
-        // month counts capped, and the rent / discount come from the booking in the DB when it has them.
-        [EnableRateLimiting("pdf")]
-        [HttpGet("api/booking/{id:int}/advance-invoice-pdf")]
-        [Authorize(Roles = StaffRoles)]
-        public async Task<IActionResult> GetAdvanceInvoicePdf(
-            int id,
-            [FromQuery] int advMonths = 3,
-            // Security deposit months: none given = the booking's stored months and amount (the owner's 0-3 rule).
-            [FromQuery] int? secMonths = null,
-            [FromQuery] decimal monthlyRate = 0,
-            [FromQuery] decimal discount = 0)
-        {
-            if (!await CanSeeBookingAsync(id))
-                return NotFound(ApiResponse.Fail("Booking not found."));
-
-            advMonths = Math.Clamp(advMonths, 1, 36);
-            if (secMonths.HasValue) secMonths = Math.Clamp(secMonths.Value, 0, 3);
-
-            var challan = await _bookings.GetChallanAsync(id);
-            if (!challan.IsSuccessful || challan.Data is not ChallanResponseDto booking)
-                return NotFound(ApiResponse.Fail("Booking not found."));
-
-            if (booking.MonthlyRent > 0) monthlyRate = booking.MonthlyRent;
-            monthlyRate = Math.Max(0m, monthlyRate);
-            decimal grossAdvance = monthlyRate * advMonths;
-            if (booking.DiscountPercentage > 0)
-                discount = Math.Round(grossAdvance * Math.Min(100m, booking.DiscountPercentage) / 100m, 2);
-            discount = Math.Clamp(discount, 0m, grossAdvance);
-
-            var pdfBytes = await _bookings.GenerateAdvanceInvoicePdfAsync(id, advMonths, secMonths, monthlyRate, discount);
-            return File(pdfBytes, "application/pdf", $"AdvanceInvoice-{id}.pdf");
-        }
-
-        [HttpGet("api/booking/{bookingId:int}/financial-breakdown")]
-        public async Task<IActionResult> FinancialBreakdown(int bookingId)
-        {
-            if (!await CanSeeBookingAsync(bookingId))
-                return NotFound(ApiResponse.Fail("Booking not found."));
-            return Ok(await _bookings.GetBookingFinancialBreakdownAsync(bookingId));
         }
 
         /// <summary>

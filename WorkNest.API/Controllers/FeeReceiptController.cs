@@ -176,16 +176,5 @@ namespace WorkNest.API.Controllers
             var result = await _service.GetByIdAsync(id, null, ResolveAllowedLocations());
             return ToActionResult(result);
         }
-
-        /// <summary>
-        /// Gets a fee receipt by GUID.
-        /// </summary>
-        [ReceptionistAllowed]
-        [HttpGet("guid/{guid:guid}")]
-        public async Task<IActionResult> GetByGuid(Guid guid)
-        {
-            var result = await _service.GetByIdAsync(null, guid, ResolveAllowedLocations());
-            return ToActionResult(result);
-        }
     }
 }

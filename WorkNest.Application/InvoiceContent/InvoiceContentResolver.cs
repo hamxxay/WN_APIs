@@ -14,6 +14,12 @@ namespace WorkNest.Application.InvoiceContent
         /// never changes; a newer one is stamped now with the published version.
         /// </summary>
         Task<ResolvedInvoiceContent> ResolveForInvoiceAsync(int invoiceId, int? derivedLocationId, CancellationToken ct = default);
+
+        /// <summary>
+        /// The published content of a location (no invoice yet, e.g. a booking's challan), with the location's 1Bill switch applied:
+        /// <see cref="ResolvedInvoiceContent.OneBillEnabled"/> is false unless the switch is on.
+        /// </summary>
+        Task<ResolvedInvoiceContent> ResolveForLocationAsync(int? locationId, CancellationToken ct = default);
     }
 
     public sealed class InvoiceContentResolver : IInvoiceContentResolver
@@ -82,6 +88,35 @@ namespace WorkNest.Application.InvoiceContent
             {
                 return BuiltIn(derivedLocationId);   // script INVC_01 not run: today's wording
             }
+        }
+
+        public async Task<ResolvedInvoiceContent> ResolveForLocationAsync(int? locationId, CancellationToken ct = default)
+        {
+            ResolvedInvoiceContent content;
+            try
+            {
+                var published = await PublishedAsync(locationId, ct);
+                content = published != null ? From(published) : BuiltIn(locationId);
+            }
+            catch (InvoiceContentMissingException)
+            {
+                content = BuiltIn(locationId);
+            }
+            content.LocationAddress = await InvoiceVendorAddress.LookupAsync(_repo, locationId, ct);
+            // 1Bill only where the location's switch (OB_08) is on; unknown or unreadable = no 1Bill.
+            bool oneBill = false;
+            if (locationId is > 0)
+            {
+                try
+                {
+                    var sw = await _repo.GetOneBillSwitchAsync(locationId.Value, ct);
+                    oneBill = sw.Available && sw.Enabled;
+                }
+                catch (Exception) when (!ct.IsCancellationRequested) { }
+            }
+            content.OneBillEnabled = oneBill;
+            if (!oneBill) content.Fields = content.Fields.WithOneBillSwitch(false);
+            return content;
         }
 
         private async Task<InvoiceContentVersionRow?> PublishedAsync(int? locationId, CancellationToken ct)

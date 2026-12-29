@@ -510,50 +510,6 @@ namespace WorkNest.API.Controllers
         }
 
         /// <summary>
-        /// Access-status export (Hikvision fingerprint / access control integration).
-        /// Allowed for: a staff JWT (the admin Attendants page — the only current caller), or a machine caller
-        /// sending X-Hikvision-Api-Key, which is accepted ONLY when "Hikvision:ApiKey" is configured and non-empty
-        /// (there is no built-in default key) and is compared in constant time. Customers and anonymous callers get 401/403.
-        /// </summary>
-        [DisableRateLimiting] // machine-to-machine caller: never throttle
-        [AllowAnonymous] // the class-level role check is done below so the configured API key can be used without a JWT
-        [HttpGet("api/access-status/export")]
-        public async Task<IActionResult> ExportAccessStatus()
-        {
-            // The Hikvision machine caller keeps the full export.
-            if (HasValidHikvisionApiKey())
-                return Ok(await _attendants.GetAccessStatusExportAsync());
-
-            if (User.IsStaff())
-            {
-                var data = await _attendants.GetAccessStatusExportAsync();
-                // Location-bound staff (admin / sales executive): only the booked spaces of their own locations.
-                if (User.IsLocationBoundRole())
-                {
-                    var mine = await _db.GetBookingDetailIdsInLocationsAsync(User.GetLocationIds());
-                    data = data.Where(r => mine.Contains(r.BookingDetailId)).ToList();
-                }
-                return Ok(data);
-            }
-
-            if (User.Identity?.IsAuthenticated == true)
-                return Forbid();
-
-            return Unauthorized(new { message = "Staff sign-in or a valid X-Hikvision-Api-Key header is required." });
-        }
-
-        private bool HasValidHikvisionApiKey()
-        {
-            var configuredKey = _configuration["Hikvision:ApiKey"];
-            // No key configured: the export needs a staff sign-in (there used to be a built-in fallback key, public in the repo).
-            if (string.IsNullOrWhiteSpace(configuredKey)) return false;
-            if (!Request.Headers.TryGetValue("X-Hikvision-Api-Key", out var apiKeyHeader)) return false;
-            var supplied = apiKeyHeader.ToString();
-            if (string.IsNullOrEmpty(supplied)) return false;
-            return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(configuredKey), Encoding.UTF8.GetBytes(supplied));
-        }
-
-        /// <summary>
         /// Location-bound staff may edit a person only when they are on a booking at one of their locations; a person on
         /// no booking yet is reachable through a customer they are linked to (same rule as the customer record).
         /// Everyone else: always.

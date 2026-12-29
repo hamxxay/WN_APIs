@@ -32,9 +32,12 @@ namespace WorkNest.Application.Interfaces
         /// <summary>Customer uploaded the signed copy: hold it for admin verification with the date they signed.</summary>
         Task MarkCustomerSignedUploadAsync(int agreementId, DateTime signedDate);
         Task<AgreementResponseDto?> GetAgreementByIdAsync(int agreementId);
-        Task UpdateSignedPdfInfoAsync(int agreementId, string path, DateTime uploadedAtUtc);
+        /// <summary>Makes a stored file the agreement's current signed copy and records it in the history (the old copy is kept).</summary>
+        Task AddSignedCopyAsync(int agreementId, string path, DateTime uploadedAtUtc, SignedCopyInfo info);
+        /// <summary>Signed-copy history, newest first; empty before script AUD_04.</summary>
+        Task<IReadOnlyList<AgreementSignedCopyDto>> GetSignedCopiesAsync(int agreementId);
         Task<bool> DeleteAgreementAsync(int agreementId);
-        Task<bool> DeleteSignedPdfAsync(int agreementId);
+        Task<bool> DeleteSignedPdfAsync(int agreementId, int? actorId, string? reason);
         /// <summary>Customer e-signature: the agreement as downloaded + the signature certificate page; sets evidence.DocumentSha256.</summary>
         Task<byte[]> BuildESignedPdfAsync(AgreementESignatureEvidence evidence);
         /// <summary>
