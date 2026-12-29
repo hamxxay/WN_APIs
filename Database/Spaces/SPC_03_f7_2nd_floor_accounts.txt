@@ -1,0 +1,101 @@
+-- =====================================================================================================================
+-- SPC_03: "F-7 2nd Floor" uses the same ledger accounts (AccountsCOA ids) as "F-7 3rd Floor", everywhere they are kept:
+--   1. WN_SpaceTypes                the type of the same name at F-7 3rd Floor (its space config's account where the type has none)
+--   2. WN_SpaceConfig               the accounts of its space type
+--   3. WN_Spaces                    the accounts of its space type
+--   4. WN_ChargeTypeAccountMapping  F-7 3rd Floor's row of the same charge type (a missing row is added)
+-- Only rows that differ are changed; F-7 3rd Floor itself, prices, and invoices / ledger entries already made are not touched.
+-- An account F-7 3rd Floor does not have never empties one that is set here (1-3).
+-- Run everything as ONE statement. @Apply = 0: preview, rolls back. @Apply = 1: saves. Safe to run again (then: 0 rows changed).
+-- =====================================================================================================================
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+
+DECLARE @Apply BIT = 0;   -- 0 = dry run (rolls back), 1 = save
+
+IF (SELECT COUNT(*) FROM dbo.WN_Locations WHERE Name = N'F-7 2nd Floor' AND IsActive = 1) <> 1
+   OR (SELECT COUNT(*) FROM dbo.WN_Locations WHERE Name = N'F-7 3rd Floor' AND IsActive = 1) <> 1
+    THROW 50330, 'F-7 2nd Floor / F-7 3rd Floor were not each found exactly once (active). Nothing was changed.', 1;
+DECLARE @To   INT = (SELECT Id FROM dbo.WN_Locations WHERE Name = N'F-7 2nd Floor' AND IsActive = 1);
+DECLARE @From INT = (SELECT Id FROM dbo.WN_Locations WHERE Name = N'F-7 3rd Floor' AND IsActive = 1);
+
+DECLARE @Acc TABLE (TypeId INT PRIMARY KEY, TypeName NVARCHAR(100), AR INT, Rent INT, Services INT, Tax INT, Security INT);
+INSERT INTO @Acc
+SELECT t.Id, t.Name,
+       COALESCE(NULLIF(f.AccountReceivableId, 0), NULLIF(c.AccountReceivableId, 0), t.AccountReceivableId),
+       COALESCE(NULLIF(f.RentAccountId, 0),       NULLIF(c.RentAccountId, 0),       t.RentAccountId),
+       COALESCE(NULLIF(f.ServicesIncomeId, 0),    NULLIF(c.ServicesIncomeId, 0),    t.ServicesIncomeId),
+       COALESCE(NULLIF(f.SalesTaxId, 0),          NULLIF(c.SalesTaxId, 0),          t.SalesTaxId),
+       COALESCE(NULLIF(f.SecurityReceivedId, 0),  NULLIF(c.SecurityReceivedId, 0),  t.SecurityReceivedId)
+FROM dbo.WN_SpaceTypes t
+JOIN dbo.WN_SpaceTypes f ON f.LocationId = @From AND f.Name = t.Name AND f.IsActive = 1
+OUTER APPLY (SELECT TOP 1 * FROM dbo.WN_SpaceConfig x WHERE x.LocationId = @From AND x.SpaceTypeId = f.Id AND x.Status = 1 ORDER BY x.Id DESC) c
+WHERE t.LocationId = @To AND t.IsActive = 1;
+
+IF (SELECT COUNT(*) FROM @Acc) <> 3
+    THROW 50331, 'The 3 space types were not found at both locations (has SPC_01 been saved?). Nothing was changed.', 1;
+
+DECLARE @Changed TABLE (SortNo INT, TableName NVARCHAR(60), RowsChanged INT);
+
+BEGIN TRANSACTION;
+
+UPDATE x SET AccountReceivableId = a.AR, RentAccountId = a.Rent, ServicesIncomeId = a.Services, SalesTaxId = a.Tax, SecurityReceivedId = a.Security
+FROM dbo.WN_SpaceTypes x JOIN @Acc a ON a.TypeId = x.Id
+WHERE EXISTS (SELECT x.AccountReceivableId, x.RentAccountId, x.ServicesIncomeId, x.SalesTaxId, x.SecurityReceivedId
+              EXCEPT SELECT a.AR, a.Rent, a.Services, a.Tax, a.Security);
+INSERT INTO @Changed VALUES (1, N'WN_SpaceTypes', @@ROWCOUNT);
+
+UPDATE x SET AccountReceivableId = a.AR, RentAccountId = a.Rent, ServicesIncomeId = a.Services, SalesTaxId = a.Tax, SecurityReceivedId = a.Security
+FROM dbo.WN_SpaceConfig x JOIN @Acc a ON a.TypeId = x.SpaceTypeId
+WHERE x.LocationId = @To
+  AND EXISTS (SELECT x.AccountReceivableId, x.RentAccountId, x.ServicesIncomeId, x.SalesTaxId, x.SecurityReceivedId
+              EXCEPT SELECT a.AR, a.Rent, a.Services, a.Tax, a.Security);
+INSERT INTO @Changed VALUES (2, N'WN_SpaceConfig', @@ROWCOUNT);
+
+UPDATE x SET AccountReceivableId = a.AR, RentAccountId = a.Rent, ServicesIncomeId = a.Services, SalesTaxId = a.Tax,
+             SecurityReceivedId = a.Security, SecurityRecivedId = a.Security   -- both spellings of the column are in use
+FROM dbo.WN_Spaces x JOIN @Acc a ON a.TypeId = x.SpaceTypeId
+WHERE x.LocationId = @To
+  AND EXISTS (SELECT x.AccountReceivableId, x.RentAccountId, x.ServicesIncomeId, x.SalesTaxId, x.SecurityReceivedId, x.SecurityRecivedId
+              EXCEPT SELECT a.AR, a.Rent, a.Services, a.Tax, a.Security, a.Security);
+INSERT INTO @Changed VALUES (3, N'WN_Spaces', @@ROWCOUNT);
+
+-- F-7 3rd Floor's current mapping row per charge type
+DECLARE @Map TABLE (ChargeTypeId INT PRIMARY KEY, Id INT);
+INSERT INTO @Map
+SELECT ChargeTypeId, MAX(Id) FROM dbo.WN_ChargeTypeAccountMapping
+WHERE LocationId = @From AND EffectiveTo IS NULL AND ChargeTypeId IS NOT NULL GROUP BY ChargeTypeId;
+
+UPDATE x SET AccountReceivableId = f.AccountReceivableId, RentAccountId = f.RentAccountId, ServicesIncomeId = f.ServicesIncomeId, SalesTaxId = f.SalesTaxId,
+             SecurityReceivedId = f.SecurityReceivedId, WHTReceivableId = f.WHTReceivableId, WhtAccountId = f.WhtAccountId, OtherIncomeId = f.OtherIncomeId
+FROM dbo.WN_ChargeTypeAccountMapping x
+JOIN @Map m ON m.ChargeTypeId = x.ChargeTypeId
+JOIN dbo.WN_ChargeTypeAccountMapping f ON f.Id = m.Id
+WHERE x.LocationId = @To AND x.EffectiveTo IS NULL
+  AND EXISTS (SELECT x.AccountReceivableId, x.RentAccountId, x.ServicesIncomeId, x.SalesTaxId, x.SecurityReceivedId, x.WHTReceivableId, x.WhtAccountId, x.OtherIncomeId
+              EXCEPT SELECT f.AccountReceivableId, f.RentAccountId, f.ServicesIncomeId, f.SalesTaxId, f.SecurityReceivedId, f.WHTReceivableId, f.WhtAccountId, f.OtherIncomeId);
+INSERT INTO @Changed VALUES (4, N'WN_ChargeTypeAccountMapping (updated)', @@ROWCOUNT);
+
+INSERT INTO dbo.WN_ChargeTypeAccountMapping (ChargeTypeId, AccountReceivableId, RentAccountId, ServicesIncomeId, SalesTaxId, SecurityReceivedId,
+                                             EffectiveFrom, EffectiveTo, LocationId, WHTReceivableId, WhtAccountId, OtherIncomeId)
+SELECT f.ChargeTypeId, f.AccountReceivableId, f.RentAccountId, f.ServicesIncomeId, f.SalesTaxId, f.SecurityReceivedId,
+       f.EffectiveFrom, NULL, @To, f.WHTReceivableId, f.WhtAccountId, f.OtherIncomeId
+FROM @Map m JOIN dbo.WN_ChargeTypeAccountMapping f ON f.Id = m.Id
+WHERE NOT EXISTS (SELECT 1 FROM dbo.WN_ChargeTypeAccountMapping x WHERE x.LocationId = @To AND x.ChargeTypeId = m.ChargeTypeId AND x.EffectiveTo IS NULL);
+INSERT INTO @Changed VALUES (5, N'WN_ChargeTypeAccountMapping (added)', @@ROWCOUNT);
+
+-- 1: rows changed per table (0 = it already matched)
+SELECT CASE WHEN @Apply = 1 THEN 'SAVED' ELSE 'DRY RUN, NOT SAVED' END AS Result, TableName, RowsChanged FROM @Changed ORDER BY SortNo;
+
+-- 2: the accounts F-7 2nd Floor now has, by name, next to the space type's at F-7 3rd Floor
+SELECT a.TypeName, v.UsedFor, v.Id AS SecondFloorAccountId, v.FromId AS ThirdFloorAccountId, c.Description AS AccountName, c.ShortDesc AS AccountCode
+FROM @Acc a
+JOIN dbo.WN_SpaceTypes t ON t.Id = a.TypeId
+JOIN dbo.WN_SpaceTypes f ON f.LocationId = @From AND f.Name = t.Name AND f.IsActive = 1
+CROSS APPLY (VALUES (1, 'Receivable', t.AccountReceivableId, f.AccountReceivableId), (2, 'Rent income', t.RentAccountId, f.RentAccountId),
+                    (3, 'Services income', t.ServicesIncomeId, f.ServicesIncomeId), (4, 'Sales tax', t.SalesTaxId, f.SalesTaxId),
+                    (5, 'Security deposit', t.SecurityReceivedId, f.SecurityReceivedId)) v(SortNo, UsedFor, Id, FromId)
+LEFT JOIN dbo.AccountsCOA c ON c.Id = v.Id
+ORDER BY a.TypeName, v.SortNo;
+
+IF @Apply = 1 COMMIT TRANSACTION; ELSE ROLLBACK TRANSACTION;

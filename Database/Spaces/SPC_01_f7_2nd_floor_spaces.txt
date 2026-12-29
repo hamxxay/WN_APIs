@@ -1,0 +1,245 @@
+-- =====================================================================================================================
+-- SPC_01: the spaces of "F-7 2nd Floor" (its own location), from the seat plan sheet and drawing A-01 (30 Oct 2026).
+--
+-- Adds, in one transaction:
+--   1. Floor "2nd Floor" of the location (when it has none).
+--   2. Space types Private Office, Shared Space, Meeting Room of the location (when missing), with the ledger accounts of
+--      the same types at "F-7 3rd Floor".
+--   3. Space config rows (WN_SpaceConfig: the prices customers see and bookings are charged), with the accounts and hours of F-7 3rd Floor's.
+--   4. Charge type account mapping of the location (WN_ChargeTypeAccountMapping, the last fallback for invoice accounts),
+--      copied from F-7 3rd Floor when the location has none.
+--   5. 36 spaces, 113 on the seat plan, each with its ledger accounts:
+--        26 offices 201-226 (103 seats; 204, 205 and 225 are Executive, still space type Private Office)
+--         9 shared seats of room 227, one space per seat as at the other locations (codes 2271-2279)
+--         1 conference room (code CR1, space type Meeting Room, hourly)
+--
+-- PRICES AND ACCOUNTS: a value left NULL below is copied from F-7 3rd Floor ON THIS DATABASE (its space config prices; its
+-- space type's account, else its space config's). A value that is set is used instead; an account that is set is used for
+-- all three space types. The preview shows every price, and every account with its name: check them before saving.
+--
+-- HOW TO RUN: run everything as ONE statement (DBeaver / SSMS: select all, then run).
+--   @Apply = 0 (default): shows what would be added, then rolls back.   @Apply = 1: saves.
+-- Stops, changing nothing, when: a price or a needed account is missing or unknown, a location is not found exactly once, F-7 3rd Floor has no type /
+-- config to copy, or the location already has any space or space config (so a second run cannot add them twice).
+-- =====================================================================================================================
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+
+-- NULL = same as F-7 3rd Floor. Prices: owner, 29 Dec 2026 (private and executive offices the same).
+DECLARE @OfficePricePerSeat DECIMAL(18,2) = 45000;  -- PKR per seat per month (an office costs this x its seats)
+DECLARE @SharedPricePerSeat DECIMAL(18,2) = 35000;  -- PKR per seat per month
+DECLARE @ConferencePerHour  DECIMAL(18,2) = 2500;   -- PKR per hour
+DECLARE @AccReceivable      INT           = NULL;   -- AccountsCOA.Id: accounts receivable
+DECLARE @AccRent            INT           = NULL;   -- AccountsCOA.Id: rent income
+DECLARE @AccServices        INT           = NULL;   -- AccountsCOA.Id: services income
+DECLARE @AccSalesTax        INT           = NULL;   -- AccountsCOA.Id: sales tax
+DECLARE @AccSecurity        INT           = NULL;   -- AccountsCOA.Id: security deposit received
+DECLARE @Apply              BIT           = 0;      -- 0 = dry run (rolls back), 1 = save
+
+DECLARE @ToName   NVARCHAR(100) = N'F-7 2nd Floor';
+DECLARE @FromName NVARCHAR(100) = N'F-7 3rd Floor';
+DECLARE @By       NVARCHAR(255) = N'SPC_01 script';
+DECLARE @Now      DATETIME      = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME);
+
+IF (SELECT COUNT(*) FROM dbo.WN_Locations WHERE Name = @ToName AND IsActive = 1) <> 1
+    THROW 50301, 'Location "F-7 2nd Floor" was not found exactly once (active). Nothing was changed.', 1;
+IF (SELECT COUNT(*) FROM dbo.WN_Locations WHERE Name = @FromName AND IsActive = 1) <> 1
+    THROW 50302, 'Location "F-7 3rd Floor" was not found exactly once (active). Nothing was changed.', 1;
+
+DECLARE @To   INT = (SELECT Id FROM dbo.WN_Locations WHERE Name = @ToName AND IsActive = 1);
+DECLARE @From INT = (SELECT Id FROM dbo.WN_Locations WHERE Name = @FromName AND IsActive = 1);
+
+DECLARE @Hourly  TINYINT = (SELECT Id FROM dbo.WN_BillingPeriods WHERE Code = N'Hourly');
+DECLARE @Monthly TINYINT = (SELECT Id FROM dbo.WN_BillingPeriods WHERE Code = N'Monthly');
+IF @Hourly IS NULL OR @Monthly IS NULL
+    THROW 50303, 'Billing periods Hourly / Monthly were not found. Nothing was changed.', 1;
+
+-- One row per space type: how its spaces are numbered (space config) and priced.
+DECLARE @Types TABLE (TypeName NVARCHAR(100) PRIMARY KEY, Total INT, Prefix NVARCHAR(5), MinCode INT,
+                      PerHour DECIMAL(18,2), PerMonth DECIMAL(18,2), PeriodId TINYINT, FromTypeId INT, FromConfigId INT,
+                      AR INT, Rent INT, Services INT, Tax INT, Security INT);
+INSERT INTO @Types (TypeName, Total, Prefix, MinCode, PerHour, PerMonth, PeriodId) VALUES
+    (N'Private Office', 26, N'',    201, 0,                  @OfficePricePerSeat, @Monthly),
+    (N'Shared Space',    9, N'227', 1,   0,                  @SharedPricePerSeat, @Monthly),
+    (N'Meeting Room',    1, N'CR',  1,   @ConferencePerHour, 0,                   @Hourly);
+
+UPDATE t SET FromTypeId = (SELECT MIN(st.Id) FROM dbo.WN_SpaceTypes st WHERE st.LocationId = @From AND st.Name = t.TypeName AND st.IsActive = 1)
+FROM @Types t;
+UPDATE t SET FromConfigId = (SELECT MAX(sc.Id) FROM dbo.WN_SpaceConfig sc WHERE sc.LocationId = @From AND sc.SpaceTypeId = t.FromTypeId AND sc.Status = 1)
+FROM @Types t;
+IF EXISTS (SELECT 1 FROM @Types WHERE FromTypeId IS NULL OR FromConfigId IS NULL)
+BEGIN
+    SELECT * FROM @Types;
+    THROW 50304, 'F-7 3rd Floor has no space type / space config to copy for a type (NULL in the grid). Nothing was changed.', 1;
+END;
+
+-- Prices and accounts: the value set at the top, else F-7 3rd Floor's
+UPDATE t SET
+    PerHour  = CASE WHEN t.PeriodId = @Hourly  THEN COALESCE(t.PerHour,  c.PricePerHour)  ELSE 0 END,
+    PerMonth = CASE WHEN t.PeriodId = @Monthly THEN COALESCE(t.PerMonth, c.PricePerMonth) ELSE 0 END,
+    AR       = COALESCE(@AccReceivable, NULLIF(f.AccountReceivableId, 0), NULLIF(c.AccountReceivableId, 0)),
+    Rent     = COALESCE(@AccRent,       NULLIF(f.RentAccountId, 0),       NULLIF(c.RentAccountId, 0)),
+    Services = COALESCE(@AccServices,   NULLIF(f.ServicesIncomeId, 0),    NULLIF(c.ServicesIncomeId, 0)),
+    Tax      = COALESCE(@AccSalesTax,   NULLIF(f.SalesTaxId, 0),          NULLIF(c.SalesTaxId, 0)),
+    Security = COALESCE(@AccSecurity,   NULLIF(f.SecurityReceivedId, 0),  NULLIF(c.SecurityReceivedId, 0))
+FROM @Types t
+JOIN dbo.WN_SpaceTypes f ON f.Id = t.FromTypeId
+JOIN dbo.WN_SpaceConfig c ON c.Id = t.FromConfigId;
+
+IF EXISTS (SELECT 1 FROM @Types WHERE ISNULL(PerHour, 0) + ISNULL(PerMonth, 0) <= 0)
+BEGIN
+    SELECT TypeName, PerHour, PerMonth FROM @Types;
+    THROW 50300, 'F-7 3rd Floor has no price to copy for a type: set that price at the top. Nothing was changed.', 1;
+END;
+-- Security may stay empty for the hourly conference room (no deposit)
+IF EXISTS (SELECT 1 FROM @Types WHERE AR IS NULL OR Rent IS NULL OR Services IS NULL OR Tax IS NULL OR (Security IS NULL AND PeriodId = @Monthly))
+BEGIN
+    SELECT TypeName, AR, Rent, Services, Tax, Security FROM @Types;
+    THROW 50310, 'An account is missing (NULL in the grid): set it at the top. Nothing was changed.', 1;
+END;
+IF EXISTS (SELECT 1 FROM @Types t CROSS APPLY (VALUES (AR), (Rent), (Services), (Tax), (Security)) v(Id)
+           WHERE v.Id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM dbo.AccountsCOA a WHERE a.Id = v.Id))
+BEGIN
+    SELECT TypeName, AR, Rent, Services, Tax, Security FROM @Types;
+    THROW 50311, 'An account in the grid is not in AccountsCOA. Nothing was changed.', 1;
+END;
+
+DECLARE @Rooms TABLE (SortNo INT IDENTITY(1,1), Code NVARCHAR(20) PRIMARY KEY, Name NVARCHAR(200), Seats SMALLINT, TypeName NVARCHAR(100));
+INSERT INTO @Rooms (Code, Name, Seats, TypeName) VALUES
+    (N'201', N'Office 201', 4, N'Private Office'),
+    (N'202', N'Office 202', 5, N'Private Office'),
+    (N'203', N'Office 203', 5, N'Private Office'),
+    (N'204', N'Executive Office 204', 5, N'Private Office'),
+    (N'205', N'Executive Office 205', 4, N'Private Office'),
+    (N'206', N'Office 206', 5, N'Private Office'),
+    (N'207', N'Office 207', 6, N'Private Office'),
+    (N'208', N'Office 208', 2, N'Private Office'),
+    (N'209', N'Office 209', 3, N'Private Office'),
+    (N'210', N'Office 210', 4, N'Private Office'),
+    (N'211', N'Office 211', 4, N'Private Office'),
+    (N'212', N'Office 212', 4, N'Private Office'),
+    (N'213', N'Office 213', 4, N'Private Office'),
+    (N'214', N'Office 214', 5, N'Private Office'),
+    (N'215', N'Office 215', 5, N'Private Office'),
+    (N'216', N'Office 216', 5, N'Private Office'),
+    (N'217', N'Office 217', 4, N'Private Office'),
+    (N'218', N'Office 218', 2, N'Private Office'),
+    (N'219', N'Office 219', 2, N'Private Office'),
+    (N'220', N'Office 220', 2, N'Private Office'),
+    (N'221', N'Office 221', 2, N'Private Office'),
+    (N'222', N'Office 222', 4, N'Private Office'),
+    (N'223', N'Office 223', 5, N'Private Office'),
+    (N'224', N'Office 224', 5, N'Private Office'),
+    (N'225', N'Executive Office 225', 3, N'Private Office'),
+    (N'226', N'Office 226', 4, N'Private Office'),              -- the sheet says Pvt Room, the drawing says EXC
+    (N'2271', N'Shared Space 227-1', 1, N'Shared Space'),
+    (N'2272', N'Shared Space 227-2', 1, N'Shared Space'),
+    (N'2273', N'Shared Space 227-3', 1, N'Shared Space'),
+    (N'2274', N'Shared Space 227-4', 1, N'Shared Space'),
+    (N'2275', N'Shared Space 227-5', 1, N'Shared Space'),
+    (N'2276', N'Shared Space 227-6', 1, N'Shared Space'),
+    (N'2277', N'Shared Space 227-7', 1, N'Shared Space'),
+    (N'2278', N'Shared Space 227-8', 1, N'Shared Space'),
+    (N'2279', N'Shared Space 227-9', 1, N'Shared Space'),
+    (N'CR1', N'Conference Room 1', 1, N'Meeting Room');
+
+IF (SELECT COUNT(*) FROM @Rooms) <> 36 OR (SELECT SUM(Seats) FROM @Rooms) <> 113
+    THROW 50305, 'The room list does not add up to 36 spaces / 113. Nothing was changed.', 1;
+
+BEGIN TRANSACTION;
+
+IF EXISTS (SELECT 1 FROM dbo.WN_Spaces WITH (UPDLOCK, HOLDLOCK) WHERE LocationId = @To)
+    THROW 50306, 'F-7 2nd Floor already has spaces. Nothing was changed.', 1;
+IF EXISTS (SELECT 1 FROM dbo.WN_SpaceConfig WITH (UPDLOCK, HOLDLOCK) WHERE LocationId = @To)
+    THROW 50307, 'F-7 2nd Floor already has space config rows. Nothing was changed.', 1;
+
+-- 1. Floor
+IF NOT EXISTS (SELECT 1 FROM dbo.WN_Floors WHERE LocationId = @To AND IsActive = 1)
+    INSERT INTO dbo.WN_Floors (LocationId, Name, FloorNumber, Status, IsActive, CreatedOn)
+    VALUES (@To, N'2nd Floor', 2, 1, 1, @Now);
+DECLARE @FloorId INT = (SELECT MIN(Id) FROM dbo.WN_Floors WHERE LocationId = @To AND IsActive = 1);
+
+-- 2. Space types
+INSERT INTO dbo.WN_SpaceTypes (IdGUID, Description, Capacity, HourlyAllowed, Status, CreatedOn, CategoryId, Name, IsActive, LocationId,
+                               RentAccountId, AccountReceivableId, ServicesIncomeId, SalesTaxId, SecurityReceivedId)
+SELECT NEWID(), f.Description, f.Capacity, f.HourlyAllowed, 1, @Now, f.CategoryId, f.Name, 1, @To,
+       t.Rent, t.AR, t.Services, t.Tax, t.Security
+FROM @Types t
+JOIN dbo.WN_SpaceTypes f ON f.Id = t.FromTypeId
+WHERE NOT EXISTS (SELECT 1 FROM dbo.WN_SpaceTypes x WHERE x.LocationId = @To AND x.Name = t.TypeName);
+
+IF (SELECT COUNT(*) FROM dbo.WN_SpaceTypes st JOIN @Types t ON t.TypeName = st.Name WHERE st.LocationId = @To AND st.IsActive = 1) <> 3
+    THROW 50308, 'F-7 2nd Floor has a turned-off space type with one of these names. Nothing was changed.', 1;
+
+-- A type that was already there (added by hand): its empty accounts are filled, the set ones stay
+UPDATE st SET RentAccountId       = COALESCE(NULLIF(st.RentAccountId, 0), t.Rent),
+              AccountReceivableId = COALESCE(NULLIF(st.AccountReceivableId, 0), t.AR),
+              ServicesIncomeId    = COALESCE(NULLIF(st.ServicesIncomeId, 0), t.Services),
+              SalesTaxId          = COALESCE(NULLIF(st.SalesTaxId, 0), t.Tax),
+              SecurityReceivedId  = COALESCE(NULLIF(st.SecurityReceivedId, 0), t.Security)
+FROM dbo.WN_SpaceTypes st JOIN @Types t ON t.TypeName = st.Name
+WHERE st.LocationId = @To;
+
+-- 3. Space config (prices)
+INSERT INTO dbo.WN_SpaceConfig (SpaceCategory, TotalSpaces, CodePrefix, MinCode, OpeningTime, ClosingTime, UpdatedOn, UpdatedBy,
+                                SpaceTypeId, SecurityDeposit, LocationId, FloorId, PricePerHour, PricePerDay, PricePerMonth, PricePerSeat,
+                                Amenities, Status, RentAccountId, SecurityReceivedId, AccountReceivableId, ServicesIncomeId, SalesTaxId)
+SELECT c.SpaceCategory, t.Total, t.Prefix, t.MinCode, c.OpeningTime, c.ClosingTime, @Now, @By,
+       st.Id, c.SecurityDeposit, @To, @FloorId, t.PerHour, 0, t.PerMonth, 0,
+       c.Amenities, 1, st.RentAccountId, st.SecurityReceivedId, st.AccountReceivableId, st.ServicesIncomeId, st.SalesTaxId
+FROM @Types t
+JOIN dbo.WN_SpaceConfig c ON c.Id = t.FromConfigId
+JOIN dbo.WN_SpaceTypes st ON st.LocationId = @To AND st.Name = t.TypeName;
+
+-- 4. Charge type account mapping
+IF NOT EXISTS (SELECT 1 FROM dbo.WN_ChargeTypeAccountMapping WITH (UPDLOCK, HOLDLOCK) WHERE LocationId = @To)
+    INSERT INTO dbo.WN_ChargeTypeAccountMapping (ChargeTypeId, AccountReceivableId, RentAccountId, ServicesIncomeId, SalesTaxId, SecurityReceivedId,
+                                                 EffectiveFrom, EffectiveTo, LocationId, WHTReceivableId, WhtAccountId, OtherIncomeId)
+    SELECT m.ChargeTypeId,
+           CASE WHEN m.AccountReceivableId IS NULL THEN NULL ELSE COALESCE(@AccReceivable, m.AccountReceivableId) END,
+           CASE WHEN m.RentAccountId       IS NULL THEN NULL ELSE COALESCE(@AccRent,       m.RentAccountId)       END,
+           CASE WHEN m.ServicesIncomeId    IS NULL THEN NULL ELSE COALESCE(@AccServices,   m.ServicesIncomeId)    END,
+           CASE WHEN m.SalesTaxId          IS NULL THEN NULL ELSE COALESCE(@AccSalesTax,   m.SalesTaxId)          END,
+           CASE WHEN m.SecurityReceivedId  IS NULL THEN NULL ELSE COALESCE(@AccSecurity,   m.SecurityReceivedId)  END,
+           m.EffectiveFrom, m.EffectiveTo, @To, m.WHTReceivableId, m.WhtAccountId, m.OtherIncomeId
+    FROM dbo.WN_ChargeTypeAccountMapping m
+    WHERE m.LocationId = @From AND (m.EffectiveTo IS NULL OR m.EffectiveTo >= CAST(@Now AS DATE));
+
+-- 5. Spaces (accounts of their type; picture as the same type's spaces at F-7 3rd Floor)
+INSERT INTO dbo.WN_Spaces (IdGUID, Code, Name, Capacity, OptimumCapacity, ImageUrl, Amenities, Status, IsActive, CreatedOn, FloorId, LocationId,
+                           SpaceTypeId, Price, BillingPeriodId, RentAccountId, AccountReceivableId, ServicesIncomeId, SalesTaxId,
+                           SecurityReceivedId, SecurityRecivedId)
+SELECT NEWID(), r.Code, r.Name, r.Seats, r.Seats, img.ImageUrl, c.Amenities, 1, 1, @Now, @FloorId, @To,
+       st.Id, CASE WHEN t.PerHour > 0 THEN t.PerHour ELSE t.PerMonth END, t.PeriodId, st.RentAccountId, st.AccountReceivableId, st.ServicesIncomeId, st.SalesTaxId,
+       st.SecurityReceivedId, st.SecurityReceivedId
+FROM @Rooms r
+JOIN @Types t ON t.TypeName = r.TypeName
+JOIN dbo.WN_SpaceConfig c ON c.Id = t.FromConfigId
+JOIN dbo.WN_SpaceTypes st ON st.LocationId = @To AND st.Name = r.TypeName
+OUTER APPLY (SELECT TOP 1 s.ImageUrl FROM dbo.WN_Spaces s WHERE s.SpaceTypeId = t.FromTypeId AND s.ImageUrl IS NOT NULL ORDER BY s.Id) img
+ORDER BY r.SortNo;
+
+IF (SELECT COUNT(*) FROM dbo.WN_Spaces WHERE LocationId = @To) <> 36
+   OR (SELECT COUNT(*) FROM dbo.WN_SpaceConfig WHERE LocationId = @To AND Status = 1) <> 3
+    THROW 50309, 'Not every row was added. Nothing was changed.', 1;
+
+-- What was (or would be) added
+SELECT CASE WHEN @Apply = 1 THEN 'SAVED' ELSE 'DRY RUN, NOT SAVED' END AS Result, @To AS LocationId, @ToName AS Location;
+SELECT Id, Name, FloorNumber FROM dbo.WN_Floors WHERE LocationId = @To;
+SELECT st.Name AS SpaceType, sc.TotalSpaces, sc.PricePerMonth, sc.PricePerHour
+FROM dbo.WN_SpaceConfig sc JOIN dbo.WN_SpaceTypes st ON st.Id = sc.SpaceTypeId WHERE sc.LocationId = @To;
+-- Accounts by name: the ledger posts invoices of these spaces to them
+SELECT st.Name AS SpaceType, v.UsedFor, v.Id AS AccountId, a.Description AS AccountName, a.ShortDesc AS AccountCode, a.CompanyId
+FROM dbo.WN_SpaceTypes st
+CROSS APPLY (VALUES (1, 'Receivable', st.AccountReceivableId), (2, 'Rent income', st.RentAccountId), (3, 'Services income', st.ServicesIncomeId),
+                    (4, 'Sales tax', st.SalesTaxId), (5, 'Security deposit', st.SecurityReceivedId)) v(SortNo, UsedFor, Id)
+LEFT JOIN dbo.AccountsCOA a ON a.Id = v.Id
+WHERE st.LocationId = @To ORDER BY st.Name, v.SortNo;
+SELECT ChargeTypeId, AccountReceivableId, RentAccountId, ServicesIncomeId, SalesTaxId, SecurityReceivedId, WhtAccountId, EffectiveFrom
+FROM dbo.WN_ChargeTypeAccountMapping WHERE LocationId = @To ORDER BY ChargeTypeId;
+SELECT s.Id, s.Code, s.Name, st.Name AS SpaceType, s.Capacity AS Seats, s.Price, bp.Label AS Per,
+       CASE WHEN st.Name = N'Private Office' THEN s.Price * s.Capacity ELSE s.Price END AS RoomPrice
+FROM dbo.WN_Spaces s JOIN dbo.WN_SpaceTypes st ON st.Id = s.SpaceTypeId JOIN dbo.WN_BillingPeriods bp ON bp.Id = s.BillingPeriodId
+WHERE s.LocationId = @To ORDER BY s.Id;
+
+IF @Apply = 1 COMMIT TRANSACTION; ELSE ROLLBACK TRANSACTION;
