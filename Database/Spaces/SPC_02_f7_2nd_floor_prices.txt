@@ -1,0 +1,47 @@
+-- =====================================================================================================================
+-- SPC_02: prices of "F-7 2nd Floor", for when SPC_01 was already saved with the placeholder price 100.
+-- (SPC_01 not saved yet: this is not needed, SPC_01 has these prices.)
+-- Owner, 29 Dec 2026: private and executive offices 45,000 per seat per month, shared space 35,000 per month,
+-- meeting / conference room 2,500 per hour.
+-- Changes both WN_SpaceConfig (what customers see and are charged) and WN_Spaces.Price (what the Spaces page shows).
+-- Bookings, quotations and invoices already made keep their price.
+-- Run everything as ONE statement. @Apply = 0: preview, rolls back. @Apply = 1: saves. Safe to run again.
+-- =====================================================================================================================
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+
+DECLARE @Apply BIT = 0;   -- 0 = dry run (rolls back), 1 = save
+
+IF (SELECT COUNT(*) FROM dbo.WN_Locations WHERE Name = N'F-7 2nd Floor' AND IsActive = 1) <> 1
+    THROW 50320, 'Location "F-7 2nd Floor" was not found exactly once (active). Nothing was changed.', 1;
+DECLARE @Loc INT = (SELECT Id FROM dbo.WN_Locations WHERE Name = N'F-7 2nd Floor' AND IsActive = 1);
+
+DECLARE @Prices TABLE (TypeName NVARCHAR(100) PRIMARY KEY, PerHour DECIMAL(18,2), PerMonth DECIMAL(18,2));
+INSERT INTO @Prices VALUES (N'Private Office', 0, 45000), (N'Shared Space', 0, 35000), (N'Meeting Room', 2500, 0);
+
+BEGIN TRANSACTION;
+
+UPDATE sc SET PricePerHour = p.PerHour, PricePerDay = 0, PricePerMonth = p.PerMonth, UpdatedBy = N'SPC_02 script',
+              UpdatedOn = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME)
+FROM dbo.WN_SpaceConfig sc
+JOIN dbo.WN_SpaceTypes st ON st.Id = sc.SpaceTypeId
+JOIN @Prices p ON p.TypeName = st.Name
+WHERE sc.LocationId = @Loc AND sc.Status = 1;
+IF @@ROWCOUNT <> 3
+    THROW 50321, 'F-7 2nd Floor does not have its 3 space config rows (has SPC_01 been saved?). Nothing was changed.', 1;
+
+UPDATE s SET Price = p.PerHour + p.PerMonth, UpdatedOn = CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'Pakistan Standard Time' AS DATETIME)
+FROM dbo.WN_Spaces s
+JOIN dbo.WN_SpaceTypes st ON st.Id = s.SpaceTypeId
+JOIN @Prices p ON p.TypeName = st.Name
+WHERE s.LocationId = @Loc;
+
+SELECT CASE WHEN @Apply = 1 THEN 'SAVED' ELSE 'DRY RUN, NOT SAVED' END AS Result, st.Name AS SpaceType, sc.PricePerMonth, sc.PricePerHour,
+       COUNT(s.Id) AS Spaces, MIN(s.Price) AS LowestSpacePrice, MAX(s.Price) AS HighestSpacePrice
+FROM dbo.WN_SpaceConfig sc
+JOIN dbo.WN_SpaceTypes st ON st.Id = sc.SpaceTypeId
+LEFT JOIN dbo.WN_Spaces s ON s.LocationId = sc.LocationId AND s.SpaceTypeId = sc.SpaceTypeId
+WHERE sc.LocationId = @Loc AND sc.Status = 1
+GROUP BY st.Name, sc.PricePerMonth, sc.PricePerHour;
+
+IF @Apply = 1 COMMIT TRANSACTION; ELSE ROLLBACK TRANSACTION;
