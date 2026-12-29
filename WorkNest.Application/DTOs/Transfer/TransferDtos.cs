@@ -243,6 +243,8 @@ namespace WorkNest.Application.DTOs.Transfer
         public List<TransferPlanRowDto> Rows { get; set; } = new();
         public TransferPlanTotalsDto Totals { get; set; } = new();
         public TransferPlanSettlementDto Settlement { get; set; } = new();
+        /// <summary>A month after the transfer is discounted above the offering type's cap: a sales manager must approve the transfer.</summary>
+        public bool AboveDiscountCap { get; set; }
         public bool RequiresApproval { get; set; }
         public List<string> Warnings { get; set; } = new();
         public List<string> Errors { get; set; } = new();

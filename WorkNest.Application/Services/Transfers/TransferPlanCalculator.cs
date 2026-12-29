@@ -223,12 +223,15 @@ namespace WorkNest.Application.Services.Transfers
             }
             foreach (var row in rows) BookingScheduleMath.Recompute(row, input.TaxPercent);
 
-            // discount cap (warning only)
+            // discount cap: allowed, but then a sales manager must approve the transfer (TransferAccess.NeedsApproval)
             if (input.DiscountCapPercent > 0)
                 foreach (var row in rows)
                     if (!beforeTransfer.Contains(row.RowNo)   // TRF_04: the old space's days keep the old discount
                         && row.MonthlyRent > 0 && row.DiscountAmount / row.MonthlyRent * 100m > input.DiscountCapPercent + 0.005m)
-                        warnings.Add($"{row.Label}: the discount is above the {input.DiscountCapPercent:0.##}% cap of the offering type.");
+                    {
+                        plan.AboveDiscountCap = true;
+                        warnings.Add($"{row.Label}: the discount is above the {input.DiscountCapPercent:0.##}% cap of the offering type, so a sales manager must approve this transfer.");
+                    }
 
             // credit, refund, settlement
             decimal refund = 0m;

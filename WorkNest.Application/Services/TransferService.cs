@@ -230,7 +230,7 @@ namespace WorkNest.Application.Services
         {
             var (built, fail) = await BuildAsync(request, caller.LocationIds, requireReady: true);
             if (built == null) return ApiResponse.Fail(fail!);
-            built.Result.Plan.RequiresApproval = TransferAccess.NeedsApproval(caller);
+            built.Result.Plan.RequiresApproval = TransferAccess.NeedsApproval(caller, built.Result.Plan.AboveDiscountCap);
             return ApiResponse.Ok(built.Result.Plan);
         }
 
@@ -244,7 +244,7 @@ namespace WorkNest.Application.Services
             if (built == null) return ApiResponse.Fail(fail!);
             if (built.Result.HasErrors) return ApiResponse.Fail(string.Join(" ", built.Result.Plan.Errors), built.Result.Plan.Errors);
 
-            if (TransferAccess.NeedsApproval(caller))
+            if (TransferAccess.NeedsApproval(caller, built.Result.Plan.AboveDiscountCap))
             {
                 var plan = built.Result.Plan;
                 var id = await _transferRepo.InsertTransferRequestAsync(request.BookingId, request.NewSpaceId, built.Effective,
@@ -454,6 +454,8 @@ namespace WorkNest.Application.Services
             var (built, bf) = await BuildAsync(merged, null, requireReady: true);
             if (built == null) return ApiResponse.Fail(bf!);
             if (built.Result.HasErrors) return ApiResponse.Fail(string.Join(" ", built.Result.Plan.Errors), built.Result.Plan.Errors);
+            if (built.Result.Plan.AboveDiscountCap && !TransferAccess.CanApproveAboveCap(caller))
+                return ApiResponse.Fail("The discount is above the cap of the offering type: only a sales manager can approve this transfer.");
             if (string.IsNullOrWhiteSpace(merged.Note)) merged.Note = rec.Dto.Note ?? "Space transfer";
 
             var result = await RunAsync(built, merged, caller.UserId, userEmail, id);
