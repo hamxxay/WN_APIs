@@ -166,7 +166,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Transfer plan: rent schedule of booking {BookingId} not available", req.BookingId);
-                return (null, "The rent schedule of this booking could not be loaded: " + ex.Message);
+                return (null, "The rent schedule of this booking could not be loaded: " + ClientError.Message(ex));
             }
 
             int months = await _transferRepo.GetSecurityDepositMonthsAsync(req.BookingId);
@@ -213,7 +213,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Room transfer plan: rent schedule of booking {BookingId} not available", req.BookingId);
-                return (null, "The rent schedule of this booking could not be loaded: " + ex.Message);
+                return (null, "The rent schedule of this booking could not be loaded: " + ClientError.Message(ex));
             }
             var rows = await _roomTransfers.GetRoomScheduleRowsAsync(detailId);
             var input = RoomTransferRules.BuildInput(facts, rows, sched.Schedule.TaxPercent, sched.Schedule.SupportRate, eff);
@@ -346,7 +346,7 @@ namespace WorkNest.Application.Services
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Room transfer #{TransferId}: door access could not be moved to detail {DetailId}", res.TransferId, res.NewBookingDetailId);
-                    dto.DoorAccessWarning = DoorWarning(ex.Message);
+                    dto.DoorAccessWarning = DoorWarning(ClientError.Message(ex));
                 }
             }
 
@@ -583,7 +583,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error creating branch transfer request for booking {BookingId}", request.BookingId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -599,7 +599,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error cancelling transfer request {RequestId}", requestId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -615,7 +615,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error declining transfer request {RequestId}", requestId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -634,7 +634,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error listing sending transfer requests");
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -649,7 +649,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error getting available spaces for incoming request {RequestId}", requestId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -668,7 +668,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error listing incoming transfer requests");
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -686,7 +686,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error getting match resolution for request {RequestId}", requestId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -714,7 +714,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error accepting transfer request {RequestId}", requestId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -735,7 +735,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error resolving match for request {RequestId}", requestId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -754,7 +754,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error listing pending transfer payments");
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -770,7 +770,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error confirming pending payment {PaymentId}", paymentId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
     }

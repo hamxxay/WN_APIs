@@ -875,7 +875,7 @@ namespace WorkNest.Application.Services
                 {
                     await _db.SetAgreementStatusDbAsync(agreementId, "SignedUploaded", signedDate);
                     await _db.AddQuotationActivityAsync(agreement.QuotationId, quotationVersion, "AgreementESignPending",
-                        $"Lease Agreement #{agreementId} was signed electronically but the booking could not be created automatically: {ex.Message} Confirm it with \"Mark signed\".", userId);
+                        $"Lease Agreement #{agreementId} was signed electronically but the booking could not be created automatically: {ClientError.Message(ex)} Confirm it with \"Mark signed\".", userId);
                 }
                 catch (Exception logEx)
                 {
@@ -985,7 +985,7 @@ namespace WorkNest.Application.Services
                     catch (Exception ex)
                     {
                         _logger.LogWarning(ex, "Agreement {AgreementId} signed for WorkNest, but the booking could not be created.", agreementId);
-                        result.Note = $"Signed for WorkNest, but the booking could not be created automatically: {ex.Message} Confirm it with \"Mark signed\".";
+                        result.Note = $"Signed for WorkNest, but the booking could not be created automatically: {ClientError.Message(ex)} Confirm it with \"Mark signed\".";
                     }
                 }
             }

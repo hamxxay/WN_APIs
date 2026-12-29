@@ -308,7 +308,7 @@ namespace WorkNest.Application.Services
             }
             catch (Exception ex)
             {
-                customerWarning = $"User created, but their customer profile could not be saved ({ex.Message}).";
+                customerWarning = $"User created, but their customer profile could not be saved ({ClientError.Message(ex)}).";
             }
 
             string? locationWarning;
@@ -318,7 +318,7 @@ namespace WorkNest.Application.Services
             }
             catch (Exception ex)
             {
-                locationWarning = $"User created, but their locations could not be saved ({ex.Message}). Edit the user to set them.";
+                locationWarning = $"User created, but their locations could not be saved ({ClientError.Message(ex)}). Edit the user to set them.";
             }
             return ApiResponse.Ok(new { id, publicId, email = request.Email, locationId = finalLocationId },
                 locationWarning ?? customerWarning ?? "User created successfully.");
@@ -379,7 +379,7 @@ namespace WorkNest.Application.Services
             }
             catch (Exception ex)
             {
-                warning = $"{RestoredMessage} Their customer profile could not be saved ({ex.Message}).";
+                warning = $"{RestoredMessage} Their customer profile could not be saved ({ClientError.Message(ex)}).";
             }
             try
             {
@@ -388,7 +388,7 @@ namespace WorkNest.Application.Services
             }
             catch (Exception ex)
             {
-                warning = $"{RestoredMessage} Their locations could not be saved ({ex.Message}). Edit the user to set them.";
+                warning = $"{RestoredMessage} Their locations could not be saved ({ClientError.Message(ex)}). Edit the user to set them.";
             }
 
             var row = await _db.GetUserByIdAsync(id);

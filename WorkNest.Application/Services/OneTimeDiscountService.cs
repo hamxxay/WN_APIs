@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -34,7 +35,7 @@ namespace WorkNest.Application.Services
             }
             catch (Exception ex)
             {
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -56,7 +57,7 @@ namespace WorkNest.Application.Services
             }
             catch (Exception ex)
             {
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -82,7 +83,7 @@ namespace WorkNest.Application.Services
             }
             catch (Exception ex)
             {
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -102,7 +103,7 @@ namespace WorkNest.Application.Services
             }
             catch (Exception ex)
             {
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
     }

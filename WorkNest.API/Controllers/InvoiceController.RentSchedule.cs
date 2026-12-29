@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using Microsoft.AspNetCore.Mvc;
 using WorkNest.API.Services;
 using WorkNest.Application.Interfaces;
@@ -115,7 +116,7 @@ namespace WorkNest.API.Controllers
                 }
                 catch (Exception ex)
                 {
-                    return StatusCode(500, new { isSuccessful = false, message = $"The transfer credit could not be reserved: {ex.Message}" });
+                    return StatusCode(500, new { isSuccessful = false, message = $"The transfer credit could not be reserved: {ClientError.Message(ex)}" });
                 }
             }
 

@@ -153,11 +153,9 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                // Admins only (ManageRoles): the reason instead of "An unexpected error occurred", so a failure on the live
-                // database (a missing column, procedure or permission) can be told and fixed.
                 _logger?.LogError(ex, "Creating user {Email} failed", request?.Email);
-                var reason = ex is Microsoft.Data.SqlClient.SqlException sql ? $"database error {sql.Number}: {sql.Message}" : ex.Message;
-                return StatusCode(500, ApiResponse.Fail($"The user could not be created: {reason}"));
+                // Business refusals keep their text; database / .NET errors are only logged (above).
+                return StatusCode(500, ApiResponse.Fail($"The user could not be created: {WorkNest.Application.Helpers.ClientError.Message(ex)}"));
             }
         }
 

@@ -351,7 +351,7 @@ namespace WorkNest.Application.Services
             try { await _quotations.SendQuotationEmailAsync(quotationId, null); }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                message = $"Approved and marked as sent, but the e-mail to the customer could not be sent: {ex.Message}";
+                message = $"Approved and marked as sent, but the e-mail to the customer could not be sent: {ClientError.Message(ex)}";
             }
 
             await NotifyExecutiveAsync(info, caller.UserId, byName, approved: true, note);

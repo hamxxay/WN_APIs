@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System.Data;
 using System.Globalization;
 using Microsoft.Data.SqlClient;
@@ -511,7 +512,7 @@ namespace WorkNest.API.Services
             {
                 try { await tx.RollbackAsync(CancellationToken.None); } catch { }
                 _log.LogError(e, "Combined invoice for bookings {Bookings} failed; nothing was billed.", string.Join(",", ids));
-                return new CombinedBillResult(CombinedBillOutcome.Failed, e.Message) { LeftOut = leftOut };
+                return new CombinedBillResult(CombinedBillOutcome.Failed, ClientError.Message(e)) { LeftOut = leftOut };
             }
             catch
             {

@@ -279,8 +279,8 @@ namespace WorkNest.API.Controllers
         }
 
         /// <summary>
-        /// Signs out the bearer token sent with this request: it gets a 401 from now until it expires (kept in this
-        /// server's memory, see TokenSessionValidator). Still anonymous: without a valid token it just answers OK.
+        /// Signs out the bearer token sent with this request: it gets a 401 from now until it expires (also
+        /// after a restart, see TokenSessionValidator). Still anonymous: without a valid token it just answers OK.
         /// </summary>
         [HttpPost("api/auth/logout")]
         [AllowAnonymous]

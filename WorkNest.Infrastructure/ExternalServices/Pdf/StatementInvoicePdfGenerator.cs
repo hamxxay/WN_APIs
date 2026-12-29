@@ -189,6 +189,17 @@ namespace WorkNest.Infrastructure.ExternalServices.Pdf
                     page.Header().Element(c => ComposeHeader(c, data));
                     page.Footer().Element(c => ComposeFooter(c, data));
 
+                    // A draft (combined invoice preview) carries a faint diagonal watermark on every page, bottom-left to
+                    // top-right, so a printed or forwarded preview can't pass for an issued invoice.
+                    // QuestPDF rotates about the element's top-left corner, so the origin is moved to the middle of the page
+                    // (A4 less the 30pt margins: 535 x 782) and the 700 x 60 text box is centred on it.
+                    if (data.DraftLabel != null)
+                        page.Foreground().Unconstrained()
+                            .TranslateX(535f / 2).TranslateY(782f / 2).Rotate(-55)
+                            .TranslateX(-350).TranslateY(-30).Width(700).Height(60)
+                            .AlignCenter().AlignMiddle()
+                            .Text(data.DraftLabel.ToUpperInvariant()).FontSize(40).Bold().FontColor("#33C00000");
+
                     page.Content().Column(col =>
                     {
                         // PAGE 1 — Statement of Account

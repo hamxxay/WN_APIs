@@ -249,7 +249,8 @@ namespace WorkNest.API.Controllers
                 return BadRequest(new { isSuccessful = false, message = "UserId, UserIdGuid, or CustomerEmail is required." });
 
             var actor = ResolveUserEmail();
-            var result = await _bookings.CreateAdminBookingAsync(request, actor, User.IsLocationBoundRole() ? User.GetLocationIds() : null);
+            var result = await _bookings.CreateAdminBookingAsync(request, actor, User.IsLocationBoundRole() ? User.GetLocationIds() : null,
+                mayBackdate: User.IsSuperAdmin() || User.IsInRole("super_admin") || User.IsInRole("SuperAdmin"));
             if (!result.IsSuccessful)
                 return BadRequest(result);
 

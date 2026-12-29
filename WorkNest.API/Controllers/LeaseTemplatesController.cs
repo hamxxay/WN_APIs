@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System;
 using System.Security.Claims;
 using System.Threading.Tasks;
@@ -49,12 +50,12 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
         [HttpPost]
-        [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin")] // publishing a new template version changes configuration: admin only
+        [Authorize(Roles = "super_admin,SuperAdmin")] // publishing a new template version changes configuration: super admin only, as the page
         public async Task<IActionResult> PublishTemplate([FromBody] PublishLeaseTemplateRequest request)
         {
             try
@@ -76,7 +77,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
     }

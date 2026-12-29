@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using WorkNest.API.Extensions;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -64,7 +65,7 @@ namespace WorkNest.API.Controllers
                 catch (Exception ex)
                 {
                     await _outbox.FinishAsync(id, false, ex.Message, CancellationToken.None);
-                    return StatusCode(502, ApiResponse.Fail($"The e-mail could not be sent: {ex.Message}"));
+                    return StatusCode(502, ApiResponse.Fail($"The e-mail could not be sent: {ClientError.Message(ex)}"));
                 }
                 await _outbox.FinishAsync(id, true, null, CancellationToken.None);
                 return Ok(ApiResponse.Ok($"E-mail sent to {claimed.ToEmail}."));

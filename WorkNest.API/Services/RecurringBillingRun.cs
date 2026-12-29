@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System.Data;
 using Microsoft.Data.SqlClient;
 using WorkNest.Application.Interfaces;
@@ -84,7 +85,7 @@ namespace WorkNest.API.Services
                 catch (Exception ex)
                 {
                     _logger.LogError(ex, "Failed to process recurring invoice generation for Booking {BookingId}.", b.BookingId);
-                    items.Add(new RecurringBillingItem(b.BookingId, RecurringBillingOutcome.Failed, null, ex.Message));
+                    items.Add(new RecurringBillingItem(b.BookingId, RecurringBillingOutcome.Failed, null, ClientError.Message(ex)));
                 }
             }
             return items;

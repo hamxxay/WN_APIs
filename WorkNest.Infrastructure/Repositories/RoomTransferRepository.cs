@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -229,7 +230,7 @@ namespace WorkNest.Infrastructure.Repositories
             }
             catch (SqlException ex)
             {
-                return new RoomTransferExecuteResult { Success = false, Message = ex.Message, BookingId = a.BookingId, OldBookingDetailId = a.BookingDetailId };
+                return new RoomTransferExecuteResult { Success = false, Message = ClientError.Message(ex), BookingId = a.BookingId, OldBookingDetailId = a.BookingDetailId };
             }
         }
 

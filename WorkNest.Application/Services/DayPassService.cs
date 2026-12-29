@@ -250,7 +250,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Receipt e-mail of day pass {Pass} failed", d.PassNumber);
-                return DayPassResult<object>.Fail(502, "The receipt could not be e-mailed: " + ex.Message);
+                return DayPassResult<object>.Fail(502, "The receipt could not be e-mailed: " + ClientError.Message(ex));
             }
             await _repo.AddHistoryAsync(id, "ReceiptEmailed", "Sent to " + d.CustomerEmail, actor?.Id, actor?.Name);
             return DayPassResult<object>.Success(new { message = "Receipt e-mailed to " + d.CustomerEmail + "." }, "Receipt e-mailed to " + d.CustomerEmail + ".");

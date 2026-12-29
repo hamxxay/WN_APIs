@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System;
 using System.Security.Claims;
 using System.Threading.Tasks;
@@ -69,7 +70,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
     }

@@ -112,24 +112,14 @@ try
 
             options.Events = new JwtBearerEvents
             {
-                OnMessageReceived = context =>
-                {
-                    var accessToken = context.Request.Query["token"].ToString();
-                    if (string.IsNullOrEmpty(accessToken))
-                    {
-                        accessToken = context.Request.Query["access_token"].ToString();
-                    }
-                    if (!string.IsNullOrEmpty(accessToken))
-                    {
-                        context.Token = accessToken;
-                    }
-                    return Task.CompletedTask;
-                },
+                // The token is only read from the Authorization header: ?token= / ?access_token= are not accepted, so a sign-in
+                // token never ends up in a URL (server logs, browser history). No client or route needs it.
                 // Signed-out tokens, and users deactivated or given another role / location since the token was issued, get a 401.
                 OnTokenValidated = context => context.HttpContext.RequestServices
                     .GetRequiredService<TokenSessionValidator>().ValidateAsync(context)
             };
         });
+    builder.Services.AddSingleton<IRevokedTokenStore, WorkNest.Infrastructure.Repositories.RevokedTokenRepository>();   // AUD_02
     builder.Services.AddSingleton<TokenSessionValidator>();
 
     builder.Services.AddAuthorization(options =>
@@ -452,6 +442,7 @@ try
 
     // â”€â”€ Build â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     var app = builder.Build();
+    WorkNest.Application.Helpers.ClientError.Logger = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("ClientError");
 
     // â”€â”€ JWT signing key check (logged, never stops the site) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     if (app.Environment.IsProduction())

@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -336,7 +337,7 @@ namespace WorkNest.API.Controllers
             catch (Exception ex)
             {
                 _logger.LogError("[unifi net] {Error}", ex.Message);
-                return StatusCode(StatusCodes.Status502BadGateway, new { error = ex.Message });
+                return StatusCode(StatusCodes.Status502BadGateway, new { error = ClientError.Message(ex) });
             }
         }
 

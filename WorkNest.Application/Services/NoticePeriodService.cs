@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -75,7 +76,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error submitting notice period request for Booking #{BookingId}", bookingId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -95,7 +96,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error withdrawing notice #{NoticeId}", noticeId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -109,7 +110,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error fetching customer notices for User #{UserId}", userId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -123,7 +124,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error fetching staff notices");
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -188,7 +189,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error issuing notice");
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -246,7 +247,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error declining notice #{NoticeId}", noticeId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -265,7 +266,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error updating notice date for #{NoticeId}", noticeId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -283,7 +284,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error fetching settlement pre-check for notice #{NoticeId}", noticeId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
 
@@ -310,7 +311,7 @@ namespace WorkNest.Application.Services
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error saving notice settlement for notice #{NoticeId}", request.NoticeId);
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
     }

@@ -145,7 +145,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return BadRequest(ApiResponse.Fail(ex.Message));
+                return BadRequest(ApiResponse.Fail(ClientError.Message(ex)));
             }
         }
 
@@ -173,7 +173,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
-                return BadRequest(ApiResponse.Fail(ex.Message));
+                return BadRequest(ApiResponse.Fail(ClientError.Message(ex)));
             }
         }
 
@@ -200,7 +200,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
-                return BadRequest(ApiResponse.Fail(ex.Message));
+                return BadRequest(ApiResponse.Fail(ClientError.Message(ex)));
             }
         }
 
@@ -216,7 +216,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return BadRequest(ApiResponse.Fail(ex.Message));
+                return BadRequest(ApiResponse.Fail(ClientError.Message(ex)));
             }
         }
 
@@ -232,7 +232,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return BadRequest(ApiResponse.Fail(ex.Message));
+                return BadRequest(ApiResponse.Fail(ClientError.Message(ex)));
             }
         }
 
@@ -255,7 +255,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return BadRequest(ApiResponse.Fail(ex.Message));
+                return BadRequest(ApiResponse.Fail(ClientError.Message(ex)));
             }
         }
 
@@ -288,7 +288,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return BadRequest(ApiResponse.Fail(ex.Message));
+                return BadRequest(ApiResponse.Fail(ClientError.Message(ex)));
             }
         }
 
@@ -414,7 +414,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return BadRequest(ApiResponse.Fail(ex.Message));
+                return BadRequest(ApiResponse.Fail(ClientError.Message(ex)));
             }
         }
 
@@ -457,7 +457,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return BadRequest(ApiResponse.Fail(ex.Message));
+                return BadRequest(ApiResponse.Fail(ClientError.Message(ex)));
             }
         }
 
@@ -490,7 +490,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return BadRequest(ApiResponse.Fail(ex.Message));
+                return BadRequest(ApiResponse.Fail(ClientError.Message(ex)));
             }
         }
 
@@ -577,7 +577,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return BadRequest(ApiResponse.Fail(ex.Message));
+                return BadRequest(ApiResponse.Fail(ClientError.Message(ex)));
             }
         }
 

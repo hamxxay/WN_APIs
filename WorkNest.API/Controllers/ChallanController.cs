@@ -12,11 +12,11 @@ namespace WorkNest.API.Controllers
     /// <summary>
     /// Challan Validity Extension page: find a booking's challan and extend its expiry date.
     /// The extended date (WN_Bookings.ValidityDate) also moves the challan-based access suspension.
-    /// Location-bound admins only find and extend the challans of bookings in their own locations (search: SEC_LOC_02
+    /// Super admin only. Location-bound staff would only find and extend the challans of bookings in their own locations (search: SEC_LOC_02
     /// dbo.WN_Challan_SearchScoped, 503 until that script has run; extend: 404 for a booking of another location).
     /// </summary>
     [ApiController]
-    [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin")]
+    [Authorize(Roles = "super_admin,SuperAdmin")] // the Challan Validity page is super admin only
     [ValidateLocationScope]
     public class ChallanController : ControllerBase
     {

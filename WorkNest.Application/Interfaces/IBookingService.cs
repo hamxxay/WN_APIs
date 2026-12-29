@@ -22,7 +22,7 @@ namespace WorkNest.Application.Interfaces
         /// <summary>Booked dates of a space in a month; <paramref name="includeBookings"/> adds the bookings (staff only).</summary>
         Task<ApiResponse> GetBookingCalendarAsync(int spaceId, int year, int month, bool includeBookings = false);
         Task<ApiResponse> CreateBookingAsync(BookingRequest request, string userEmail);
-        Task<ApiResponse> CreateAdminBookingAsync(AdminBookingRequest request, string? actorEmail, IReadOnlyCollection<int>? allowedLocationIds = null);
+        Task<ApiResponse> CreateAdminBookingAsync(AdminBookingRequest request, string? actorEmail, IReadOnlyCollection<int>? allowedLocationIds = null, bool mayBackdate = true);
         Task<ApiResponse> CreateSmartBookingAsync(SmartBookingRequest request, string userEmail);
         Task<ApiResponse> UpdateBookingAsync(int id, BookingUpdateRequest request, int? actorId);
         Task<ApiResponse> UpdateBookingStatusAsync(int id, byte statusId, int? actorId);

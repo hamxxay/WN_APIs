@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using WorkNest.Application.DTOs.Space;
 using WorkNest.Application.Interfaces;
 using WorkNest.Common.Responses;
@@ -93,7 +94,7 @@ namespace WorkNest.Application.Services
             }
             catch (Exception ex)
             {
-                return ApiResponse.Fail(ex.Message);
+                return ApiResponse.Fail(ClientError.Message(ex));
             }
         }
     }

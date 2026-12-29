@@ -168,7 +168,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -295,7 +295,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -350,7 +350,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -446,7 +446,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -817,7 +817,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -882,7 +882,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -907,7 +907,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -916,7 +916,8 @@ namespace WorkNest.API.Controllers
         // [RecordScope] on the class keeps location-bound staff to invoices of their locations ("id").
         [ReceptionistAllowed]
         [HttpPost("api/invoice/{id:int}/record-payment")]
-        [Authorize(Roles = StaffRoles)]
+        // Admins and reception (cash at the desk) only: sales executives can't mark invoices paid.
+        [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin,receptionist,Receptionist")]
         public async Task<IActionResult> RecordPayment(int id, [FromBody] RecordPaymentDto req)
         {
             if (req == null || req.PaidAmount <= 0)
@@ -954,13 +955,49 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
+        // A manual invoice typed by staff. The lines are checked and every total is worked out here: the client's
+        // subtotal / discount / tax / grand total are ignored.
         [HttpPost("api/invoice")]
         [Authorize(Roles = StaffRoles)]
-        public async Task<IActionResult> CreateCustomInvoice([FromBody] CreateCustomInvoiceDto req)
+        public async Task<IActionResult> CreateManualInvoice([FromBody] CreateCustomInvoiceDto req)
+        {
+            if (req?.Lines != null && ManualInvoiceError(req) is string invalid)
+                return BadRequest(new { isSuccessful = false, message = invalid });
+            if (req != null)
+            {
+                req.SubTotal = req.DiscountTotal = req.TaxTotal = req.GrandTotal = null;
+                req.RoomRentExclTax = req.ServiceCharges = req.TaxOnServiceCharges = req.SecurityDepositAmount = null;
+            }
+            return await CreateCustomInvoice(req!, refuseBilledPeriod: true);
+        }
+
+        private static string? ManualInvoiceError(CreateCustomInvoiceDto req)
+        {
+            foreach (var line in req.Lines)
+            {
+                if (line == null) return "A line item is empty.";
+                if (line.Quantity <= 0) return "Quantity must be greater than 0.";
+                if (line.UnitPrice < 0) return "Unit price cannot be negative.";
+                if (line.DiscountAmount < 0 || line.DiscountAmount > line.Quantity * line.UnitPrice)
+                    return "A line discount must be between 0 and the line amount.";
+                // TaxRate is a fraction (0.16 = 16%).
+                if (line.TaxRate < 0 || line.TaxRate > 1) return "Tax rate must be between 0 and 100 percent.";
+            }
+            if (req.BillingPeriodStart.HasValue && req.BillingPeriodEnd.HasValue && req.BillingPeriodEnd.Value.Date < req.BillingPeriodStart.Value.Date)
+                return "The billing period must end on or after its start date.";
+            return null;
+        }
+
+        /// <summary>
+        /// Creates the invoice from amounts the server worked out (the billing flows call this; a request body goes
+        /// through CreateManualInvoice). Header, lines, breakdown and ST invoice are saved in one transaction.
+        /// </summary>
+        [NonAction]
+        public async Task<IActionResult> CreateCustomInvoice(CreateCustomInvoiceDto req, bool refuseBilledPeriod = false)
         {
             try
             {
@@ -1029,7 +1066,28 @@ namespace WorkNest.API.Controllers
                 decimal taxOnServiceCharges = req.TaxOnServiceCharges ?? taxTotal;
                 decimal grandTotal = req.GrandTotal ?? Math.Round((subTotal - discountTotal) + taxTotal + securityDepositAmount, 2, MidpointRounding.AwayFromZero);
 
-                using var cmd = new SqlCommand("dbo.WN_CreateCustomInvoice", conn);
+                await using var tx = (SqlTransaction)await conn.BeginTransactionAsync();   // rolled back on dispose unless committed
+
+                if (refuseBilledPeriod && req.BookingId is > 0 && req.BillingPeriodStart.HasValue && req.BillingPeriodEnd.HasValue)
+                {
+                    // One at a time per booking, so a double click can't pass the check twice.
+                    using (var lockCmd = new SqlCommand("sp_getapplock", conn, tx) { CommandType = CommandType.StoredProcedure })
+                    {
+                        lockCmd.Parameters.AddWithValue("@Resource", $"manual-invoice-{req.BookingId.Value}");
+                        lockCmd.Parameters.AddWithValue("@LockMode", "Exclusive");
+                        lockCmd.Parameters.AddWithValue("@LockOwner", "Transaction");
+                        lockCmd.Parameters.AddWithValue("@LockTimeout", 15000);
+                        await lockCmd.ExecuteNonQueryAsync();
+                    }
+                    using var liveCmd = new SqlCommand("dbo.WN_Invoices_FindLiveForPeriod", conn, tx) { CommandType = CommandType.StoredProcedure };
+                    liveCmd.Parameters.AddWithValue("@b", req.BookingId.Value);
+                    liveCmd.Parameters.Add("@s", SqlDbType.Date).Value = req.BillingPeriodStart.Value.Date;
+                    liveCmd.Parameters.Add("@e", SqlDbType.Date).Value = req.BillingPeriodEnd.Value.Date;
+                    if (await liveCmd.ExecuteScalarAsync() is int existingId)
+                        return Conflict(new { isSuccessful = false, message = "This booking already has an invoice for that billing period.", invoiceId = existingId });
+                }
+
+                using var cmd = new SqlCommand("dbo.WN_CreateCustomInvoice", conn, tx);
                 cmd.CommandType = CommandType.StoredProcedure;
                 cmd.Parameters.AddWithValue("@UserId", req.UserId);
                 cmd.Parameters.AddWithValue("@BookingId", (object?)req.BookingId ?? DBNull.Value);
@@ -1070,7 +1128,7 @@ namespace WorkNest.API.Controllers
                 short sortOrder = 1;
                 foreach (var line in req.Lines)
                 {
-                    using var lineCmd = new SqlCommand("dbo.WN_InsertInvoiceLine", conn);
+                    using var lineCmd = new SqlCommand("dbo.WN_InsertInvoiceLine", conn, tx);
                     lineCmd.CommandType = CommandType.StoredProcedure;
                     lineCmd.Parameters.AddWithValue("@InvoiceId", newInvoiceId);
                     // A "Security Deposit" line sent without a charge type is a deposit (2), never rent: WHT must not gross it up.
@@ -1089,7 +1147,7 @@ namespace WorkNest.API.Controllers
                     await lineCmd.ExecuteNonQueryAsync();
                 }
 
-                using var updateCmd = new SqlCommand("dbo.WN_UpdateInvoiceBreakdown", conn);
+                using var updateCmd = new SqlCommand("dbo.WN_UpdateInvoiceBreakdown", conn, tx);
                 updateCmd.CommandType = CommandType.StoredProcedure;
                 updateCmd.Parameters.AddWithValue("@InvoiceId", newInvoiceId);
                 updateCmd.Parameters.AddWithValue("@SubTotal", subTotal);   // gross, before discount (was net minus the discount again)
@@ -1115,14 +1173,14 @@ namespace WorkNest.API.Controllers
 
                 // Offer snapshot of this invoice (first invoice of a booking with an offer): a defensive UPDATE after the invoice exists.
                 if (req.OfferSnapshotForInvoice is { HasOffer: true } invoiceOffer)
-                    await OfferSnapshotStore.WriteAsync(conn, OfferEntity.Invoice, newInvoiceId, invoiceOffer);
+                    await OfferSnapshotStore.WriteAsync(conn, OfferEntity.Invoice, newInvoiceId, invoiceOffer, tx: tx);
 
                 string stInvoiceNumber = invoiceNumber.Replace("INV-", "ST-INV-");
                 decimal stTaxRate = taxTotal > 0 ? 16.00m : 0.00m;
                 decimal stSubTotal = serviceChargeAmount;
                 decimal stGrandTotal = stSubTotal + taxTotal;
 
-                using var stCmd = new SqlCommand("dbo.WN_EnsureCustomerSTInvoice", conn);
+                using var stCmd = new SqlCommand("dbo.WN_EnsureCustomerSTInvoice", conn, tx);
                 stCmd.CommandType = CommandType.StoredProcedure;
                 stCmd.Parameters.AddWithValue("@InvoiceId", newInvoiceId);
                 stCmd.Parameters.AddWithValue("@PublicId", DBNull.Value);
@@ -1134,6 +1192,7 @@ namespace WorkNest.API.Controllers
                 stCmd.Parameters.AddWithValue("@TaxAmount", taxTotal);
                 stCmd.Parameters.AddWithValue("@GrandTotal", stGrandTotal);
                 await stCmd.ExecuteNonQueryAsync();
+                await tx.CommitAsync();
 
                 // One Bill location (e.g. F-7): create the invoice on EzPay now, so the PDF and email below carry its
                 // One Bill number. Null for other locations, or when EzPay failed (the One Bill sync retries it).
@@ -1211,7 +1270,7 @@ namespace WorkNest.API.Controllers
                         catch (Exception emailEx)
                         {
                             await QueueInvoiceDeliveryFailureAsync(newInvoiceId, null, targetEmail, emailEx.Message, conn);
-                            emailNotice = $" Email delivery failed ({emailEx.Message}). Invoice email queued for background retry.";
+                            emailNotice = $" Email delivery failed ({ClientError.Message(emailEx)}). Invoice email queued for background retry.";
                         }
                     }
                 }
@@ -1235,7 +1294,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -1397,7 +1456,7 @@ namespace WorkNest.API.Controllers
             catch (Exception emailEx)
             {
                 await QueueInvoiceDeliveryFailureAsync(id, null, targetEmail, emailEx.Message, conn);
-                return (false, emailEx.Message);
+                return (false, ClientError.Message(emailEx));
             }
         }
 
@@ -1470,7 +1529,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -1541,7 +1600,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -1587,7 +1646,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -1666,7 +1725,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -1729,7 +1788,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -1796,7 +1855,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, ApiResponse.Fail(ex.Message));
+                return StatusCode(500, ApiResponse.Fail(ClientError.Message(ex)));
             }
         }
 
@@ -1837,11 +1896,11 @@ namespace WorkNest.API.Controllers
             }
             catch (SqlException ex)
             {
-                return BadRequest(ApiResponse.Fail(ex.Message));
+                return BadRequest(ApiResponse.Fail(ClientError.Message(ex)));
             }
             catch (Exception ex)
             {
-                return StatusCode(500, ApiResponse.Fail(ex.Message));
+                return StatusCode(500, ApiResponse.Fail(ClientError.Message(ex)));
             }
         }
 
@@ -1886,7 +1945,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -2377,7 +2436,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -2549,7 +2608,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -2839,7 +2898,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 

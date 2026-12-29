@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -389,7 +390,7 @@ namespace WorkNest.Application.Services
                 {
                     await _fileStorage.DeleteAsync(storedPath);
                 }
-                return (false, $"Upload failed: {ex.Message}", null);
+                return (false, $"Upload failed: {ClientError.Message(ex)}", null);
             }
         }
 

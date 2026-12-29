@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -141,12 +142,12 @@ namespace WorkNest.Application.Services.BookingEnds
             foreach (var inv in plan.Delete)
             {
                 try { await _repo.DeleteUnapprovedInvoiceAsync(inv.Id, userId, email); deleted.Add(inv.Id); }
-                catch (Exception ex) { errors.Add($"Could not delete invoice {inv.Number}: {ex.Message}"); _log.LogWarning(ex, "End booking {BookingId}: delete of invoice {InvoiceId} failed.", bookingId, inv.Id); }
+                catch (Exception ex) { errors.Add($"Could not delete invoice {inv.Number}: {ClientError.Message(ex)}"); _log.LogWarning(ex, "End booking {BookingId}: delete of invoice {InvoiceId} failed.", bookingId, inv.Id); }
             }
             foreach (var inv in plan.Cancel)
             {
                 try { await _repo.CancelInvoiceAsync(inv.Id, userId, email); cancelled.Add(inv.Id); }
-                catch (Exception ex) { errors.Add($"Could not cancel invoice {inv.Number}: {ex.Message}"); _log.LogWarning(ex, "End booking {BookingId}: cancel of invoice {InvoiceId} failed.", bookingId, inv.Id); }
+                catch (Exception ex) { errors.Add($"Could not cancel invoice {inv.Number}: {ClientError.Message(ex)}"); _log.LogWarning(ex, "End booking {BookingId}: cancel of invoice {InvoiceId} failed.", bookingId, inv.Id); }
             }
             var removed = deleted.Concat(cancelled).ToHashSet();
 
@@ -156,7 +157,7 @@ namespace WorkNest.Application.Services.BookingEnds
             if (rowNos.Count > 0)
             {
                 try { await _repo.DeleteScheduleRowsAsync(bookingId, rowNos); deletedRows.AddRange(rowNos); }
-                catch (Exception ex) { errors.Add($"Could not remove the rent schedule months after {end:d MMM yyyy}: {ex.Message}"); _log.LogWarning(ex, "End booking {BookingId}: schedule row delete failed.", bookingId); }
+                catch (Exception ex) { errors.Add($"Could not remove the rent schedule months after {end:d MMM yyyy}: {ClientError.Message(ex)}"); _log.LogWarning(ex, "End booking {BookingId}: schedule row delete failed.", bookingId); }
             }
 
             // 3. Re-bill the end month up to the end date when its unpaid invoice was removed.
@@ -177,14 +178,14 @@ namespace WorkNest.Application.Services.BookingEnds
                 }
                 catch (Exception ex)
                 {
-                    errors.Add($"Could not re-bill invoice {rebill.Number} up to {end:d MMM yyyy}: {ex.Message}");
+                    errors.Add($"Could not re-bill invoice {rebill.Number} up to {end:d MMM yyyy}: {ClientError.Message(ex)}");
                     _log.LogWarning(ex, "End booking {BookingId}: re-bill failed.", bookingId);
                 }
             }
 
             var invoiceResult = new BookingEndInvoiceResult(deleted, cancelled, plan.Attention.Select(i => i.Id).ToList(), rebilledId, rebilledNumber, deletedRows, errors);
             try { await _repo.SaveInvoiceResultAsync(endId, JsonSerializer.Serialize(invoiceResult, WebJson)); }
-            catch (Exception ex) { errors.Add($"Could not save the invoice result: {ex.Message}"); _log.LogWarning(ex, "End booking {BookingId}: invoice result not saved.", bookingId); }
+            catch (Exception ex) { errors.Add($"Could not save the invoice result: {ClientError.Message(ex)}"); _log.LogWarning(ex, "End booking {BookingId}: invoice result not saved.", bookingId); }
 
             // 4. Ending today (or, after a notice, on a past exit date): doors and Ended status now. A failure leaves it Scheduled for the daily job.
             string state = Scheduled;
@@ -199,7 +200,7 @@ namespace WorkNest.Application.Services.BookingEnds
                 catch (Exception ex)
                 {
                     _log.LogError(ex, "End booking {BookingId}: completion failed; the daily job retries it.", bookingId);
-                    doors = new BookingEndDoorResult(0, 0, 0, new List<string>(), new List<string> { $"Door removal failed ({ex.Message}); it is retried automatically." });
+                    doors = new BookingEndDoorResult(0, 0, 0, new List<string>(), new List<string> { $"Door removal failed ({ClientError.Message(ex)}); it is retried automatically." });
                 }
             }
 

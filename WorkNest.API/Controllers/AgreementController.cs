@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System;
 using System.IO;
 using System.Linq;
@@ -166,7 +167,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -195,7 +196,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -211,7 +212,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return NotFound(new { isSuccessful = false, message = ex.Message });
+                return NotFound(new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -242,7 +243,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -284,7 +285,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return NotFound(new { isSuccessful = false, message = ex.Message });
+                return NotFound(new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -343,7 +344,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -563,7 +564,7 @@ namespace WorkNest.API.Controllers
                 return Ok(new { isSuccessful = true, data = dto });
             }
             catch (KeyNotFoundException ex) { return NotFound(new { isSuccessful = false, message = ex.Message }); }
-            catch (Exception ex) { return StatusCode(500, new { isSuccessful = false, message = ex.Message }); }
+            catch (Exception ex) { return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) }); }
         }
 
         /// <summary>
@@ -587,7 +588,7 @@ namespace WorkNest.API.Controllers
             catch (KeyNotFoundException ex) { return NotFound(new { isSuccessful = false, message = ex.Message }); }
             catch (UnauthorizedAccessException ex) { return StatusCode(403, new { isSuccessful = false, message = ex.Message }); }
             catch (ProviderAlreadySignedException ex) { return Conflict(new { isSuccessful = false, message = ex.Message }); }
-            catch (Exception ex) { return StatusCode(500, new { isSuccessful = false, message = ex.Message }); }
+            catch (Exception ex) { return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) }); }
         }
 
         /// <summary>A drawn signature: "data:image/png;base64,..." or bare base64 of a PNG up to 1 MB; null when empty or not a PNG.</summary>
@@ -622,7 +623,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -754,7 +755,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -889,7 +890,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -929,7 +930,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -949,7 +950,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
 
@@ -969,7 +970,7 @@ namespace WorkNest.API.Controllers
             }
             catch (Exception ex)
             {
-                return StatusCode(500, new { isSuccessful = false, message = ex.Message });
+                return StatusCode(500, new { isSuccessful = false, message = ClientError.Message(ex) });
             }
         }
     }

@@ -1,5 +1,7 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.IdentityModel.JsonWebTokens;
@@ -19,7 +21,8 @@ namespace WorkNest.API.Security
     /// (anonymous, so not affected) and the website by sending the user to sign in.
     /// The WN_Users lookup is cached 60 seconds per email. When it fails (database unreachable) the token is
     /// allowed and a warning logged: the signature and expiry were already checked, and an outage must not sign
-    /// every user out. Signed-out tokens are kept in this process's memory only (lost when the app pool recycles).
+    /// every user out. Signed-out tokens are kept in memory and, hashed, in dbo.WN_RevokedTokens (AUD_02), so they stay
+    /// signed out after the app pool recycles. Before that script has run they are kept in memory only.
     /// </summary>
     public class TokenSessionValidator
     {
@@ -27,11 +30,17 @@ namespace WorkNest.API.Security
         private static readonly TimeSpan LookupWarningInterval = TimeSpan.FromMinutes(1);
         private const string SessionItemKey = "WorkNest.TokenSession";
 
+        // How long "not signed out" is remembered before the database is asked again.
+        private static readonly TimeSpan NotRevokedCacheTime = TimeSpan.FromSeconds(60);
+
         private readonly IMemoryCache _cache;
         private readonly ILogger<TokenSessionValidator> _logger;
 
-        public TokenSessionValidator(IMemoryCache cache, ILogger<TokenSessionValidator> logger)
+        private readonly IRevokedTokenStore? _revoked;
+
+        public TokenSessionValidator(IMemoryCache cache, ILogger<TokenSessionValidator> logger, IRevokedTokenStore? revoked = null)
         {
+            _revoked = revoked;
             _cache = cache;
             _logger = logger;
         }
@@ -48,7 +57,7 @@ namespace WorkNest.API.Security
             }
 
             var session = SessionOf(context.SecurityToken);
-            if (session != null && _cache.TryGetValue(RevokedCacheKey(session.Key), out _))
+            if (session != null && await IsRevokedAsync(session))
             {
                 context.Fail("This token was signed out.");
                 return;
@@ -100,8 +109,46 @@ namespace WorkNest.API.Security
             if (httpContext.Items[SessionItemKey] is not TokenSession session) return false;
             if (session.ExpiresUtc <= DateTimeOffset.UtcNow) return false;
             _cache.Set(RevokedCacheKey(session.Key), true, session.ExpiresUtc);
+            _cache.Remove(NotRevokedCacheKey(session.Key));
+            try
+            {
+                _revoked?.Add(Hash(session.Key), session.ExpiresUtc.UtcDateTime);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "A signed-out token could not be saved; it is refused only until the app restarts.");
+            }
             return true;
         }
+
+        private async Task<bool> IsRevokedAsync(TokenSession session)
+        {
+            if (_cache.TryGetValue(RevokedCacheKey(session.Key), out _)) return true;
+            if (_revoked is null || _cache.TryGetValue(NotRevokedCacheKey(session.Key), out _)) return false;
+            try
+            {
+                if (!await _revoked.ExistsAsync(Hash(session.Key)))
+                {
+                    _cache.Set(NotRevokedCacheKey(session.Key), true, NotRevokedCacheTime);
+                    return false;
+                }
+                _cache.Set(RevokedCacheKey(session.Key), true, session.ExpiresUtc);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                // Fail open, like the account check below: an outage must not sign every user out.
+                if (!_cache.TryGetValue("auth-revoked-lookup-warning", out _))
+                {
+                    _cache.Set("auth-revoked-lookup-warning", true, LookupWarningInterval);
+                    _logger.LogWarning(ex, "Could not check whether a token was signed out (logged once a minute).");
+                }
+                return false;
+            }
+        }
+
+        private static string Hash(string sessionKey) =>
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sessionKey)));
 
         /// <summary>
         /// Drops the cached account state of this email, so its other tokens are checked against WN_Users on their next
@@ -143,5 +190,6 @@ namespace WorkNest.API.Security
         }
 
         private static string RevokedCacheKey(string sessionKey) => "auth-revoked:" + sessionKey;
+        private static string NotRevokedCacheKey(string sessionKey) => "auth-not-revoked:" + sessionKey;
     }
 }

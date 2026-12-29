@@ -1,3 +1,4 @@
+using WorkNest.Application.Helpers;
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -132,12 +133,12 @@ namespace WorkNest.Application.Services.BookingEnds
                 if (deleteIds.Contains(inv.Id))
                 {
                     try { await _ends.DeleteUnapprovedInvoiceAsync(inv.Id, userId, email); deleted.Add(inv.Id); }
-                    catch (Exception ex) { errors.Add($"Could not delete invoice {inv.Number}: {ex.Message}"); _log.LogWarning(ex, "End room {BookingId}/{DetailId}: delete of invoice {InvoiceId} failed.", bookingId, bookingDetailId, inv.Id); }
+                    catch (Exception ex) { errors.Add($"Could not delete invoice {inv.Number}: {ClientError.Message(ex)}"); _log.LogWarning(ex, "End room {BookingId}/{DetailId}: delete of invoice {InvoiceId} failed.", bookingId, bookingDetailId, inv.Id); }
                 }
                 else
                 {
                     try { await _ends.CancelInvoiceAsync(inv.Id, userId, email); cancelled.Add(inv.Id); }
-                    catch (Exception ex) { errors.Add($"Could not cancel invoice {inv.Number}: {ex.Message}"); _log.LogWarning(ex, "End room {BookingId}/{DetailId}: cancel of invoice {InvoiceId} failed.", bookingId, bookingDetailId, inv.Id); }
+                    catch (Exception ex) { errors.Add($"Could not cancel invoice {inv.Number}: {ClientError.Message(ex)}"); _log.LogWarning(ex, "End room {BookingId}/{DetailId}: cancel of invoice {InvoiceId} failed.", bookingId, bookingDetailId, inv.Id); }
                 }
             }
             var removed = deleted.Concat(cancelled).ToHashSet();
@@ -148,7 +149,7 @@ namespace WorkNest.Application.Services.BookingEnds
             if (rowNos.Count > 0)
             {
                 try { await _roomEnds.DeleteRoomRowsAsync(bookingId, bookingDetailId, rowNos); deletedRows.AddRange(rowNos); }
-                catch (Exception ex) { errors.Add($"Could not remove the room's rent schedule months after {Day(end)}: {ex.Message}"); _log.LogWarning(ex, "End room {BookingId}/{DetailId}: room row delete failed.", bookingId, bookingDetailId); }
+                catch (Exception ex) { errors.Add($"Could not remove the room's rent schedule months after {Day(end)}: {ClientError.Message(ex)}"); _log.LogWarning(ex, "End room {BookingId}/{DetailId}: room row delete failed.", bookingId, bookingDetailId); }
             }
 
             // 6. Re-bill each removed invoice for its own period: the remaining rooms only (stage 4).
@@ -169,7 +170,7 @@ namespace WorkNest.Application.Services.BookingEnds
                 }
                 catch (Exception ex)
                 {
-                    errors.Add($"Could not re-bill invoice {inv.Number}: {ex.Message}");
+                    errors.Add($"Could not re-bill invoice {inv.Number}: {ClientError.Message(ex)}");
                     _log.LogWarning(ex, "End room {BookingId}/{DetailId}: re-bill of {InvoiceId} failed.", bookingId, bookingDetailId, inv.Id);
                 }
             }
@@ -177,7 +178,7 @@ namespace WorkNest.Application.Services.BookingEnds
             // 7. The invoice result (a cancel reads the re-billed ids from it).
             var invoiceResult = new BookingRoomEndInvoiceResult(deleted, cancelled, rebilledIds, deletedRows, errors);
             try { await _roomEnds.SaveInvoiceResultAsync(endId, JsonSerializer.Serialize(invoiceResult, WebJson)); }
-            catch (Exception ex) { errors.Add($"Could not save the invoice result: {ex.Message}"); _log.LogWarning(ex, "End room {BookingId}/{DetailId}: invoice result not saved.", bookingId, bookingDetailId); }
+            catch (Exception ex) { errors.Add($"Could not save the invoice result: {ClientError.Message(ex)}"); _log.LogWarning(ex, "End room {BookingId}/{DetailId}: invoice result not saved.", bookingId, bookingDetailId); }
 
             // 8. Ending today: doors and assignments now. A failure leaves it Scheduled for the daily job.
             string state = Scheduled;
@@ -192,7 +193,7 @@ namespace WorkNest.Application.Services.BookingEnds
                 catch (Exception ex)
                 {
                     _log.LogError(ex, "End room {BookingId}/{DetailId}: completion failed; the daily job retries it.", bookingId, bookingDetailId);
-                    doors = new BookingEndDoorResult(0, 0, 0, new List<string>(), new List<string> { $"Door blocking failed ({ex.Message}); it is retried automatically." });
+                    doors = new BookingEndDoorResult(0, 0, 0, new List<string>(), new List<string> { $"Door blocking failed ({ClientError.Message(ex)}); it is retried automatically." });
                 }
             }
 

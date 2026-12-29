@@ -149,14 +149,14 @@ namespace WorkNest.API.Controllers
         }
 
         [HttpPatch("api/payment/{id:int}/status")]
-        [Authorize(Roles = StaffRoles)]
+        [Authorize(Roles = AdminRoles)]
         public async Task<IActionResult> UpdateStatus(
             int id,
             [FromBody] PaymentStatusUpdateRequest request) =>
             Ok(await _payments.UpdatePaymentStatusAsync(id, request.StatusId, null));
 
         [HttpPatch("api/payment/{publicId:guid}/status")]
-        [Authorize(Roles = StaffRoles)]
+        [Authorize(Roles = AdminRoles)]
         public async Task<IActionResult> UpdateStatusByGuid(Guid publicId, [FromBody] PaymentStatusUpdateRequest request)
         {
             var id = await _scope.GetPaymentIdByPublicIdAsync(publicId) ?? 0;
@@ -166,7 +166,7 @@ namespace WorkNest.API.Controllers
 
         // Approve a pending payment (sets status to Paid)
         [HttpPost("api/payment/{id:int}/approve")]
-        [Authorize(Roles = StaffRoles)]
+        [Authorize(Roles = AdminRoles)]
         public async Task<IActionResult> Approve(int id)
         {
             // StatusId 2 = Paid — adjust to match your WN_PaymentStatuses lookup
@@ -174,7 +174,7 @@ namespace WorkNest.API.Controllers
         }
 
         [HttpPost("api/payment/{publicId:guid}/approve")]
-        [Authorize(Roles = StaffRoles)]
+        [Authorize(Roles = AdminRoles)]
         public async Task<IActionResult> ApproveByGuid(Guid publicId)
         {
             var id = await _scope.GetPaymentIdByPublicIdAsync(publicId) ?? 0;

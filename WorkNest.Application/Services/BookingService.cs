@@ -1,3 +1,5 @@
+using System.Transactions;
+using IsolationLevel = System.Transactions.IsolationLevel;
 using WorkNest.Application.DTOs.Booking;
 using WorkNest.Application.DTOs.Offers;
 using WorkNest.Application.Helpers;
@@ -454,7 +456,11 @@ namespace WorkNest.Application.Services
             return ApiResponse.Ok(result, "Booking created.");
         }
 
-        public async Task<ApiResponse> CreateAdminBookingAsync(AdminBookingRequest request, string? actorEmail, IReadOnlyCollection<int>? allowedLocationIds = null)
+        public const string EndNotAfterStartMessage = "End date must be after start date.";
+        public const string PastStartMessage = "Only a super admin can create a booking that starts in the past.";
+
+        public async Task<ApiResponse> CreateAdminBookingAsync(AdminBookingRequest request, string? actorEmail, IReadOnlyCollection<int>? allowedLocationIds = null,
+            bool mayBackdate = true)
         {
             if (request is null)
                 return ApiResponse.Fail("Request body is required.");
@@ -465,6 +471,33 @@ namespace WorkNest.Application.Services
             // Security Deposit (Months): 0, 1, 2 or 3 only.
             if (!SecurityDepositRules.IsValidMonths(request.SecurityDepositMonths))
                 return ApiResponse.Fail(SecurityDepositRules.InvalidMonthsMessage);
+
+            // Dates are checked before anything is saved (resolving the customer may create their login).
+            DateTime startOn = request.StartDateTime ?? ParseFlexibleDate(
+                request.StartDate ?? request.StartOn ?? request.ContractStartDate ?? request.BillingStartDate ?? request.EffectiveFrom);
+
+            DateTime endOn = request.EndDateTime ?? ParseFlexibleDate(
+                request.EndDate ?? request.EndOn ?? request.ContractEndDate);
+
+            if (startOn == default)
+            {
+                startOn = _clock.Today;
+            }
+
+            if (startOn.Date < _clock.Today.Date && !mayBackdate)
+                return ApiResponse.Fail(PastStartMessage);
+
+            if (endOn == default)
+            {
+                int months = request.BillingPeriodMonths ?? request.AdvanceRentMonths ?? 1;
+                if (months <= 0) months = 1;
+                // Inclusive end date: a booking starting on the 1st ends on the last day of the month, not the 1st of the next.
+                endOn = startOn.AddMonths(months).AddDays(-1);
+            }
+            else if (endOn <= startOn)
+            {
+                return ApiResponse.Fail(EndNotAfterStartMessage);
+            }
 
             // Staff bookings go to an existing customer (one with a customer code) only: never to a login made up on the spot.
             var (userId, bookingCustomer, customerError) = await ResolveAdminBookingCustomerAsync(request);
@@ -498,25 +531,6 @@ namespace WorkNest.Application.Services
             // Location-bound staff (Admin / Sales Executive) may only book spaces in the location they are working in.
             if (allowedLocationIds != null && await _db.GetSpaceLocationIdAsync(spaceId) is int spaceLocationId && !allowedLocationIds.Contains(spaceLocationId))
                 return ApiResponse.Fail("You can only create bookings for the locations you're assigned to.");
-
-            DateTime startOn = request.StartDateTime ?? ParseFlexibleDate(
-                request.StartDate ?? request.StartOn ?? request.ContractStartDate ?? request.BillingStartDate ?? request.EffectiveFrom);
-
-            DateTime endOn = request.EndDateTime ?? ParseFlexibleDate(
-                request.EndDate ?? request.EndOn ?? request.ContractEndDate);
-
-            if (startOn == default)
-            {
-                startOn = _clock.Today;
-            }
-
-            if (endOn == default || endOn <= startOn)
-            {
-                int months = request.BillingPeriodMonths ?? request.AdvanceRentMonths ?? 1;
-                if (months <= 0) months = 1;
-                // Inclusive end date: a booking starting on the 1st ends on the last day of the month, not the 1st of the next.
-                endOn = startOn.AddMonths(months).AddDays(-1);
-            }
 
             int? actorId = null;
             if (!string.IsNullOrWhiteSpace(actorEmail))
@@ -813,6 +827,28 @@ namespace WorkNest.Application.Services
             if (!SecurityDepositRules.IsValidMonths(request.SecurityDepositMonths))
                 return ApiResponse.Fail(SecurityDepositRules.InvalidMonthsMessage);
 
+            // End must be after start, with the booking's own date for the one not sent. Checked before anything is saved.
+            if (request.StartDateTime.HasValue || request.EndDateTime.HasValue)
+            {
+                DateTime? start = request.StartDateTime, end = request.EndDateTime;
+                if (start is null || end is null)
+                {
+                    var current = await _db.GetBookingSummaryRowDbAsync(id);
+                    if (current is null) return ApiResponse.Fail("Booking not found.");
+                    start ??= current.TryGetValue("StartOn", out var s) ? s as DateTime? : null;
+                    end ??= current.TryGetValue("EndOn", out var e) ? e as DateTime? : null;
+                }
+                if (start.HasValue && end.HasValue && end.Value <= start.Value)
+                    return ApiResponse.Fail(EndNotAfterStartMessage);
+            }
+
+            // Deposit and dates are saved together: if the date change is refused (WN_Bookings_Update raises an error, e.g.
+            // the space is taken) the deposit is left as it was.
+            using var scope = request.SecurityDepositMonths.HasValue && (request.StartDateTime.HasValue || request.EndDateTime.HasValue)
+                ? new TransactionScope(TransactionScopeOption.Required,
+                    new TransactionOptions { IsolationLevel = IsolationLevel.ReadCommitted }, TransactionScopeAsyncFlowOption.Enabled)
+                : null;
+
             // A new month count recomputes the stored deposit (WN_Bookings_UpdateSecurityDeposit, SD_01: shared spaces
             // and meeting rooms stay 0; the same months change nothing; refused once the booking has an invoice, as
             // issued invoices never change). Done first so a refusal leaves the whole booking unchanged.
@@ -825,6 +861,7 @@ namespace WorkNest.Application.Services
             }
 
             await _db.UpdateBookingAsync(id, request.StartDateTime, request.EndDateTime, request.Notes, actorId);
+            scope?.Complete();
             return deposit is { Count: > 0 } ? ApiResponse.Ok(deposit, "Booking updated.") : ApiResponse.Ok("Booking updated.");
         }
 
@@ -1298,7 +1335,7 @@ namespace WorkNest.Application.Services
             }
             catch (Exception ex)
             {
-                return ApiResponse.Fail($"The challan could not be emailed: {ex.Message}");
+                return ApiResponse.Fail($"The challan could not be emailed: {ClientError.Message(ex)}");
             }
 
             return ApiResponse.Ok("Challan email sent successfully.");
