@@ -21,13 +21,15 @@ namespace WorkNest.Application.Services
         private readonly IBookingRoomsRepository? _rooms;
         private readonly IBookingRoomEndRepository? _roomEnds;
         private readonly IBookingEmployeeRepository? _owners;   // the booking owner's seat (ATT_05); null = not counted
+        private readonly IRecordScopeRepository? _scope;        // a space's locations, for the machine list; null = not sent
 
         public const string RoomEndedMessage = "This room has ended. Add the person to another room of the booking.";
 
         public AttendantService(IDbRepository db, IEmailService email, IHikEnrollmentService hikEnrollment, ILogger<AttendantService> logger,
             IAttendantAddedInfoRepository addedInfo, IBookingRoomsRepository? rooms = null, IBookingRoomEndRepository? roomEnds = null,
-            IBookingEmployeeRepository? owners = null)
+            IBookingEmployeeRepository? owners = null, IRecordScopeRepository? scope = null)
         {
+            _scope = scope;
             _owners = owners;
             _roomEnds = roomEnds;
             _rooms = rooms;
@@ -556,8 +558,13 @@ namespace WorkNest.Application.Services
                 ActiveAttendantsCount = r.ContainsKey("ActiveAttendantsCount") && r["ActiveAttendantsCount"] != null ? Convert.ToInt32(r["ActiveAttendantsCount"]) : 0
             }).ToList();
             foreach (var space in spaces)
+            {
                 space.ActiveAttendantsCount = (await BookingSeatStateAsync(space.BookingDetailId, space.Capacity, null))?.RoomUsed
                     ?? await WithOwnerSeatAsync(space.BookingDetailId, space.ActiveAttendantsCount);
+                // The CMS lists only this location's machines (and machines with no location yet), like the enrolment does.
+                if (_scope != null && space.BookingDetailId > 0)
+                    space.LocationIds = await _scope.GetLocationIdsAsync(RecordKind.BookingDetail, space.BookingDetailId.ToString());
+            }
             return spaces;
         }
 

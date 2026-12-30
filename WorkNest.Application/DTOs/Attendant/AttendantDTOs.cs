@@ -127,6 +127,8 @@ namespace WorkNest.Application.DTOs.Attendant
         public DateTime? EndDateTime { get; set; }
         public int Capacity { get; set; }
         public int ActiveAttendantsCount { get; set; }
+        /// <summary>The space's locations (WN_Locations.Id); empty or null = unknown, every machine may show.</summary>
+        public List<int>? LocationIds { get; set; }
     }
 
     /// <summary>Details a logged-in app user enters to claim door access; matched against booking attendants.</summary>
