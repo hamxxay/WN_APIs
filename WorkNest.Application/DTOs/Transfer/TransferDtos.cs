@@ -24,7 +24,7 @@ namespace WorkNest.Application.DTOs.Transfer
 
     public class ActiveBookingSummaryDto
     {
-        /// <summary>The booking's offer (script OFFER_01_offers); null without one. The CMS warns before a transfer: the offer does not carry over.</summary>
+        /// <summary>The booking's offer (script OFFER_01_offers); null without one. The CMS shows it before a transfer: the offer carries over to the new space's months.</summary>
         public int? OfferId { get; set; }
         public string? OfferName { get; set; }
         public int BookingId { get; set; }
