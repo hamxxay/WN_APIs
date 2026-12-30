@@ -172,6 +172,10 @@ namespace WorkNest.API.Extensions
                    || user.IsInRole("sales_executive") || user.IsInRole("SalesExecutive") || user.IsInRole("receptionist") || user.IsInRole("Receptionist");
         }
 
+        /// <summary>Any CMS role: staff (above) plus CEO, sales manager, access officer and network engineer. Customers are not.</summary>
+        public static bool IsAnyStaff(this ClaimsPrincipal user) =>
+            user.IsStaff() || user.IsCeo() || user.IsSalesManager() || user.IsAccessOfficer() || user.IsNetworkEngineer();
+
         /// <summary>
         /// The signed-in user's email, taken ONLY from the JWT (never from a client header such as x-user-email).
         /// </summary>

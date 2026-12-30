@@ -53,7 +53,9 @@ namespace WorkNest.API.Controllers
             [FromQuery] DateTime endOn,
             [FromQuery] int? capacity,
             [FromQuery] string? shiftType = "24_7") =>
-            Ok(await _bookings.GetAvailableSpacesForBookingAsync(spaceTypeId, startOn, endOn, capacity, shiftType));
+            spaceTypeId <= 0 || startOn == default || endOn <= startOn
+                ? BadRequest(ApiResponse.Fail("Choose a space type and a start date before the end date."))
+                : Ok(await _bookings.GetAvailableSpacesForBookingAsync(spaceTypeId, startOn, endOn, capacity, shiftType));
 
         [HttpGet("api/booking/available-spaces-reassignment")]
         [Authorize(Roles = StaffRoles)] // used by the admin reassign dialog only

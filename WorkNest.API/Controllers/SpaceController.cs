@@ -64,7 +64,9 @@ namespace WorkNest.API.Controllers
             [FromQuery] DateTime startOn,
             [FromQuery] DateTime endOn,
             [FromQuery] string? shiftType = "24_7") =>
-            Ok(await _spaces.GetAvailableSpacesByTypeAsync(spaceTypeId, startOn, endOn, shiftType));
+            spaceTypeId <= 0 || startOn == default || endOn <= startOn
+                ? BadRequest(ApiResponse.Fail("Choose a space type and a start date before the end date."))
+                : Ok(await _spaces.GetAvailableSpacesByTypeAsync(spaceTypeId, startOn, endOn, shiftType));
 
         [HttpGet("api/space/availability-counts")]
         [AllowAnonymous]

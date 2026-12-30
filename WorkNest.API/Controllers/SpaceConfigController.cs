@@ -24,10 +24,21 @@ namespace WorkNest.API.Controllers
         // The Space Configuration page is super admin only; what Manage Spaces (admins too) calls stays AdminRoles.
         private const string SuperAdminRoles = "super_admin,SuperAdmin";
 
+        // Fields only the CMS needs: who saved the row and the ledger accounts. Left out for the website, the app and anyone signed out.
+        private static readonly string[] StaffOnlyConfigFields = { "updatedBy", "updatedOn", "rentAccountId", "securityReceivedId" };
+
         [HttpGet("api/space-config")]
         [AllowAnonymous]
-        public async Task<IActionResult> Get() =>
-            Ok(await _config.GetSpaceConfigAsync());
+        public async Task<IActionResult> Get()
+        {
+            var result = await _config.GetSpaceConfigAsync();
+            if (!User.IsAnyStaff() && result.Data is IEnumerable<IDictionary<string, object?>> rows)
+                result.Data = rows.Select(r => (IDictionary<string, object?>)r
+                        .Where(kv => !StaffOnlyConfigFields.Contains(kv.Key, StringComparer.OrdinalIgnoreCase))
+                        .ToDictionary(kv => kv.Key, kv => kv.Value))
+                    .ToList();
+            return Ok(result);
+        }
 
         [HttpGet("api/space-config/deposit/{category}")]
         [AllowAnonymous]

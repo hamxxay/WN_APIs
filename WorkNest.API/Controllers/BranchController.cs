@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using WorkNest.API.Extensions;
 using WorkNest.Application.Interfaces;
 using WorkNest.Common.Responses;
 
@@ -12,15 +13,14 @@ namespace WorkNest.API.Controllers
         private readonly IBranchService _branch;
         public BranchController(IBranchService branch) => _branch = branch;
 
+        // Branches and companies (names, emails, phones) are internal: CMS roles only. No website or app page reads them.
         [HttpGet("api/branch")]
-        [AllowAnonymous]
         public async Task<IActionResult> Branches() =>
-            Ok(await _branch.GetAllBranchesAsync());
+            User.IsAnyStaff() ? Ok(await _branch.GetAllBranchesAsync()) : Forbid();
 
         [HttpGet("api/company")]
-        [AllowAnonymous]
         public async Task<IActionResult> Companies() =>
-            Ok(await _branch.GetAllCompaniesAsync());
+            User.IsAnyStaff() ? Ok(await _branch.GetAllCompaniesAsync()) : Forbid();
 
         [HttpGet("api/city")]
         [AllowAnonymous]
