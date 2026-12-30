@@ -72,6 +72,31 @@ namespace WorkNest.Infrastructure.Repositories
             }
         }
 
+        public async Task<ServiceSwitchRow?> SetValueAsync(string serviceName, int value, string? updatedBy, CancellationToken ct = default)
+        {
+            try
+            {
+                await using var c = new SqlConnection(_connectionString);
+                await c.OpenAsync(ct);
+                await SetAuditContextAsync(c, updatedBy, ct);
+
+                await using var cmd = new SqlCommand("dbo.WN_ServiceSwitches_SetValue", c)
+                {
+                    CommandType = CommandType.StoredProcedure,
+                    CommandTimeout = CommandTimeoutSeconds
+                };
+                cmd.Parameters.Add("@ServiceName", SqlDbType.NVarChar, 100).Value = serviceName;
+                cmd.Parameters.Add("@SettingValue", SqlDbType.Int).Value = value;
+                cmd.Parameters.Add("@UpdatedBy", SqlDbType.NVarChar, 100).Value = (object?)Truncate(updatedBy, 100) ?? DBNull.Value;
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                return await r.ReadAsync(ct) ? Map(r) : null;
+            }
+            catch (SqlException ex) when (ex.Number is 2812 or 208) // procedure missing: AUD_07 not run
+            {
+                throw new ServiceSwitchesMissingException(ex);
+            }
+        }
+
         /// <summary>
         /// The audit identity for dbo.WN_AuditLog, as DbRepository.Open() sets it from the JWT: AppUserId (the WN_Users row
         /// with this e-mail, when there is one), AppUserEmail and SourceApp = 'WebAPI'. A failure here never blocks the change.
@@ -99,6 +124,7 @@ namespace WorkNest.Infrastructure.Repositories
         {
             ServiceName = Convert.ToString(r["ServiceName"]) ?? string.Empty,
             IsEnabled = r["IsEnabled"] is not DBNull && Convert.ToBoolean(r["IsEnabled"]),
+            SettingValue = HasColumn(r, "SettingValue") && r["SettingValue"] is not DBNull ? Convert.ToInt32(r["SettingValue"]) : null, // AUD_07
             UpdatedBy = r["UpdatedBy"] is DBNull ? null : Convert.ToString(r["UpdatedBy"]),
             // DATETIME2 written with SYSUTCDATETIME(): UTC (JSON "Z").
             UpdatedAt = r["UpdatedAt"] is DBNull ? null : DateTime.SpecifyKind(Convert.ToDateTime(r["UpdatedAt"]), DateTimeKind.Utc)
@@ -106,5 +132,12 @@ namespace WorkNest.Infrastructure.Repositories
 
         private static string? Truncate(string? value, int max) =>
             value == null ? null : value.Length <= max ? value : value[..max];
+
+        private static bool HasColumn(SqlDataReader r, string name)
+        {
+            for (var i = 0; i < r.FieldCount; i++)
+                if (string.Equals(r.GetName(i), name, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
     }
 }

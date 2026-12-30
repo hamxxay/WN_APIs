@@ -488,6 +488,33 @@ namespace WorkNest.API.Controllers
         /// Dashboard "Door access" card: machines online / offline, operations queued for offline machines,
         /// and running bookings that are suspended or on temporary access (location-scoped for admins / sales executives).
         /// </summary>
+        /// <summary>CMS page Unpaid Bill Blocks: people blocked now for unpaid bills (admins: their own locations).</summary>
+        [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin")]
+        [HttpGet("api/access-suspensions/blocked-people")]
+        public async Task<IActionResult> GetBlockedPeople([FromServices] IServiceSwitch switches, [FromServices] IConfiguration config)
+        {
+            var (on, days) = await BlockSwitchAsync(switches, config);
+            return Ok(await _accessSuspension.GetBlockedPeopleAsync(User.IsLocationBoundRole() ? User.GetLocationIds() : null, on, days));
+        }
+
+        /// <summary>CMS page Unpaid Bill Blocks: unpaid invoices past their due date and when each blocks (admins: their own locations).</summary>
+        [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin")]
+        [HttpGet("api/access-suspensions/overdue-invoices")]
+        public async Task<IActionResult> GetOverdueInvoices([FromServices] IServiceSwitch switches, [FromServices] IConfiguration config)
+        {
+            var (on, days) = await BlockSwitchAsync(switches, config);
+            return Ok(await _accessSuspension.GetOverdueInvoicesAsync(User.IsLocationBoundRole() ? User.GetLocationIds() : null, on, days));
+        }
+
+        /// <summary>The block switch as the job sees it: on in the CMS and not off in server settings; and its days.</summary>
+        private static async Task<(bool On, int? Days)> BlockSwitchAsync(IServiceSwitch switches, IConfiguration config)
+        {
+            var name = WorkNest.Application.Services.BackgroundServiceCatalog.ChallanAccessSuspension;
+            var info = WorkNest.Application.Services.BackgroundServiceCatalog.Get(name);
+            var on = info.IsConfigEnabled(config) && await switches.IsEnabledAsync(name);
+            return (on, await switches.GetValueAsync(name));
+        }
+
         [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin,sales_executive,SalesExecutive")]
         [HttpGet("api/access-suspensions/overview")]
         public async Task<IActionResult> GetAccessOverview()

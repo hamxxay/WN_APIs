@@ -5503,6 +5503,42 @@ END";
             return list;
         }
 
+        public async Task<IEnumerable<HikAccessSuspensionChange>> ReleaseAllHikAccessSuspensionsDbAsync()
+        {
+            await using var c = await Open();
+            await using var cmd = SP("dbo.WN_HIK_AccessSuspension_ReleaseAll", c);
+            var list = new List<HikAccessSuspensionChange>();
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync())
+            {
+                var row = ToDict(r);
+                list.Add(new HikAccessSuspensionChange
+                {
+                    SuspensionId = Convert.ToInt32(row["SuspensionId"]),
+                    BookingId = Convert.ToInt32(row["BookingId"]),
+                    ShouldBlock = false
+                });
+            }
+            return list;
+        }
+
+        public Task<List<IDictionary<string, object?>>> GetHikBlockedPeopleDbAsync(IReadOnlyCollection<int>? locationIds) =>
+            ReadLocsListAsync("dbo.WN_HIK_BlockedPeople_List", locationIds);
+
+        public Task<List<IDictionary<string, object?>>> GetHikOverdueInvoicesDbAsync(IReadOnlyCollection<int>? locationIds) =>
+            ReadLocsListAsync("dbo.WN_HIK_OverdueInvoices_List", locationIds);
+
+        private async Task<List<IDictionary<string, object?>>> ReadLocsListAsync(string procedure, IReadOnlyCollection<int>? locationIds)
+        {
+            await using var c = await Open();
+            await using var cmd = SP(procedure, c);
+            cmd.Parameters.Add("@Locs", SqlDbType.VarChar, -1).Value = LocsValue(locationIds);
+            var list = new List<IDictionary<string, object?>>();
+            await using var r = await cmd.ExecuteReaderAsync();
+            while (await r.ReadAsync()) list.Add(ToDict(r));
+            return list;
+        }
+
         public async Task SetHikAccessSuspensionAppliedDbAsync(int suspensionId, bool machinesBlocked)
         {
             await using var c = await Open();

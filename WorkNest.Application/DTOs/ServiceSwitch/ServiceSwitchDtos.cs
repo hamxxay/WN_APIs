@@ -21,6 +21,12 @@ namespace WorkNest.Application.DTOs.ServiceSwitch
         public string? UpdatedBy { get; set; }
         /// <summary>When it was changed last, UTC (JSON "...Z"); null when the service has no row.</summary>
         public DateTime? UpdatedAt { get; set; }
+        /// <summary>The service's number setting (e.g. days before blocking); null = not set or the service has none.</summary>
+        public int? SettingValue { get; set; }
+        /// <summary>What the number means, as the CMS labels it; null = the service has no number setting.</summary>
+        public string? SettingLabel { get; set; }
+        public int? SettingMin { get; set; }
+        public int? SettingMax { get; set; }
     }
 
     /// <summary>A row of dbo.WN_ServiceSwitches (dbo.WN_ServiceSwitches_GetAll / _Set).</summary>
@@ -28,6 +34,8 @@ namespace WorkNest.Application.DTOs.ServiceSwitch
     {
         public string ServiceName { get; set; } = string.Empty;
         public bool IsEnabled { get; set; } = true;
+        /// <summary>AUD_07: the switch's number setting; null = none (or AUD_07 not run).</summary>
+        public int? SettingValue { get; set; }
         public string? UpdatedBy { get; set; }
         /// <summary>UTC (DateTimeKind.Utc).</summary>
         public DateTime? UpdatedAt { get; set; }
@@ -37,5 +45,17 @@ namespace WorkNest.Application.DTOs.ServiceSwitch
     public sealed class ServiceSwitchRequest
     {
         public bool? IsEnabled { get; set; }
+    }
+
+    /// <summary>Body of POST api/admin/services/{name}/value: { "value": 3 }.</summary>
+    public sealed class ServiceSwitchValueRequest
+    {
+        public int? Value { get; set; }
+    }
+
+    /// <summary>A rule of the switches was broken (e.g. a number out of range, or turning on with no number set): HTTP 400 with the message.</summary>
+    public sealed class ServiceSwitchRuleException : Exception
+    {
+        public ServiceSwitchRuleException(string message) : base(message) { }
     }
 }

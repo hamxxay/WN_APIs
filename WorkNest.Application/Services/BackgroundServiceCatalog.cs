@@ -12,8 +12,9 @@ namespace WorkNest.Application.Services
         private readonly Func<IConfiguration, bool> _configEnabled;
 
         public BackgroundServiceInfo(string name, string displayName, string description, string? configKey, bool seedEnabled,
-            Func<IConfiguration, bool> configEnabled)
+            Func<IConfiguration, bool> configEnabled, ServiceSetting? setting = null)
         {
+            Setting = setting;
             Name = name;
             DisplayName = displayName;
             Description = description;
@@ -32,9 +33,18 @@ namespace WorkNest.Application.Services
         /// <summary>The starting value of the switch in SS_01.</summary>
         public bool SeedEnabled { get; }
 
+        /// <summary>A number the super admin sets next to the switch (WN_ServiceSwitches.SettingValue, AUD_07); null = none.</summary>
+        public ServiceSetting? Setting { get; }
+
         /// <summary>The appsettings flag read the way the service itself reads it (true when the service has no flag).</summary>
         public bool IsConfigEnabled(IConfiguration configuration) => _configEnabled(configuration);
     }
+
+    /// <summary>
+    /// A number setting of a switch: its label and allowed range. When a service has one, it cannot be switched on until a
+    /// value is saved (the service has nothing to work with otherwise).
+    /// </summary>
+    public sealed record ServiceSetting(string Label, int Min, int Max);
 
     /// <summary>
     /// The background services with an on/off switch: the one list the switches API, the hosted services and the seed rows
@@ -77,8 +87,9 @@ namespace WorkNest.Application.Services
                 "Every 20 seconds: sends pending announcements and alerts by push notification and e-mail (up to 3 retries).",
                 null, true, _ => true),
             new BackgroundServiceInfo(ChallanAccessSuspension, "Block Face & Fingerprint for Unpaid Bills",
-                "Every 15 minutes: blocks face and fingerprint on the door machines for the customer and every employee on a booking whose invoice is unpaid 3 days after its due date (or approval date, if later), or whose booking challan expired unpaid. Partly paid invoices do not block. Unblocks within 15 minutes of payment. A machine that is offline gets the change when it comes back online. A manual extension is honoured until its date.",
-                "HikAccessSuspension:Enabled", true, c => NotFalse(c["HikAccessSuspension:Enabled"])),
+                "Every 15 minutes: blocks face and fingerprint on the door machines for the customer and every employee on a booking whose invoice is still unpaid the set number of days after its due date (or approval date, if later), or whose booking challan expired unpaid. Partly paid invoices do not block. Unblocks within 15 minutes of payment. A machine that is offline gets the change when it comes back online. A manual extension is honoured until its date. Turning it off unblocks everyone it blocked within about a minute.",
+                "HikAccessSuspension:Enabled", true, c => NotFalse(c["HikAccessSuspension:Enabled"]),
+                new ServiceSetting("Block after this many days past the due date", 1, 30)),
             new BackgroundServiceInfo(BookingAutoConfirm, "Booking Auto-Confirm",
                 "Every 5 minutes: confirms Pending bookings whose first invoice has been paid.",
                 "BookingAutoConfirm:Enabled", true, c => NotFalse(c["BookingAutoConfirm:Enabled"])),

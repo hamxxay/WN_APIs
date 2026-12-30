@@ -12,8 +12,6 @@ namespace WorkNest.Application.Services
     /// </summary>
     public static class CustomerBills
     {
-        /// <summary>WN_HIK_AccessSuspension_Run suspends a booking's door access once an unpaid invoice's due date is more than this many days ago.</summary>
-        public const int SuspensionGraceDays = 3;
 
         /// <summary>Amounts below one rupee are rounding left-overs, not money owed or paid.</summary>
         private const decimal Tolerance = 1m;
@@ -62,8 +60,11 @@ namespace WorkNest.Application.Services
             return d.Equals("Un Paid", StringComparison.OrdinalIgnoreCase) || d.Equals("Challan Expire", StringComparison.OrdinalIgnoreCase);
         }
 
-        /// <summary>First Pakistan day on which door access is suspended if the invoice is still unpaid.</summary>
-        public static DateTime AccessSuspendsOn(DateTime dueOn) => dueOn.Date.AddDays(SuspensionGraceDays + 1);
+        /// <summary>
+        /// First Pakistan day on which door access is suspended if the invoice is still unpaid. graceDays = the days the super
+        /// admin set on the switch (WN_HIK_AccessSuspension_Run blocks once the due date is more than that many days ago).
+        /// </summary>
+        public static DateTime AccessSuspendsOn(DateTime dueOn, int graceDays) => dueOn.Date.AddDays(graceDays + 1);
 
         /// <summary>Paid / Unpaid / Partially paid / Overdue / Cancelled for one invoice, with what is still to pay.</summary>
         public static BillState ClassifyInvoice(int statusId, string? orderStatusDescription, decimal total, decimal withheld,

@@ -310,4 +310,66 @@ namespace WorkNest.Application.DTOs.HikDevice
         /// <summary>Unpaid / Overdue with the due date passed — this is what suspends access.</summary>
         public bool IsOverdue { get; set; }
     }
+
+    /// <summary>CMS page Unpaid Bill Blocks: GET api/access-suspensions/blocked-people.</summary>
+    public class UnpaidBlocksPeopleDto
+    {
+        /// <summary>The block switch is on (and not off in server settings).</summary>
+        public bool SwitchOn { get; set; }
+        /// <summary>Days after the due date before blocking (the switch's setting); null = not set.</summary>
+        public int? GraceDays { get; set; }
+        public List<BlockedPersonDto> Items { get; set; } = new();
+    }
+
+    public class BlockedPersonDto
+    {
+        public int SuspensionId { get; set; }
+        public int BookingId { get; set; }
+        public int BookingDetailId { get; set; }
+        public int PersonId { get; set; }
+        public string? Name { get; set; }
+        /// <summary>Machine ID; null = not enrolled on the machines (nothing to block).</summary>
+        public string? EmployeeNo { get; set; }
+        /// <summary>The customer themselves (their e-mail is the customer's); the others are employees.</summary>
+        public bool IsCustomer { get; set; }
+        public string? Customer { get; set; }
+        public string? Space { get; set; }
+        public string? Location { get; set; }
+        public string? Reason { get; set; }
+        public string? InvoiceNumber { get; set; }
+        public string? BlockedSince { get; set; }
+        /// <summary>The block has been sent to the machines (or queued for an offline one).</summary>
+        public bool MachinesBlocked { get; set; }
+        /// <summary>Temporary access (manual extension) until this date; null = none.</summary>
+        public string? TemporaryAccessUntil { get; set; }
+    }
+
+    /// <summary>CMS page Unpaid Bill Blocks: GET api/access-suspensions/overdue-invoices.</summary>
+    public class UnpaidBlocksInvoicesDto
+    {
+        public bool SwitchOn { get; set; }
+        public int? GraceDays { get; set; }
+        public List<OverdueInvoiceDto> Items { get; set; } = new();
+    }
+
+    public class OverdueInvoiceDto
+    {
+        public int InvoiceId { get; set; }
+        public string? InvoiceNumber { get; set; }
+        public int BookingId { get; set; }
+        public string? Customer { get; set; }
+        public string? Space { get; set; }
+        public string? Location { get; set; }
+        public string? DueOn { get; set; }
+        public int DaysOverdue { get; set; }
+        public decimal GrandTotal { get; set; }
+        public decimal PaidTotal { get; set; }
+        public decimal BalanceDue { get; set; }
+        /// <summary>blocked | blocks-on | next-check | partly-paid | awaiting-approval | switch-off | days-not-set</summary>
+        public string BlockState { get; set; } = "";
+        /// <summary>Plain words for <see cref="BlockState"/>, e.g. "Blocked since 12 Oct 2026" or "Blocks on 5 Jan 2027".</summary>
+        public string BlockLabel { get; set; } = "";
+        public string? BlockedSince { get; set; }
+        public string? BlocksOn { get; set; }
+    }
 }

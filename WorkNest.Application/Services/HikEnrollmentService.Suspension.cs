@@ -12,9 +12,14 @@ namespace WorkNest.Application.Services
     /// </summary>
     public partial class HikEnrollmentService : IHikAccessSuspensionService
     {
-        public async Task<int> RunAccessSuspensionCycleAsync(CancellationToken cancellationToken = default)
+        public async Task<int> RunAccessSuspensionCycleAsync(CancellationToken cancellationToken = default) =>
+            await ApplySuspensionChangesAsync((await _db.RunHikAccessSuspensionDbAsync(_clock.Today)).ToList(), cancellationToken);
+
+        public async Task<int> ReleaseAllAccessSuspensionsAsync(CancellationToken cancellationToken = default) =>
+            await ApplySuspensionChangesAsync((await _db.ReleaseAllHikAccessSuspensionsDbAsync()).ToList(), cancellationToken);
+
+        private async Task<int> ApplySuspensionChangesAsync(List<HikAccessSuspensionChange> changes, CancellationToken cancellationToken)
         {
-            var changes = (await _db.RunHikAccessSuspensionDbAsync(_clock.Today)).ToList();
             var applied = 0;
 
             foreach (var change in changes)
@@ -40,6 +45,80 @@ namespace WorkNest.Application.Services
                 }
             }
             return applied;
+        }
+
+        public async Task<UnpaidBlocksPeopleDto> GetBlockedPeopleAsync(IReadOnlyCollection<int>? locationIds, bool switchOn, int? graceDays)
+        {
+            var rows = await _db.GetHikBlockedPeopleDbAsync(locationIds);
+            return new UnpaidBlocksPeopleDto
+            {
+                SwitchOn = switchOn,
+                GraceDays = graceDays,
+                Items = rows.Select(r => new BlockedPersonDto
+                {
+                    SuspensionId = Convert.ToInt32(r["SuspensionId"]),
+                    BookingId = Convert.ToInt32(r["BookingId"]),
+                    BookingDetailId = Convert.ToInt32(r["BookingDetailId"]),
+                    PersonId = Convert.ToInt32(r["PersonId"]),
+                    Name = Convert.ToString(r["PersonName"]),
+                    EmployeeNo = r["EmployeeNo"] == null ? null : Convert.ToString(r["EmployeeNo"]),
+                    IsCustomer = r.TryGetValue("IsCustomer", out var ic) && ic != null && Convert.ToInt32(ic) == 1,
+                    Customer = Convert.ToString(r["Customer"]),
+                    Space = Convert.ToString(r["SpaceName"]),
+                    Location = Convert.ToString(r["LocationName"]),
+                    Reason = Convert.ToString(r["Reason"]),
+                    InvoiceNumber = r["InvoiceNumber"] == null ? null : Convert.ToString(r["InvoiceNumber"]),
+                    BlockedSince = (r["SuspendedAt"] as DateTime?)?.ToString("yyyy-MM-ddTHH:mm:ss"),
+                    MachinesBlocked = r["MachinesBlocked"] != null && Convert.ToBoolean(r["MachinesBlocked"]),
+                    TemporaryAccessUntil = r["OverrideUntil"] is DateTime ou && ou.Date >= _clock.Today ? ou.ToString("yyyy-MM-dd") : null
+                }).ToList()
+            };
+        }
+
+        public async Task<UnpaidBlocksInvoicesDto> GetOverdueInvoicesAsync(IReadOnlyCollection<int>? locationIds, bool switchOn, int? graceDays)
+        {
+            var today = _clock.Today;
+            var rows = await _db.GetHikOverdueInvoicesDbAsync(locationIds);
+            var items = new List<OverdueInvoiceDto>();
+            foreach (var r in rows)
+            {
+                var dueOn = Convert.ToDateTime(r["DueOn"]).Date;
+                var approvedAt = (r["ApprovedAt"] as DateTime?)?.Date;
+                var blockedSince = r["BlockedSince"] as DateTime?;
+                var item = new OverdueInvoiceDto
+                {
+                    InvoiceId = Convert.ToInt32(r["InvoiceId"]),
+                    InvoiceNumber = Convert.ToString(r["InvoiceNumber"]),
+                    BookingId = Convert.ToInt32(r["BookingId"]),
+                    Customer = Convert.ToString(r["Customer"]),
+                    Space = Convert.ToString(r["SpaceName"]),
+                    Location = Convert.ToString(r["LocationName"]),
+                    DueOn = dueOn.ToString("yyyy-MM-dd"),
+                    DaysOverdue = (today - dueOn).Days,
+                    GrandTotal = r["GrandTotal"] == null ? 0m : Math.Round(Convert.ToDecimal(r["GrandTotal"]), 2),
+                    PaidTotal = r["PaidTotal"] == null ? 0m : Math.Round(Convert.ToDecimal(r["PaidTotal"]), 2),
+                    BalanceDue = r["BalanceDue"] == null ? 0m : Math.Round(Convert.ToDecimal(r["BalanceDue"]), 2),
+                    BlockedSince = blockedSince?.ToString("yyyy-MM-ddTHH:mm:ss")
+                };
+                // Same order of rules as WN_HIK_AccessSuspension_Run decides them.
+                if (blockedSince.HasValue) { item.BlockState = "blocked"; item.BlockLabel = $"Blocked since {blockedSince:d MMM yyyy}"; }
+                else if (!switchOn) { item.BlockState = "switch-off"; item.BlockLabel = "Not blocked: the block switch is off"; }
+                else if (string.Equals(Convert.ToString(r["ApprovalStatus"]), "PendingApproval", StringComparison.OrdinalIgnoreCase))
+                { item.BlockState = "awaiting-approval"; item.BlockLabel = "Not blocked: invoice waiting for approval"; }
+                else if (r["PartlyPaid"] != null && Convert.ToInt32(r["PartlyPaid"]) == 1)
+                { item.BlockState = "partly-paid"; item.BlockLabel = "Not blocked: partly paid"; }
+                else if (!graceDays.HasValue) { item.BlockState = "days-not-set"; item.BlockLabel = "Not blocked: days not set"; }
+                else
+                {
+                    var from = approvedAt.HasValue && approvedAt.Value > dueOn ? approvedAt.Value : dueOn;
+                    var on = CustomerBills.AccessSuspendsOn(from, graceDays.Value);
+                    item.BlocksOn = on.ToString("yyyy-MM-dd");
+                    if (on > today) { item.BlockState = "blocks-on"; item.BlockLabel = $"Blocks on {on:d MMM yyyy}"; }
+                    else { item.BlockState = "next-check"; item.BlockLabel = "Blocks at the next check (within 15 minutes)"; }
+                }
+                items.Add(item);
+            }
+            return new UnpaidBlocksInvoicesDto { SwitchOn = switchOn, GraceDays = graceDays, Items = items };
         }
 
         public async Task<HikAccessSuspensionDto> GetAccessSuspensionAsync(int bookingDetailId)

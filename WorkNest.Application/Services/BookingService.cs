@@ -22,9 +22,10 @@ namespace WorkNest.Application.Services
         private readonly IBookingRoomsRepository? _rooms;   // several-room bookings (MRQ_03 to MRQ_14); null = every booking is single-room
         private readonly IBookingScheduleService? _schedules;   // a several-room booking's first billing period (the confirmation's figures)
         private readonly WorkNest.Application.Services.CombinedInvoices.ICombinedInvoiceForecaster? _combined;   // combined invoices (CMB 3.1)
+        private readonly IServiceSwitch? _switches;   // the face and fingerprint block switch: on/off and its days (AUD_07)
         public BookingService(IDbRepository db, IEmailService email, IPdfService pdf, IOrderStatusService orderStatus, IBusinessClock clock, IOffersRepository? offers = null,
             IBookingEndRepository? ends = null, IBookingRoomsRepository? rooms = null, IBookingScheduleService? schedules = null,
-            WorkNest.Application.Services.CombinedInvoices.ICombinedInvoiceForecaster? combined = null) { _combined = combined; _schedules = schedules; _db = db; _email = email; _pdf = pdf; _orderStatus = orderStatus; _clock = clock; _offers = offers; _ends = ends; _rooms = rooms; }
+            WorkNest.Application.Services.CombinedInvoices.ICombinedInvoiceForecaster? combined = null, IServiceSwitch? switches = null) { _switches = switches; _combined = combined; _schedules = schedules; _db = db; _email = email; _pdf = pdf; _orderStatus = orderStatus; _clock = clock; _offers = offers; _ends = ends; _rooms = rooms; }
 
         /// <summary>The offer snapshot of these bookings (empty when there is none, the script has not run, or offers are not wired).</summary>
         private async Task<IReadOnlyDictionary<int, OfferSnapshot>> OfferSnapshotsOfAsync(IEnumerable<int> bookingIds)
@@ -216,6 +217,10 @@ namespace WorkNest.Application.Services
         public async Task<MyBillsDto> GetMyBillsAsync(string userEmail)
         {
             var today = _clock.Today;
+            // "Access suspends on" only when blocking is on and its days are set (the same row WN_HIK_AccessSuspension_Run reads).
+            int? graceDays = null;
+            if (_switches != null && await _switches.IsEnabledAsync(BackgroundServiceCatalog.ChallanAccessSuspension))
+                graceDays = await _switches.GetValueAsync(BackgroundServiceCatalog.ChallanAccessSuspension);
             var now = _clock.Now;
             var invoiceRows = await _db.GetMyInvoicesDbAsync(userEmail);
             var (bookingRows, suspensions) = await GetMyBookingRowsAsync(userEmail, withRooms: false);
@@ -243,10 +248,10 @@ namespace WorkNest.Application.Services
                 if (onInvoice != null && !suspendedNow)
                     suspendedNow = onInvoice.Any(b => suspensions.TryGetValue(b.BookingId, out var bs) && bs.InvoiceId == invoiceId);
                 DateTime? suspendsOn = null;
-                if (!closed && !suspendedNow && bookingId.HasValue && dueOn.HasValue && state.Balance >= 1m
+                if (graceDays.HasValue && !closed && !suspendedNow && bookingId.HasValue && dueOn.HasValue && state.Balance >= 1m
                     && CustomerBills.CountsForSuspension(statusId, statusDescription))
                 {
-                    var on = CustomerBills.AccessSuspendsOn(dueOn.Value);
+                    var on = CustomerBills.AccessSuspendsOn(dueOn.Value, graceDays.Value);
                     if (on > today) suspendsOn = on;
                 }
 

@@ -27,6 +27,12 @@ namespace WorkNest.Application.Interfaces
         /// without a row). Throws <see cref="ServiceSwitchesMissingException"/> before SS_01.
         /// </summary>
         Task<IReadOnlyList<ServiceSwitchState>> ListAsync(CancellationToken ct = default);
+
+        /// <summary>Saves a switch's number setting; throws <see cref="ServiceSwitchRuleException"/> when it is out of range. Null = unknown service.</summary>
+        Task<ServiceSwitchState?> SetValueAsync(string name, int value, string? user, CancellationToken ct = default);
+
+        /// <summary>A switch's number setting (cached like the switches); null = not set or unreadable.</summary>
+        Task<int?> GetValueAsync(string name, CancellationToken ct = default);
     }
 
     /// <summary>
@@ -43,6 +49,8 @@ namespace WorkNest.Application.Interfaces
         /// with that name. <paramref name="updatedBy"/> is also the audit e-mail (SESSION_CONTEXT, like DbRepository).
         /// </summary>
         Task<ServiceSwitchRow?> SetAsync(string serviceName, bool isEnabled, string? updatedBy, CancellationToken ct = default);
+
+        Task<ServiceSwitchRow?> SetValueAsync(string serviceName, int value, string? updatedBy, CancellationToken ct = default);
     }
 
     /// <summary>The database update SS_01_service_switches has not run: no table / procedures.</summary>

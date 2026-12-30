@@ -549,6 +549,12 @@ namespace WorkNest.Application.Interfaces
 
         // --- Hikvision challan-based access suspension (WN_HIK_AccessSuspension_* SPs) ---
         Task<IEnumerable<WorkNest.Application.DTOs.HikDevice.HikAccessSuspensionChange>> RunHikAccessSuspensionDbAsync(DateTime? today = null);
+        /// <summary>AUD_07: switch off: closes every open block and lists the bookings whose machines are still blocked.</summary>
+        Task<IEnumerable<WorkNest.Application.DTOs.HikDevice.HikAccessSuspensionChange>> ReleaseAllHikAccessSuspensionsDbAsync();
+        /// <summary>AUD_07 (read-only): people on bookings with an open unpaid-bill block; null = all locations.</summary>
+        Task<List<IDictionary<string, object?>>> GetHikBlockedPeopleDbAsync(IReadOnlyCollection<int>? locationIds);
+        /// <summary>AUD_07 (read-only): unpaid invoices past their due date; null = all locations.</summary>
+        Task<List<IDictionary<string, object?>>> GetHikOverdueInvoicesDbAsync(IReadOnlyCollection<int>? locationIds);
         Task SetHikAccessSuspensionAppliedDbAsync(int suspensionId, bool machinesBlocked);
         Task<IDictionary<string, object?>?> GetHikAccessSuspensionByBookingDetailDbAsync(int bookingDetailId);
         /// <summary>Door access card; <paramref name="locationIds"/> limits the suspended bookings to those locations (null = all).</summary>

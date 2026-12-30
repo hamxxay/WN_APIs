@@ -43,7 +43,7 @@ namespace WorkNest.Application.Services
             try
             {
                 var switches = await GetSwitchesAsync(ct);
-                return !switches.TryGetValue(name, out var on) || on; // no row = on
+                return !switches.TryGetValue(name, out var row) || row.IsEnabled; // no row = on
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -62,6 +62,15 @@ namespace WorkNest.Application.Services
             var info = BackgroundServiceCatalog.Find(name);
             if (info == null) return null;
 
+            // A service with a number setting has nothing to work with until the number is saved.
+            if (enabled && info.Setting != null)
+            {
+                var current = (await _repository.GetAllAsync(ct))
+                    .FirstOrDefault(r => string.Equals(r.ServiceName, info.Name, StringComparison.OrdinalIgnoreCase));
+                if (current?.SettingValue == null)
+                    throw new ServiceSwitchRuleException($"Enter \"{info.Setting.Label}\" ({info.Setting.Min}-{info.Setting.Max}) and save it before turning {info.DisplayName} on.");
+            }
+
             ServiceSwitchRow? row;
             try
             {
@@ -78,6 +87,49 @@ namespace WorkNest.Application.Services
             return ToState(info, row);
         }
 
+        public async Task<ServiceSwitchState?> SetValueAsync(string name, int value, string? user, CancellationToken ct = default)
+        {
+            var info = BackgroundServiceCatalog.Find(name);
+            if (info == null) return null;
+            if (info.Setting == null)
+                throw new ServiceSwitchRuleException($"{info.DisplayName} has no number setting.");
+            if (value < info.Setting.Min || value > info.Setting.Max)
+                throw new ServiceSwitchRuleException($"\"{info.Setting.Label}\" must be between {info.Setting.Min} and {info.Setting.Max}.");
+
+            ServiceSwitchRow? row;
+            try
+            {
+                row = await _repository.SetValueAsync(info.Name, value, string.IsNullOrWhiteSpace(user) ? null : user.Trim(), ct);
+            }
+            finally
+            {
+                Interlocked.Increment(ref _version);
+                _cache.Remove(CacheKey);
+            }
+            if (row == null) return null;
+
+            _logger.LogInformation("Service switch: {Service} setting \"{Label}\" set to {Value} by {User}.", info.DisplayName, info.Setting.Label, value, user ?? "unknown");
+            return ToState(info, row);
+        }
+
+        public async Task<int?> GetValueAsync(string name, CancellationToken ct = default)
+        {
+            try
+            {
+                var switches = await GetSwitchesAsync(ct);
+                return switches.TryGetValue(name, out var row) ? row.SettingValue : null;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                WarnThrottled(ex);
+                return null;
+            }
+        }
+
         public async Task<IReadOnlyList<ServiceSwitchState>> ListAsync(CancellationToken ct = default)
         {
             var version = Interlocked.Read(ref _version);
@@ -91,9 +143,9 @@ namespace WorkNest.Application.Services
                 .ToList();
         }
 
-        private async Task<IReadOnlyDictionary<string, bool>> GetSwitchesAsync(CancellationToken ct)
+        private async Task<IReadOnlyDictionary<string, ServiceSwitchRow>> GetSwitchesAsync(CancellationToken ct)
         {
-            if (_cache.TryGetValue(CacheKey, out IReadOnlyDictionary<string, bool>? cached) && cached != null)
+            if (_cache.TryGetValue(CacheKey, out IReadOnlyDictionary<string, ServiceSwitchRow>? cached) && cached != null)
                 return cached;
             var version = Interlocked.Read(ref _version);
             var map = ToMap(await _repository.GetAllAsync(ct));
@@ -101,17 +153,17 @@ namespace WorkNest.Application.Services
             return map;
         }
 
-        private void CacheIfCurrent(IReadOnlyDictionary<string, bool> map, long versionBeforeRead)
+        private void CacheIfCurrent(IReadOnlyDictionary<string, ServiceSwitchRow> map, long versionBeforeRead)
         {
             if (Interlocked.Read(ref _version) == versionBeforeRead)
                 _cache.Set(CacheKey, map, CacheFor);
         }
 
-        private static IReadOnlyDictionary<string, bool> ToMap(IEnumerable<ServiceSwitchRow> rows)
+        private static IReadOnlyDictionary<string, ServiceSwitchRow> ToMap(IEnumerable<ServiceSwitchRow> rows)
         {
-            var map = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            var map = new Dictionary<string, ServiceSwitchRow>(StringComparer.OrdinalIgnoreCase);
             foreach (var r in rows)
-                if (!string.IsNullOrWhiteSpace(r.ServiceName)) map[r.ServiceName.Trim()] = r.IsEnabled;
+                if (!string.IsNullOrWhiteSpace(r.ServiceName)) map[r.ServiceName.Trim()] = r;
             return map;
         }
 
@@ -124,7 +176,11 @@ namespace WorkNest.Application.Services
             ConfigKey = info.ConfigKey,
             ConfigEnabled = info.IsConfigEnabled(_configuration),
             UpdatedBy = row?.UpdatedBy,
-            UpdatedAt = row?.UpdatedAt
+            UpdatedAt = row?.UpdatedAt,
+            SettingValue = info.Setting != null ? row?.SettingValue : null,
+            SettingLabel = info.Setting?.Label,
+            SettingMin = info.Setting?.Min,
+            SettingMax = info.Setting?.Max
         };
 
         private void WarnThrottled(Exception ex)

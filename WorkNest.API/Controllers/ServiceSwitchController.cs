@@ -70,6 +70,39 @@ namespace WorkNest.API.Controllers
             {
                 return DatabaseUpdateNeeded();
             }
+            catch (ServiceSwitchRuleException ex)
+            {
+                return BadRequest(ApiResponse.Fail(ex.Message));
+            }
+        }
+
+        /// <summary>{ "value": 3 } saves the service's number setting (e.g. days before blocking); answers the service as the list shows it.</summary>
+        [HttpPost("{name}/value")]
+        [Authorize(Roles = SuperAdminRoles)]
+        public async Task<IActionResult> SetValue(string name,
+            [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ServiceSwitchValueRequest? request, CancellationToken ct)
+        {
+            var info = BackgroundServiceCatalog.Find(name);
+            if (info == null)
+                return NotFound(ApiResponse.Fail(UnknownServiceMessage));
+            if (request?.Value is not int value)
+                return BadRequest(ApiResponse.Fail("Send value: a whole number."));
+
+            try
+            {
+                var item = await _switches.SetValueAsync(info.Name, value, User.GetEmail() ?? User.Identity?.Name, ct);
+                if (item == null)
+                    return NotFound(ApiResponse.Fail(UnknownServiceMessage));
+                return Ok(ApiResponse.Ok(item, $"{info.DisplayName}: {info.Setting!.Label.ToLowerInvariant()} set to {value}."));
+            }
+            catch (ServiceSwitchesMissingException)
+            {
+                return DatabaseUpdateNeeded();
+            }
+            catch (ServiceSwitchRuleException ex)
+            {
+                return BadRequest(ApiResponse.Fail(ex.Message));
+            }
         }
 
         private IActionResult DatabaseUpdateNeeded() =>
