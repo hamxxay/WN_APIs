@@ -776,10 +776,12 @@ namespace WorkNest.Application.Services
         {
             var code = (deviceCode ?? "").Trim();
             if (code.Length == 0) return false;
-            if (string.Equals(code, (spaceCode ?? "").Trim(), StringComparison.OrdinalIgnoreCase)) return true;
 
-            // A shared space has no room machine of its own: "Shared Space 2" must not match the machine with Code "2" (Conference Room).
+            // A shared space has no room machine of its own. Checked first: "Shared Space 1" has space code "1", the same as
+            // the Code of the Meeting Room 1 machine, and must not get that room's door.
             if (IsSharedName(spaceCode) || IsSharedName(spaceName)) return false;
+
+            if (string.Equals(code, (spaceCode ?? "").Trim(), StringComparison.OrdinalIgnoreCase)) return true;
 
             var codeNumber = System.Text.RegularExpressions.Regex.Match(code, @"\d+").Value.TrimStart('0');
             if (codeNumber.Length == 0) return false;
