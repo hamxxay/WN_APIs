@@ -180,7 +180,8 @@ namespace WorkNest.Application.Services
                 NewSeats = Math.Max(1, ts.Capacity), ListPerSeatPrice = ts.ListPerSeatPrice ?? 0m,
                 SecurityDepositMonths = months, TaxPercent = view.TaxPercent, SupportRate = view.SupportRate,
                 DiscountCapPercent = ts.OfferingTypeDiscountCap,
-                FullFirstMonth = true   // TRF_04: the old booking ends, so the days before the effective date get their own row
+                FullFirstMonth = true,   // TRF_04: the old booking ends, so the days before the effective date get their own row
+                OfferType = view.OfferType, OfferValue = view.OfferValue
             };
             var result = TransferPlanCalculator.Calculate(input, req);
             var plan = result.Plan;

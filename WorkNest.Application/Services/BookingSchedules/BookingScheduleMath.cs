@@ -36,6 +36,8 @@ namespace WorkNest.Application.Services.BookingSchedules
         /// <summary>Deposit of the first invoice (only used while nothing has been invoiced yet).</summary>
         public decimal InitialDeposit { get; set; }
         public IReadOnlyList<InvoicedPeriod> Invoiced { get; set; } = Array.Empty<InvoicedPeriod>();
+        /// <summary>The booking's offer (OFFER_02): the projected rows it applies to get their offer part. Null = none.</summary>
+        public WorkNest.Application.Helpers.RentSchedule.ScheduleOffer? Offer { get; set; }
     }
 
     /// <summary>What one invoice made from rows contains (sums of the rows).</summary>
@@ -116,7 +118,8 @@ namespace WorkNest.Application.Services.BookingSchedules
                 : Round2(Math.Min(v, row.MonthlyRent));
             // OFFER_02: the row's offer part stays as it is (never typed); with it the discounts never take the rent below 0 - the MANUAL part is cut first.
             decimal offer = Math.Max(0m, row.OfferDiscount ?? 0m);
-            if (offer > 0m) (discount, offer) = OfferPricing.ClampDiscounts(row.MonthlyRent, discount, offer);
+            // Clamped to the ROOM rent: with an offer the service charge is always billed whole (its tax is charged on it).
+            if (offer > 0m) (discount, offer) = OfferPricing.ClampDiscounts(roomRent, discount, offer);
             row.DiscountType = type;
             row.RoomRent = roomRent;
             row.DiscountAmount = discount;
@@ -425,6 +428,11 @@ namespace WorkNest.Application.Services.BookingSchedules
                 MonthlyRent = rent, ServiceCharge = service, DiscountType = Amount, DiscountValue = discount,
                 Label = Label(start, end)
             };
+            if (p.Offer != null && p.Offer.AppliesTo(end.Date))
+            {
+                decimal o = OfferPricing.RowOfferDiscount(p.Offer.Type, p.Offer.Value, Math.Max(0m, rent - service), fraction);
+                if (o > 0m) row.OfferDiscount = o;
+            }
             Recompute(row, p.TaxPercent);
             return row;
         }

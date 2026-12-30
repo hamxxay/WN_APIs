@@ -79,6 +79,9 @@ namespace WorkNest.Application.DTOs.RentSchedule
         public int Seats { get; set; }
         public decimal PerSeatPrice { get; set; }
         public decimal DefaultSecurityDeposit { get; set; }
+        /// <summary>The booking's offer snapshot type (PERCENT / FIXED) and value; null without an offer. Used to carry the offer onto a transfer's new rows.</summary>
+        public string? OfferType { get; set; }
+        public decimal? OfferValue { get; set; }
     }
 
     public class BookingSchedulePendingChange

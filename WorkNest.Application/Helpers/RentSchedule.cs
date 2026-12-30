@@ -210,7 +210,7 @@ namespace WorkNest.Application.Helpers
                 decimal o = Services.OfferPricing.RowOfferDiscount(offer.Type, offer.Value, roomRent, fraction);
                 if (o > 0m)
                 {
-                    (discount, o) = Services.OfferPricing.ClampDiscounts(monthly, discount, o);
+                    (discount, o) = Services.OfferPricing.ClampDiscounts(roomRent, discount, o);   // never into the service charge, which is taxed
                     offerDiscount = o;
                 }
             }

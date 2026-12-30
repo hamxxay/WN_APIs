@@ -82,7 +82,12 @@ namespace WorkNest.Application.Services.BookingSchedules
                 DiscountPercentage = info.DiscountPercentage, DiscountAmount = info.DiscountAmount,
                 BillingPeriodMonths = info.BillingPeriodMonths,
                 InitialDeposit = info.SecurityDepositRequired > 0 ? info.SecurityDepositRequired : info.ResolvedSecurityDeposit,
-                Invoiced = invoiced
+                Invoiced = invoiced,
+                // The booking's own offer snapshot (a booking made in the CMS, or an older booking stored before a combined invoice):
+                // without it the stored table, and every invoice made from it, would bill full price.
+                Offer = info.Offer is { HasOffer: true } o && (o.OfferDiscountValue ?? 0m) > 0m
+                    ? RentSchedule.ScheduleOffer.From(o.OfferDiscountType, o.OfferDiscountValue ?? 0m, o.OfferApplyTo, info.StartOn.Value, info.BillingPeriodMonths)
+                    : null
             });
             return new Loaded(info, false, rows);
         }
@@ -108,7 +113,9 @@ namespace WorkNest.Application.Services.BookingSchedules
                 Totals = BookingScheduleMath.Totals(l.Rows),
                 TaxPercent = l.Info.TaxPercent, SupportRate = l.Info.SupportRate, Seats = seats,
                 PerSeatPrice = BookingScheduleMath.Round2(monthly / seats),
-                DefaultSecurityDeposit = l.Info.SecurityDepositRequired > 0 ? l.Info.SecurityDepositRequired : l.Info.ResolvedSecurityDeposit
+                DefaultSecurityDeposit = l.Info.SecurityDepositRequired > 0 ? l.Info.SecurityDepositRequired : l.Info.ResolvedSecurityDeposit,
+                OfferType = l.Info.Offer is { HasOffer: true } o ? o.OfferDiscountType : null,
+                OfferValue = l.Info.Offer is { HasOffer: true } ov ? ov.OfferDiscountValue : null
             };
         }
 

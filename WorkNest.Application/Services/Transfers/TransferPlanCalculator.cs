@@ -29,6 +29,9 @@ namespace WorkNest.Application.Services.Transfers
         /// figures (old space), then the rest at the new rent. Off for a room transfer: the old room keeps those days on its own months.
         /// </summary>
         public bool FullFirstMonth { get; set; }
+        /// <summary>The booking's offer (type PERCENT / FIXED and value); null = none. A new-room row of a month the old row had an offer part on gets it too.</summary>
+        public string? OfferType { get; set; }
+        public decimal? OfferValue { get; set; }
     }
 
     /// <summary>The plan plus what executing it passes to WN_Booking_TransferSpace.</summary>
@@ -151,6 +154,16 @@ namespace WorkNest.Application.Services.Transfers
                     DiscountValue = type == BookingScheduleMath.Percentage ? old.DiscountValue : R2(old.DiscountValue * p),
                     Label = BookingScheduleMath.Label(start, end)
                 };
+                // The offer stays with the customer: a month that had an offer part keeps one, worked out on the NEW room rent
+                // (PERCENT) or the month's share of the fixed amount (FIXED). Without the offer's terms, the old part is scaled.
+                if (old.OfferDiscount is > 0m)
+                {
+                    decimal newRoom = Math.Max(0m, rent - sc);
+                    decimal o = input.OfferValue is > 0m
+                        ? OfferPricing.RowOfferDiscount(input.OfferType, input.OfferValue.Value, newRoom, fraction)
+                        : Math.Min(newRoom, R2(old.OfferDiscount.Value * p));
+                    if (o > 0m) row.OfferDiscount = o;
+                }
                 BookingScheduleMath.Recompute(row, input.TaxPercent);
                 if (old.Locked)
                 {
@@ -320,7 +333,10 @@ namespace WorkNest.Application.Services.Transfers
                 periodStart = r.PeriodStart.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
                 periodEnd = r.PeriodEnd.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
                 monthFraction = r.MonthFraction, monthlyRent = r.MonthlyRent, serviceCharge = r.ServiceCharge, roomRent = r.RoomRent,
-                discountType = r.DiscountType, discountValue = r.DiscountValue, discountAmount = r.DiscountAmount,
+                // The schedule JSON has no offer column: an offer part goes in as an amount discount, so the transferred months bill it.
+                discountType = (r.OfferDiscount ?? 0m) > 0m ? BookingScheduleMath.Amount : r.DiscountType,
+                discountValue = (r.OfferDiscount ?? 0m) > 0m ? r.DiscountAmount + r.OfferDiscount!.Value : r.DiscountValue,
+                discountAmount = r.DiscountAmount + (r.OfferDiscount ?? 0m),
                 rentAfterDiscount = r.RentAfterDiscount, tax = r.Tax, securityDeposit = r.SecurityDeposit, total = r.Total,
                 paidRent = r.PaidRent, paidServiceCharge = r.PaidServiceCharge, paidTax = r.PaidTax, transferSettled = r.TransferSettled
             });
