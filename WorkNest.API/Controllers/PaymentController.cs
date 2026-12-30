@@ -54,15 +54,18 @@ namespace WorkNest.API.Controllers
         /// Identity comes only from the JWT email claim (the x-user-email header is no longer trusted).
         /// Customers may only pay for their own booking; staff may act on any booking.
         /// </summary>
-        private async Task<(string? Email, IActionResult? Error)> ResolveCallerForBookingAsync(int? bookingId)
+        private async Task<(string? Email, IActionResult? Error)> ResolveCallerForBookingAsync(int bookingId)
         {
             var email = User.GetEmail();
             if (string.IsNullOrWhiteSpace(email))
                 return (null, Unauthorized(new { isSuccessful = false, message = "Sign in required." }));
-            if (bookingId is > 0 && !User.IsStaff() && !await _db.IsBookingOwnedByDbAsync(bookingId.Value, email))
+            // No real booking has id 0 or below; such an id used to skip the owner check and reach invoices without a booking.
+            if (bookingId <= 0)
                 return (null, NotFound(new { isSuccessful = false, message = "Booking not found." }));
-            // The booking id is in the body, where RecordScope can't see it: staff stay within their locations.
-            if (bookingId is > 0 && User.IsStaff() && !await RecordScopeAttribute.AllowsAsync(HttpContext, RecordKind.Booking, bookingId.Value.ToString()))
+            if (!User.IsStaff() && !await _db.IsBookingOwnedByDbAsync(bookingId, email))
+                return (null, NotFound(new { isSuccessful = false, message = "Booking not found." }));
+            // Staff stay within their locations.
+            if (User.IsStaff() && !await RecordScopeAttribute.AllowsAsync(HttpContext, RecordKind.Booking, bookingId.ToString()))
                 return (null, NotFound(new { isSuccessful = false, message = "Booking not found." }));
             return (email, null);
         }
