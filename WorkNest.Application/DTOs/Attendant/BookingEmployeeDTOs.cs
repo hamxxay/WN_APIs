@@ -114,6 +114,8 @@ namespace WorkNest.Application.DTOs.Attendant
         public string Name { get; set; } = string.Empty;
         public string Email { get; set; } = string.Empty;
         public string Cnic { get; set; } = string.Empty;
+        /// <summary>The customer record's phone; the page shows it when the owner's access profile has none.</summary>
+        public string Phone { get; set; } = string.Empty;
         public BookingEmployeeAccessDto Access { get; set; } = new();
     }
 

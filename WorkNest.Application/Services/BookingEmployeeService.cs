@@ -459,10 +459,19 @@ namespace WorkNest.Application.Services
             Name = o.Name,
             Email = o.Email,
             Cnic = FormatId(null, o.Cnic),
+            Phone = await CustomerPhoneAsync(o.CustomerId),
             Access = string.IsNullOrWhiteSpace(o.MachineId)
                 ? new BookingEmployeeAccessDto()
                 : CredentialsOn(HikEnrollmentService.ParseRosters(await _db.GetHikDevCacheSnapshotsDbAsync()), o.MachineId)
         };
+
+        /// <summary>The customer record's phone, or "" when there is none.</summary>
+        private async Task<string> CustomerPhoneAsync(int customerId)
+        {
+            if (customerId <= 0) return string.Empty;
+            var c = await _db.GetCustomerByIdOrGuidDbAsync(customerId.ToString());
+            return c != null && c.TryGetValue("PhoneNumber", out var v) ? v?.ToString()?.Trim() ?? string.Empty : string.Empty;
+        }
 
         /// <summary>The device's plain wording for the customer (the "no finger in time" case in particular).</summary>
         internal static string EnrollErrorText(string? error, string type)

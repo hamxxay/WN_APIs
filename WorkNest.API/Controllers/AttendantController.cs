@@ -152,6 +152,8 @@ namespace WorkNest.API.Controllers
                 IdType = "CNIC", IdNumber = owner.Cnic, Synthetic = true
             };
             row.IsOwner = true;
+            // The access profile copies the customer's phone only when it is made: show the customer record's when it has none.
+            if (string.IsNullOrWhiteSpace(row.Phone)) row.Phone = owner.Phone;
             row.Fingerprint = owner.Access.Fingerprint;
             row.Face = owner.Access.Face;
             people.Insert(0, row);
