@@ -8,9 +8,11 @@ using WorkNest.Application.Services;
 namespace WorkNest.API.Services
 {
     /// <summary>
-    /// Background service that runs every hour: when a booking's challan is unpaid and its due date has
-    /// passed, door access for that booking is suspended on the Hikvision machines (room + Entrance)
-    /// until the challan is Paid. Manual extensions are honoured until their date.
+    /// Background service that runs every 15 minutes: WN_HIK_AccessSuspension_Run picks bookings with an invoice
+    /// unpaid 3 days past its due date (or an expired unpaid booking challan); face and fingerprint for everyone
+    /// on the booking are blocked on the Hikvision machines (room + Entrance) until it is paid, then unblocked on
+    /// the next run. An offline machine gets the change from the pending-op queue (HikSyncService replays it when
+    /// the machine is back). Manual extensions are honoured until their date.
     /// Disable with "HikAccessSuspension:Enabled": false in appsettings.
     /// </summary>
     public class ChallanAccessSuspensionService : BackgroundService
@@ -18,7 +20,7 @@ namespace WorkNest.API.Services
         private readonly ILogger<ChallanAccessSuspensionService> _logger;
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly bool _enabled;
-        private readonly TimeSpan _checkInterval = TimeSpan.FromHours(1);
+        private readonly TimeSpan _checkInterval = TimeSpan.FromMinutes(15);
         private readonly TimeSpan _startupDelay = TimeSpan.FromMinutes(2);
         private readonly ServiceSwitchGate _gate; // on/off switch (api/admin/services): off skips the cycle's work
 

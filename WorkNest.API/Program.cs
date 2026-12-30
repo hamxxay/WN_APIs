@@ -405,7 +405,6 @@ try
     // â”€â”€ Background Hosted Services â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     builder.Services.AddHostedService<BillingAutomationService>();
     builder.Services.AddHostedService<InvoiceDeliveryRetryService>();
-    builder.Services.AddHostedService<AccessCardRestrictionService>();
     builder.Services.AddHostedService<AnnouncementDeliveryService>();
     builder.Services.AddHostedService<EmailOutboxService>();   // Pending emails: sent once Email Sending is on
     builder.Services.AddHostedService<ChallanAccessSuspensionService>();

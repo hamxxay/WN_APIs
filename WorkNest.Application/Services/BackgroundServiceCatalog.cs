@@ -45,7 +45,6 @@ namespace WorkNest.Application.Services
         public const string EmailSending = "EmailSending";
         public const string BillingAutomation = "BillingAutomation";
         public const string InvoiceDeliveryRetry = "InvoiceDeliveryRetry";
-        public const string AccessCardRestriction = "AccessCardRestriction";
         public const string AnnouncementDelivery = "AnnouncementDelivery";
         public const string ChallanAccessSuspension = "ChallanAccessSuspension";
         public const string BookingAutoConfirm = "BookingAutoConfirm";
@@ -74,14 +73,11 @@ namespace WorkNest.Application.Services
             new BackgroundServiceInfo(InvoiceDeliveryRetry, "Invoice Delivery Retry",
                 "Every 5 minutes: sends again the invoice e-mails that failed, waiting 5 minutes, then 15 minutes, then 1 hour (up to 3 attempts).",
                 null, true, _ => true),
-            new BackgroundServiceInfo(AccessCardRestriction, "Access Card Restriction",
-                "Once a day: restricts the access cards again of bookings whose partial-payment period has lapsed with a balance unpaid.",
-                null, true, _ => true),
             new BackgroundServiceInfo(AnnouncementDelivery, "Announcement & Alert Delivery",
                 "Every 20 seconds: sends pending announcements and alerts by push notification and e-mail (up to 3 retries).",
                 null, true, _ => true),
-            new BackgroundServiceInfo(ChallanAccessSuspension, "Challan Access Suspension",
-                "Every hour: suspends door access on the HIK machines for bookings whose challan is past its due date and unpaid, until it is paid. A manual extension is honoured until its date.",
+            new BackgroundServiceInfo(ChallanAccessSuspension, "Block Face & Fingerprint for Unpaid Bills",
+                "Every 15 minutes: blocks face and fingerprint on the door machines for the customer and every employee on a booking whose invoice is unpaid 3 days after its due date (or approval date, if later), or whose booking challan expired unpaid. Partly paid invoices do not block. Unblocks within 15 minutes of payment. A machine that is offline gets the change when it comes back online. A manual extension is honoured until its date.",
                 "HikAccessSuspension:Enabled", true, c => NotFalse(c["HikAccessSuspension:Enabled"])),
             new BackgroundServiceInfo(BookingAutoConfirm, "Booking Auto-Confirm",
                 "Every 5 minutes: confirms Pending bookings whose first invoice has been paid.",

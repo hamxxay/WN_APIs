@@ -211,7 +211,7 @@ namespace WorkNest.Application.Services
 
         /// <summary>
         /// Manual extension: access is allowed through the chosen date even though the challan is unpaid.
-        /// Unblocks the booking's people right away; the hourly cycle re-suspends after that date if still unpaid.
+        /// Unblocks the booking's people right away; the 15-minute cycle re-suspends after that date if still unpaid.
         /// </summary>
         public async Task<HikAccessSyncResultDto> ExtendAccessAsync(int bookingDetailId, HikAccessExtendRequest request, string? createdByEmail)
         {
@@ -228,7 +228,7 @@ namespace WorkNest.Application.Services
             if (suspensionId == null || bookingId == null)
                 return Error(result, "Access for this booking is not suspended.");
 
-            // Apply now instead of waiting for the hourly cycle.
+            // Apply now instead of waiting for the 15-minute cycle.
             if (await ApplyBookingSuspensionAsync(bookingId.Value, shouldBlock: false, result))
                 await _db.SetHikAccessSuspensionAppliedDbAsync(suspensionId.Value, false);
             return result;

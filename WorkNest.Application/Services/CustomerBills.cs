@@ -13,7 +13,7 @@ namespace WorkNest.Application.Services
     public static class CustomerBills
     {
         /// <summary>WN_HIK_AccessSuspension_Run suspends a booking's door access once an unpaid invoice's due date is more than this many days ago.</summary>
-        public const int SuspensionGraceDays = 7;
+        public const int SuspensionGraceDays = 3;
 
         /// <summary>Amounts below one rupee are rounding left-overs, not money owed or paid.</summary>
         private const decimal Tolerance = 1m;
