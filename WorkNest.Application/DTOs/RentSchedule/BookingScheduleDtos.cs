@@ -46,6 +46,12 @@ namespace WorkNest.Application.DTOs.RentSchedule
         public decimal Total { get; set; }
         public int? InvoiceId { get; set; }
         public string? InvoiceNumber { get; set; }
+        /// <summary>SCHED_PAY_01, read only: the invoice's status ("Un Paid", "Partial", "Paid"...), total, amount received and
+        /// balance. Null when the month has no invoice (or before SCHED_PAY_01).</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? InvoiceStatus { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public decimal? InvoiceTotal { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public decimal? InvoicePaid { get; set; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public decimal? InvoiceBalance { get; set; }
         public bool Locked { get; set; }
         /// <summary>TRF_02 (space transfer): the part of this month already paid on the old booking (its rent after discount, service
         /// charge and tax for these days). Null on ordinary rows. The month then bills only the difference (BookingScheduleMath.Billed).</summary>

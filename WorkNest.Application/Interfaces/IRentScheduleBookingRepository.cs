@@ -87,6 +87,9 @@ namespace WorkNest.Application.Interfaces
         /// <summary>The invoices already made for the booking that carry a billing period (same filter as dbo.WN_GetBookingLastInvoicePeriodEnd).</summary>
         Task<IReadOnlyList<InvoicedPeriod>> GetInvoicedPeriodsAsync(int bookingId, CancellationToken ct = default);
 
+        /// <summary>Status and payment of every invoice on the booking, by invoice id (SCHED_PAY_01). Empty when the procedure is not there yet.</summary>
+        Task<IReadOnlyDictionary<int, InvoicePayment>> GetInvoicePaymentsAsync(int bookingId, CancellationToken ct = default);
+
         /// <summary>The booking's stored rows in row order (Locked / InvoiceId / InvoiceNumber filled for invoiced rows); empty = no table.</summary>
         Task<IReadOnlyList<BookingScheduleRow>> GetRowsAsync(int bookingId, CancellationToken ct = default);
 

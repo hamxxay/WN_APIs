@@ -4,6 +4,9 @@ using WorkNest.Application.DTOs.RentSchedule;
 namespace WorkNest.Application.Services.BookingSchedules
 {
     /// <summary>A month already billed on an invoice of the booking (WN_Invoices), as the schedule shows it (locked).</summary>
+    /// <summary>An invoice's status and payment, shown on its Rent Schedule row (dbo.WN_BookingSchedule_GetInvoicePayments).</summary>
+    public sealed record InvoicePayment(string? StatusLabel, decimal GrandTotal, decimal PaidTotal, decimal BalanceDue);
+
     public sealed class InvoicedPeriod
     {
         public int InvoiceId { get; set; }

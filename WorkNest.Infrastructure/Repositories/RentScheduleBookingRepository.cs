@@ -164,6 +164,24 @@ namespace WorkNest.Infrastructure.Repositories
             return list;
         }
 
+        public async Task<IReadOnlyDictionary<int, InvoicePayment>> GetInvoicePaymentsAsync(int bookingId, CancellationToken ct = default)
+        {
+            var map = new Dictionary<int, InvoicePayment>();
+            try
+            {
+                await using var c = await OpenAsync(ct);
+                await using var cmd = Proc("dbo.WN_BookingSchedule_GetInvoicePayments", c);   // SCHED_PAY_01
+                cmd.Parameters.AddWithValue("@b", bookingId);
+                await using var r = await cmd.ExecuteReaderAsync(ct);
+                while (await r.ReadAsync(ct))
+                    map[Convert.ToInt32(r["Id"])] = new InvoicePayment(Str(r["StatusLabel"]), Dec(r["GrandTotal"]), Dec(r["PaidTotal"]), Dec(r["BalanceDue"]));
+            }
+            catch (SqlException ex) when (ex.Number == 2812)   // SCHED_PAY_01 not run yet: the schedule shows invoice numbers only
+            {
+            }
+            return map;
+        }
+
         // ---- the booking's rows ------------------------------------------------------------------------------------------------
 
         public async Task<IReadOnlyList<BookingScheduleRow>> GetRowsAsync(int bookingId, CancellationToken ct = default)

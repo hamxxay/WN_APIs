@@ -127,6 +127,16 @@ namespace WorkNest.Application.Services.BookingSchedules
             await EnsureSetUpAsync(ct);
             var l = await LoadAsync(bookingId, ct);
             var pending = await _repo.GetPendingChangeAsync(bookingId, ct);
+            if (l.Rows.Any(r => r.InvoiceId != null))
+            {
+                // Each invoiced month shows whether its invoice is paid (read only; never saved with the rows).
+                var pay = await _repo.GetInvoicePaymentsAsync(bookingId, ct);
+                foreach (var r in l.Rows)
+                    if (r.InvoiceId is int id && pay.TryGetValue(id, out var p))
+                    {
+                        r.InvoiceStatus = p.StatusLabel; r.InvoiceTotal = p.GrandTotal; r.InvoicePaid = p.PaidTotal; r.InvoiceBalance = p.BalanceDue;
+                    }
+            }
             return new BookingScheduleResponse
             {
                 HasSchedule = l.HasSchedule,
