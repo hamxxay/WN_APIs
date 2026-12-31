@@ -28,9 +28,9 @@ namespace WorkNest.API.Controllers
         /// KPIs, machines, today's hourly inflow, latest entries and members expiring soon.
         /// </summary>
         [HttpGet("api/hik/access/dashboard")]
-        public async Task<IActionResult> GetDashboard([FromQuery] int expiringDays = 7)
+        public async Task<IActionResult> GetDashboard([FromQuery] int expiringDays = 7, [FromQuery] int? locationId = null)
         {
-            var result = await _access.GetDashboardAsync(expiringDays, Scope());
+            var result = await _access.GetDashboardAsync(expiringDays, Scope(locationId));
             return Ok(result);
         }
 
@@ -44,9 +44,10 @@ namespace WorkNest.API.Controllers
             [FromQuery] int? deviceId = null,
             [FromQuery] string? employeeNo = null,
             [FromQuery] string? name = null,
-            [FromQuery] int limit = 500)
+            [FromQuery] int limit = 500,
+            [FromQuery] int? locationId = null)
         {
-            var result = await _access.GetEventsAsync(from, to, deviceId, employeeNo, name, limit, Scope());
+            var result = await _access.GetEventsAsync(from, to, deviceId, employeeNo, name, limit, Scope(locationId));
             return Ok(result);
         }
 
@@ -57,9 +58,9 @@ namespace WorkNest.API.Controllers
         /// </summary>
         [HttpGet("api/hik/access/activity")]
         [Authorize(Roles = "admin,Admin,super_admin,SuperAdmin")]
-        public async Task<IActionResult> GetActivity([FromQuery] int limit = 200)
+        public async Task<IActionResult> GetActivity([FromQuery] int limit = 200, [FromQuery] int? locationId = null)
         {
-            var result = await _access.GetSyncActivityAsync(limit, Scope());
+            var result = await _access.GetSyncActivityAsync(limit, Scope(locationId));
             return Ok(result);
         }
 
@@ -67,9 +68,9 @@ namespace WorkNest.API.Controllers
         /// Traffic analytics for an inclusive date range (defaults to today).
         /// </summary>
         [HttpGet("api/hik/access/analytics")]
-        public async Task<IActionResult> GetAnalytics([FromQuery] DateTime? from = null, [FromQuery] DateTime? to = null)
+        public async Task<IActionResult> GetAnalytics([FromQuery] DateTime? from = null, [FromQuery] DateTime? to = null, [FromQuery] int? locationId = null)
         {
-            var result = await _access.GetAnalyticsAsync(from ?? _clock.Today, to ?? from ?? _clock.Today, Scope());
+            var result = await _access.GetAnalyticsAsync(from ?? _clock.Today, to ?? from ?? _clock.Today, Scope(locationId));
             return Ok(result);
         }
 
@@ -81,16 +82,30 @@ namespace WorkNest.API.Controllers
             [FromQuery] string? employeeNo = null,
             [FromQuery] string? name = null,
             [FromQuery] DateTime? from = null,
-            [FromQuery] DateTime? to = null)
+            [FromQuery] DateTime? to = null,
+            [FromQuery] int? locationId = null)
         {
             if (string.IsNullOrWhiteSpace(employeeNo) && string.IsNullOrWhiteSpace(name))
                 return BadRequest(new { message = "employeeNo or name is required." });
 
-            var result = await _access.GetUserAnalyticsAsync(employeeNo, name, from ?? _clock.Today, to ?? from ?? _clock.Today, Scope());
+            var result = await _access.GetUserAnalyticsAsync(employeeNo, name, from ?? _clock.Today, to ?? from ?? _clock.Today, Scope(locationId));
             return Ok(result);
         }
 
         /// <summary>Admins / sales executives / receptionists see their locations' machines, scans and members; super admins all.</summary>
-        private IReadOnlyCollection<int>? Scope() => User.IsLocationBoundRole() ? User.GetLocationIds() : null;
+        /// <summary>
+        /// The locations whose machines a page covers. Location-bound staff: the chosen location when it is one of theirs,
+        /// otherwise all of theirs (so ?locationId= never reaches another location). Super admin / CEO: the chosen location,
+        /// or every location (null) when none is chosen.
+        /// </summary>
+        private IReadOnlyCollection<int>? Scope(int? locationId = null)
+        {
+            if (User.IsLocationBoundRole())
+            {
+                var mine = User.GetLocationIds();
+                return locationId is int id && id > 0 && mine.Contains(id) ? new List<int> { id } : mine;
+            }
+            return locationId is int chosen && chosen > 0 ? new List<int> { chosen } : null;
+        }
     }
 }
