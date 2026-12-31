@@ -367,17 +367,18 @@ namespace WorkNest.Application.Services
         }
 
         /// <summary>
-        /// The person's Machine ID. A new number starts above the highest member number already on the
-        /// machines (HIK's roster cache) and is checked against the online machines; if one of them already
-        /// has it, a higher number is taken instead (WN-033). Only WN_HIK_PersonMap is written.
+        /// The person's Machine ID. A new number continues the person's LOCATION: above the highest member number on that
+        /// location's machines (I-8 people from I-8's highest, F-7 people from F-7's), skipping every number anyone already
+        /// has on any machine or in WorkNest, so one number is still one person everywhere. It is then checked on the online
+        /// machines; if one of them already has it, a higher number is taken instead (WN-033). Only WN_HIK_PersonMap is written.
         /// </summary>
-        private async Task<string> AllocateMachineIdAsync(HikAttendantContext ctx, IEnumerable<HikDeviceConnection> onlineDevices)
+        private async Task<string> AllocateMachineIdAsync(HikAttendantContext ctx, IReadOnlyCollection<HikDeviceConnection> devices)
         {
             if (!string.IsNullOrWhiteSpace(ctx.EmployeeNo)) return ctx.EmployeeNo!;
 
-            var floor = await MachineIdFloorAsync();
-            var emp = await _db.GetOrCreateHikEmployeeNoDbAsync(ctx.PersonId, floor);
-            var targets = onlineDevices.ToList();
+            var (floor, onMachines) = await MachineIdStartAsync(devices.Select(d => d.Id));
+            var emp = await _db.GetOrCreateHikEmployeeNoDbAsync(ctx.PersonId, floor, onMachines);
+            var targets = devices.Where(d => d.Online).ToList();
 
             for (var attempt = 0; attempt < 5; attempt++)
             {
@@ -385,22 +386,36 @@ namespace WorkNest.Application.Services
                 if (!checks.Any(c => c == true)) return emp;
 
                 _logger.LogWarning("Machine ID {Emp} is already used on a machine; allocating a higher number for person {PersonId}.", emp, ctx.PersonId);
-                emp = await _db.ReallocateHikEmployeeNoDbAsync(ctx.PersonId, int.TryParse(emp, out var n) ? n : floor);
+                emp = await _db.ReallocateHikEmployeeNoDbAsync(ctx.PersonId, int.TryParse(emp, out var n) ? n : floor, onMachines);
             }
             return emp;
         }
 
-        /// <summary>Highest member number (below 8500) on any machine, from HIK's roster cache (read only).</summary>
-        private async Task<int> MachineIdFloorAsync()
+        /// <summary>
+        /// Where a new Machine ID starts, from HIK's roster cache (read only): Floor = the highest member number (below 8500)
+        /// on the machines of the location(s) of <paramref name="deviceIds"/>, and every member number on any machine (taken).
+        /// Machines with no location, or none given: the highest on all machines, as before.
+        /// </summary>
+        private async Task<(int Floor, IReadOnlyCollection<int> OnMachines)> MachineIdStartAsync(IEnumerable<int> deviceIds)
         {
-            var max = 0;
-            foreach (var (_, users) in ParseRosters(await _db.GetHikDevCacheSnapshotsDbAsync()))
+            var locationOf = (await _db.GetHikDevicesAsync()).ToDictionary(d => d.Id, d => d.LocationId);
+            var locations = deviceIds.Select(id => locationOf.TryGetValue(id, out var l) ? l : null)
+                .Where(l => l is > 0).Select(l => l!.Value).ToHashSet();
+            var floor = 0;
+            var taken = new HashSet<int>();
+            foreach (var (deviceId, users) in ParseRosters(await _db.GetHikDevCacheSnapshotsDbAsync()))
+            {
+                var counts = locations.Count == 0 || (locationOf.TryGetValue(deviceId, out var l) && l is int loc && locations.Contains(loc));
                 foreach (var emp in users.Keys)
-                    if (int.TryParse(emp, out var n) && n < 8500 && n > max) max = n;
-            return max;
+                    if (int.TryParse(emp, out var n) && n < 8500)
+                    {
+                        taken.Add(n);
+                        if (counts && n > floor) floor = n;
+                    }
+            }
+            return (floor, taken);
         }
 
-        /// <summary>Whether this detail is a room of a several-room booking; false (single-room) when the check fails, so it never fails an enrolment.</summary>
         private async Task<bool> IsMultiRoomDetailSafeAsync(int bookingDetailId)
         {
             try { return await _rooms!.IsMultiRoomDetailAsync(bookingDetailId); }
@@ -534,7 +549,7 @@ namespace WorkNest.Application.Services
                 }
             }
             // Allocated only now, so a new number is checked on every machine the person will be put on, sibling rooms included.
-            prep.EmployeeNo = await AllocateMachineIdAsync(prep.Context, devices.Where(d => d.Online));
+            prep.EmployeeNo = await AllocateMachineIdAsync(prep.Context, devices);
             prep.Result.MachineId = prep.EmployeeNo;
             (prep.ValidBegin, prep.ValidEnd) = ValidityWindow(prep.Context);
 

@@ -5249,8 +5249,30 @@ END";
         /// Returns the terminal employee # for a WorkNest person, allocating the next free member number
         /// (below 8500, same range as the HIK dashboard) on first use. Serialised with an app lock.
         /// </summary>
-        public async Task<string> GetOrCreateHikEmployeeNoDbAsync(int personId, int floor = 0)
+        /// <summary>
+        /// Per-location numbering (@Taken given): the first number above @Floor (the highest on the person's location's machines)
+        /// that nobody has yet, on any machine (@Taken: every number on every machine), in WN_HIK_PersonMap, WN_HIK_Users or
+        /// WN_HIK_Employees. Runs inside the caller's transaction and app lock; sets @next (NULL when 1000-8499 is full).
+        /// </summary>
+        private const string HikNextFreeNumberSql = @"
+                    CREATE TABLE #used (n INT NOT NULL PRIMARY KEY);
+                    INSERT INTO #used (n)
+                    SELECT DISTINCT n FROM (
+                        SELECT TRY_CAST(MachineID AS INT) AS n FROM dbo.WN_HIK_PersonMap
+                        UNION SELECT TRY_CAST(employee_no AS INT) FROM dbo.WN_HIK_Users
+                        UNION SELECT TRY_CAST([value] AS INT) FROM STRING_SPLIT(@Taken, ',')
+                    ) t WHERE n IS NOT NULL;
+                    IF OBJECT_ID('dbo.WN_HIK_Employees') IS NOT NULL
+                        EXEC sp_executesql N'INSERT INTO #used (n) SELECT DISTINCT n FROM (SELECT TRY_CAST(employee_no AS INT) AS n FROM dbo.WN_HIK_Employees) t WHERE n IS NOT NULL AND NOT EXISTS (SELECT 1 FROM #used u WHERE u.n = t.n)';
+                    DECLARE @start INT = CASE WHEN @Floor > 999 AND @Floor < 8500 THEN @Floor ELSE 999 END;
+                    DECLARE @next INT = (
+                        SELECT MIN(c.n) FROM (SELECT @start + 1 AS n UNION SELECT u.n + 1 FROM #used u WHERE u.n > @start) c
+                        WHERE c.n < 8500 AND NOT EXISTS (SELECT 1 FROM #used x WHERE x.n = c.n));
+                    DROP TABLE #used;";
+
+        public async Task<string> GetOrCreateHikEmployeeNoDbAsync(int personId, int floor = 0, IReadOnlyCollection<int>? onMachines = null)
         {
+            if (onMachines != null) return await GetOrCreateHikEmployeeNoByLocationDbAsync(personId, floor, onMachines);
             await using var c = await Open();
             const string sql = @"
                 SET XACT_ABORT ON;
@@ -5292,7 +5314,34 @@ END";
         /// Gives a person a new Machine ID above @Floor (only WN_HIK_PersonMap, WorkNest's own table, is written).
         /// Used when a freshly allocated number turns out to be taken on a machine.
         /// </summary>
-        public async Task<string> ReallocateHikEmployeeNoDbAsync(int personId, int floor)
+        /// <summary>GetOrCreateHikEmployeeNoDbAsync with per-location numbering (HikNextFreeNumberSql).</summary>
+        private async Task<string> GetOrCreateHikEmployeeNoByLocationDbAsync(int personId, int floor, IReadOnlyCollection<int> onMachines)
+        {
+            await using var c = await Open();
+            var sql = @"
+                SET XACT_ABORT ON;
+                BEGIN TRAN;
+                EXEC sp_getapplock @Resource = 'WN_HIK_PersonMap_Allocate', @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 15000;
+
+                DECLARE @emp NVARCHAR(32) = (SELECT MachineID FROM dbo.WN_HIK_PersonMap WHERE PersonId = @PersonId);
+                IF @emp IS NULL
+                BEGIN" + HikNextFreeNumberSql + @"
+                    IF @next IS NULL THROW 50001, 'Machine ID range (1000-8499) is full.', 1;
+                    SET @emp = CAST(@next AS NVARCHAR(32));
+                    INSERT INTO dbo.WN_HIK_PersonMap (PersonId, MachineID) VALUES (@PersonId, @emp);
+                END
+
+                COMMIT;
+                SELECT @emp;";
+            await using var cmd = new SqlCommand(sql, c);
+            cmd.Parameters.AddWithValue("@PersonId", personId);
+            cmd.Parameters.AddWithValue("@Floor", floor);
+            cmd.Parameters.Add("@Taken", SqlDbType.NVarChar, -1).Value = string.Join(",", onMachines);
+            var result = await cmd.ExecuteScalarAsync();
+            return Convert.ToString(result) ?? throw new InvalidOperationException("Could not allocate a Hikvision employee number.");
+        }
+
+        public async Task<string> ReallocateHikEmployeeNoDbAsync(int personId, int floor, IReadOnlyCollection<int>? onMachines = null)
         {
             await using (var c = await Open())
             await using (var del = SP("dbo.WN_HIK_PersonMap_DeleteByPerson", c))
@@ -5300,7 +5349,7 @@ END";
                 del.Parameters.AddWithValue("@PersonId", personId);
                 await del.ExecuteNonQueryAsync();
             }
-            return await GetOrCreateHikEmployeeNoDbAsync(personId, floor);
+            return await GetOrCreateHikEmployeeNoDbAsync(personId, floor, onMachines);
         }
 
         /// <summary>Devices that still have queued ops (any kind) for this machine user - read only.</summary>
@@ -5644,8 +5693,9 @@ END";
         /// Allocates the next free member employee # (same range and lock as attendants) and records the
         /// staff member in WN_HIK_Users (CNIC + tag) - the HIK sync keeps that row across its rebuilds.
         /// </summary>
-        public async Task<string> CreateHikStaffDbAsync(string name, string cnic, int? tagId, int floor = 0)
+        public async Task<string> CreateHikStaffDbAsync(string name, string cnic, int? tagId, int floor = 0, IReadOnlyCollection<int>? onMachines = null)
         {
+            if (onMachines != null) return await CreateHikStaffByLocationDbAsync(name, cnic, tagId, floor, onMachines);
             await using var c = await Open();
             const string sql = @"
                 SET XACT_ABORT ON;
@@ -5676,6 +5726,31 @@ END";
             cmd.Parameters.AddWithValue("@Cnic", cnic);
             cmd.Parameters.Add("@TagId", SqlDbType.Int).Value = (object?)tagId ?? DBNull.Value;
             cmd.Parameters.AddWithValue("@Floor", floor);
+            return Convert.ToString(await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Could not allocate an employee number.");
+        }
+
+        /// <summary>CreateHikStaffDbAsync with per-location numbering (HikNextFreeNumberSql).</summary>
+        private async Task<string> CreateHikStaffByLocationDbAsync(string name, string cnic, int? tagId, int floor, IReadOnlyCollection<int> onMachines)
+        {
+            await using var c = await Open();
+            var sql = @"
+                SET XACT_ABORT ON;
+                BEGIN TRAN;
+                EXEC sp_getapplock @Resource = 'WN_HIK_PersonMap_Allocate', @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 15000;
+" + HikNextFreeNumberSql + @"
+                IF @next IS NULL THROW 50001, 'Machine ID range (1000-8499) is full.', 1;
+                DECLARE @emp NVARCHAR(32) = CAST(@next AS NVARCHAR(32));
+                INSERT INTO dbo.WN_HIK_Users (employee_no, name, cnic, tag_id, machines, machine_count)
+                VALUES (@emp, @Name, @Cnic, @TagId, '[]', 0);
+
+                COMMIT;
+                SELECT @emp;";
+            await using var cmd = new SqlCommand(sql, c);
+            cmd.Parameters.AddWithValue("@Name", name.Trim());
+            cmd.Parameters.AddWithValue("@Cnic", cnic);
+            cmd.Parameters.Add("@TagId", SqlDbType.Int).Value = (object?)tagId ?? DBNull.Value;
+            cmd.Parameters.AddWithValue("@Floor", floor);
+            cmd.Parameters.Add("@Taken", SqlDbType.NVarChar, -1).Value = string.Join(",", onMachines);
             return Convert.ToString(await cmd.ExecuteScalarAsync()) ?? throw new InvalidOperationException("Could not allocate an employee number.");
         }
 

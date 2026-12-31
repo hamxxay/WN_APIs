@@ -118,7 +118,9 @@ namespace WorkNest.Application.Services
             var targets = await StaffTargetDevicesAsync(request.RoomDeviceIds, request.CallerLocationIds, request.LocationId);
             if (targets.Count == 0) return new HikStaffResultDto { Error = "No Entrance machines are registered." };
 
-            var emp = await _db.CreateHikStaffDbAsync(name, cnic, request.TagId, await MachineIdFloorAsync());
+            // The staff member's number continues their location's numbering (MachineIdStartAsync), like a customer's.
+            var (floor, onMachines) = await MachineIdStartAsync(targets.Select(d => d.Id));
+            var emp = await _db.CreateHikStaffDbAsync(name, cnic, request.TagId, floor, onMachines);
             var result = new HikStaffResultDto { MachineId = emp };
 
             foreach (var line in await Task.WhenAll(targets.Select(d => RegisterAsync(d, emp, name, DefaultBegin, validEnd, true, live: d.Online))))

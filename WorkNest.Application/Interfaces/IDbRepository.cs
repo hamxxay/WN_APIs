@@ -513,8 +513,8 @@ namespace WorkNest.Application.Interfaces
         // --- Hikvision Attendant Enrollment ---
         Task<WorkNest.Application.DTOs.HikDevice.HikAttendantContext?> GetHikAttendantContextDbAsync(int bookingDetailId, int personId);
         Task<IEnumerable<WorkNest.Application.DTOs.HikDevice.HikAttendantContext>> GetHikAttendantContextsDbAsync(int? bookingDetailId, int? personId);
-        Task<string> GetOrCreateHikEmployeeNoDbAsync(int personId, int floor = 0);
-        Task<string> ReallocateHikEmployeeNoDbAsync(int personId, int floor);
+        Task<string> GetOrCreateHikEmployeeNoDbAsync(int personId, int floor = 0, IReadOnlyCollection<int>? onMachines = null);
+        Task<string> ReallocateHikEmployeeNoDbAsync(int personId, int floor, IReadOnlyCollection<int>? onMachines = null);
         Task<HashSet<int>> GetHikPendingOpDeviceIdsForEmployeeDbAsync(string employeeNo);
         Task<IEnumerable<WorkNest.Application.DTOs.HikDevice.HikDeviceConnection>> GetHikDeviceConnectionsDbAsync(IEnumerable<int> deviceIds);
         /// <summary>One line in WN_HIK_SyncLog for a door event (e.g. an app unlock); skipped when the table is missing.</summary>
@@ -579,7 +579,7 @@ namespace WorkNest.Application.Interfaces
         Task<IEnumerable<IDictionary<string, object?>>> GetHikStaffDbAsync(string? employeeNo = null);
         Task<IEnumerable<IDictionary<string, object?>>> GetHikTagsDbAsync();
         Task<int> AddHikTagDbAsync(string name);
-        Task<string> CreateHikStaffDbAsync(string name, string cnic, int? tagId, int floor = 0);
+        Task<string> CreateHikStaffDbAsync(string name, string cnic, int? tagId, int floor = 0, IReadOnlyCollection<int>? onMachines = null);
         Task DeleteHikStaffDbAsync(string employeeNo);
         Task<IEnumerable<(int DeviceId, string? UsersJson)>> GetHikDevCacheSnapshotsDbAsync();
         Task<IEnumerable<int>> GetHikPendingOpDeviceIdsDbAsync(string employeeNo);
