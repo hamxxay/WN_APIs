@@ -8266,7 +8266,9 @@ END
 GO
 
 -- [76/77] Trigger: TR_WN_Users_Audit (Table: dbo.WN_Users)
+-- Not over the AUTH_TEMP_01 version: that one leaves PasswordHash and TempPassword out of the audit log, this one does not.
 IF OBJECT_ID(N'[dbo].[WN_Users]', N'U') IS NOT NULL
+   AND ISNULL(OBJECT_DEFINITION(OBJECT_ID(N'dbo.TR_WN_Users_Audit', N'TR')), N'') NOT LIKE N'%AUTH[_]TEMP[_]01%'
 BEGIN
     EXEC(N'
 CREATE OR ALTER TRIGGER [dbo].[TR_WN_Users_Audit]
@@ -8371,7 +8373,7 @@ END;
 END
 ELSE
 BEGIN
-    PRINT 'SKIPPED: Table [dbo].[WN_Users] does not exist.';
+    PRINT 'SKIPPED: Table [dbo].[WN_Users] does not exist, or its trigger is already the AUTH_TEMP_01 one.';
 END
 GO
 
