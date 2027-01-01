@@ -211,6 +211,9 @@ try
     // Customer opening balance (Database/Customers/COB_01..COB_03; super admin, CMS customer page)
     builder.Services.AddScoped<ICustomerOpeningBalanceRepository, WorkNest.Infrastructure.Repositories.CustomerOpeningBalanceRepository>();
     builder.Services.AddScoped<ICustomerOpeningBalanceService, CustomerOpeningBalanceService>();
+    // Customer Opening Balance form (accounts system table dbo.CustomersVendorsOB; script CUS_05; super admin, "+ OB" on the CMS customer page)
+    builder.Services.AddScoped<ICustomerObRepository, WorkNest.Infrastructure.Repositories.CustomerObRepository>();
+    builder.Services.AddScoped<ICustomerObService, CustomerObService>();
     // Roles from dbo.WN_Roles (api/roles, roleDisplayName on sign-in / api/auth/me): dbo.WN_Roles_GetList (script SM_01).
     builder.Services.AddScoped<IRoleService, RoleService>();
     builder.Services.AddScoped<IUserService, UserService>();

@@ -1,0 +1,115 @@
+-- =====================================================================================================================
+-- CUS_05: WN_Customers keeps the id of the customer's accounting record (dbo.CustomersVendors).
+-- Until now the two were matched on Code every time. From now on:
+--   1. dbo.WN_Customers.CustomerVendorId INT NULL (new column; same name as in dbo.CustomerLedger).
+--   2. Filled for every customer whose Code is on an accounting record (the newest one, as WN_Invoices_Insert picks it).
+--   3. dbo.WN_CustomersVendors_SyncOnInvoice saves the id on the customer, both when it makes the record and when the record
+--      is already there. Invoices call it, so a new customer gets the id with the first invoice; the Customer Opening
+--      Balance form calls it too. A customer without an accounting record keeps NULL until then.
+-- Matched on Code only, never on email: an accounting record can carry another customer's email (see FIX_06).
+-- No foreign key: the accounts system deletes its customers itself (dbo.CustomersVendors_Delete).
+-- No other table or procedure changes; they go on matching by Code.
+--
+-- The script patches the text of the procedure that is ON THE DATABASE (FIX_05 is on live but not on SAC400), so it is safe
+-- when the two differ elsewhere. It stops, changing nothing, when a place to patch is not there exactly once.
+--
+-- DRY RUN by default (@Apply = 0): shows the result, then rolls back. Set @Apply = 1 to save. Safe to run again.
+-- RUN ORDER: SAC400 first, then live with the owner's permission, BEFORE the API version with the Customer Opening Balance
+--   form. Run with QUOTED_IDENTIFIER ON and ANSI_NULLS ON (SSMS default; sqlcmd needs -I).
+-- UNDO: put back the previous API first. Run the procedure text of the first grid with its CREATE changed to CREATE OR ALTER,
+--   then ALTER TABLE dbo.WN_Customers DROP COLUMN CustomerVendorId.
+-- =====================================================================================================================
+SET NOCOUNT ON;
+SET XACT_ABORT ON;
+
+DECLARE @Apply BIT = 0;   -- 0 = dry run (rolls back), 1 = save
+
+DECLARE @Proc NVARCHAR(200) = N'dbo.WN_CustomersVendors_SyncOnInvoice';
+DECLARE @Old NVARCHAR(MAX) = OBJECT_DEFINITION(OBJECT_ID(@Proc));
+DECLARE @New NVARCHAR(MAX) = @Old;
+DECLARE @Nl NCHAR(2) = NCHAR(13) + NCHAR(10);
+DECLARE @HasProc BIT = CASE WHEN @Old LIKE N'%CUS_05%' THEN 1 ELSE 0 END;
+
+-- ---- checks ----------------------------------------------------------------------------------------------------------
+IF @Old IS NULL
+    THROW 50651, N'CUS_05: dbo.WN_CustomersVendors_SyncOnInvoice is not on this database. Nothing was changed.', 1;
+
+-- ---- the change to dbo.WN_CustomersVendors_SyncOnInvoice ---------------------------------------------------------------
+-- This UPDATE goes into the procedure twice: where the record is already there, and right after the INSERT that makes one.
+-- It is added to the text on this database, not sent as a full ALTER: live has FIX_05 and SAC400 does not.
+IF @HasProc = 0
+BEGIN
+    -- Saves the id on the customer; used twice. Nothing is written when the customer already has a record that exists.
+    DECLARE @Link NVARCHAR(MAX) =
+        N'    UPDATE c SET c.CustomerVendorId = p.Id' + @Nl +
+        N'      FROM dbo.WN_Customers c' + @Nl +
+        N'     CROSS APPLY (SELECT MAX(cv.Id) AS Id FROM dbo.CustomersVendors cv WHERE cv.Code = c.Code) p' + @Nl +
+        N'     WHERE c.Code = @CustomerCode AND c.Code <> '''' AND p.Id IS NOT NULL' + @Nl +
+        N'       AND (c.CustomerVendorId IS NULL OR NOT EXISTS (SELECT 1 FROM dbo.CustomersVendors z WHERE z.Id = c.CustomerVendorId));' + @Nl;
+
+    DECLARE @A1 NVARCHAR(200) = N'-- Duplicate Check: If matching customer already exists';
+    DECLARE @A2 NVARCHAR(200) = N'@BranchId, @ProvinceId';
+    DECLARE @P1 INT = CHARINDEX(@A1, @Old), @P2 INT = CHARINDEX(@A2, @Old);
+    IF @P1 = 0 OR CHARINDEX(@A1, @Old, @P1 + 1) > 0 OR @P2 = 0 OR CHARINDEX(@A2, @Old, @P2 + 1) > 0 OR @P2 < @P1
+        THROW 50652, N'CUS_05: a place to patch is not in the procedure exactly once. Nothing was changed.', 1;
+    DECLARE @End INT = CHARINDEX(N');', @Old, @P2);
+    IF @End = 0 OR @End - @P2 > 60
+        THROW 50653, N'CUS_05: the end of the INSERT was not found. Nothing was changed.', 1;
+
+    -- The later place first, so that the earlier position stays right.
+    SET @New = STUFF(@New, @End, 2, N');' + @Nl + @Nl + N'    -- CUS_05: the new record''s id on the customer' + @Nl + @Link);
+    SET @New = STUFF(@New, @P1, 0, N'-- CUS_05: the record is already there: its id on the customer' + @Nl + @Link + @Nl + N'    ');
+
+    DECLARE @CreatePos INT = PATINDEX(N'%CREATE%PROCEDURE%', @New);
+    DECLARE @ProcPos INT = CHARINDEX(N'PROCEDURE', @New, @CreatePos);
+    IF @CreatePos = 0 OR @ProcPos = 0 OR @ProcPos > @P1
+        THROW 50654, N'CUS_05: could not find CREATE PROCEDURE in the text. Nothing was changed.', 1;
+    SET @New = N'ALTER ' + SUBSTRING(@New, @ProcPos, LEN(@New));
+END;
+
+-- ---- before (grid 1: save it, it is the undo copy) ---------------------------------------------------------------------
+SELECT N'before' AS [When], @HasProc AS ProcedureHadCus05,
+       CASE WHEN COL_LENGTH(N'dbo.WN_Customers', N'CustomerVendorId') IS NULL THEN 0 ELSE 1 END AS HadColumn, @Old AS ProcedureText;
+
+-- ---- change ----------------------------------------------------------------------------------------------------------
+BEGIN TRANSACTION;
+
+IF COL_LENGTH(N'dbo.WN_Customers', N'CustomerVendorId') IS NULL
+    ALTER TABLE dbo.WN_Customers ADD CustomerVendorId INT NULL;
+
+-- sp_executesql: this batch was compiled before the column was there.
+DECLARE @Filled INT = 0;
+EXEC sys.sp_executesql N'
+    UPDATE c SET c.CustomerVendorId = p.Id
+      FROM dbo.WN_Customers c
+     CROSS APPLY (SELECT MAX(cv.Id) AS Id FROM dbo.CustomersVendors cv WHERE cv.Code = c.Code) p
+     WHERE c.Code <> '''' AND p.Id IS NOT NULL AND c.CustomerVendorId IS NULL;
+    SET @n = @@ROWCOUNT;', N'@n INT OUTPUT', @n = @Filled OUTPUT;
+
+IF @HasProc = 0 EXEC sys.sp_executesql @New;   -- the ALTER PROCEDURE
+
+-- ---- after -----------------------------------------------------------------------------------------------------------
+-- Grid 2: WrongCode must be 0.
+EXEC sys.sp_executesql N'
+    SELECT N''after'' AS [When], COUNT(*) AS Customers, @n AS FilledNow, COUNT(c.CustomerVendorId) AS WithId,
+           SUM(CASE WHEN c.CustomerVendorId IS NULL THEN 1 ELSE 0 END) AS WithoutRecord,
+           SUM(CASE WHEN c.CustomerVendorId IS NOT NULL AND ISNULL(cv.Code, '''') <> c.Code THEN 1 ELSE 0 END) AS WrongCode,
+           CASE WHEN OBJECT_DEFINITION(OBJECT_ID(N''dbo.WN_CustomersVendors_SyncOnInvoice'')) LIKE N''%CUS_05%CUS_05%'' THEN 1 ELSE 0 END AS ProcedureHasCus05,
+           CASE WHEN @a = 1 THEN N''SAVED'' ELSE N''DRY RUN: rolled back, set @Apply = 1 to save'' END AS Result
+      FROM dbo.WN_Customers c LEFT JOIN dbo.CustomersVendors cv ON cv.Id = c.CustomerVendorId;',
+    N'@n INT, @a BIT', @n = @Filled, @a = @Apply;
+
+-- Grid 3: what the Customer Opening Balance form calls. OnDatabase must be 1 on every row.
+SELECT o.Name, CASE WHEN OBJECT_ID(N'dbo.' + o.Name) IS NULL THEN 0 ELSE 1 END AS OnDatabase
+  FROM (VALUES (N'CustomersVendorsOB'), (N'CustomersVendorsOB_Insert'), (N'CustomersVendorsOB_Delete'), (N'CustomersVendorsOB_Deletes'),
+               (N'CustomersVendorsOB_GetListByCustVendId'), (N'CustomerInvoice_Insert'), (N'CustomerInvoice_Deletes'),
+               (N'CustomerInvoice_UpdateInvoiceStatus'), (N'TaxType_GetAll'), (N'WN_Invoice_ResolveAccounts')) o (Name);
+
+IF @Apply = 1 COMMIT TRANSACTION; ELSE ROLLBACK TRANSACTION;
+
+-- ---- now on the database (grid 4) ------------------------------------------------------------------------------------
+-- After saving: CHANGED and COLUMN ADDED. After a first dry run: NOT CHANGED and NO COLUMN.
+SELECT N'now on the database' AS [When],
+       CASE WHEN OBJECT_DEFINITION(OBJECT_ID(@Proc)) LIKE N'%CUS_05%CUS_05%' THEN N'CHANGED' ELSE N'NOT CHANGED' END AS SyncProcedure,
+       CASE WHEN COL_LENGTH(N'dbo.WN_Customers', N'CustomerVendorId') IS NULL THEN N'NO COLUMN' ELSE N'COLUMN ADDED' END AS CustomerColumn,
+       OBJECT_DEFINITION(OBJECT_ID(@Proc)) AS ProcedureText;

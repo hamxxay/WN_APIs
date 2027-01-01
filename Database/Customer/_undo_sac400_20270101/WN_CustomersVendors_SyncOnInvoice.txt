@@ -1,0 +1,209 @@
+CREATE   PROCEDURE [dbo].[WN_CustomersVendors_SyncOnInvoice]
+    @CustomerId  INT = NULL,
+    @UserId      INT = NULL,
+    @BookingId   INT = NULL,
+    @CreatedById INT = NULL
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DECLARE @TargetEmail NVARCHAR(255) = NULL;
+
+    IF @UserId IS NOT NULL AND @UserId > 0
+    BEGIN
+        SELECT TOP 1 @TargetEmail = Email FROM dbo.WN_Users WITH (NOLOCK) WHERE Id = @UserId;
+    END
+
+    -- Resolve Customer details from WN_Customers with multi-attribute fallback
+    DECLARE @CustUserId INT = NULL;
+    DECLARE @CustomerCode NVARCHAR(50) = NULL;
+    DECLARE @FirstName NVARCHAR(100) = NULL;
+    DECLARE @LastName NVARCHAR(100) = NULL;
+    DECLARE @Company NVARCHAR(255) = NULL;
+    DECLARE @Email NVARCHAR(255) = NULL;
+    DECLARE @PhoneNumber NVARCHAR(50) = NULL;
+    DECLARE @CnicOrPassport NVARCHAR(50) = NULL;
+    DECLARE @Address NVARCHAR(500) = NULL;
+    DECLARE @CustCityId INT = NULL;
+
+    SELECT TOP 1
+        @CustUserId     = c.UserId,
+        @CustomerCode   = c.Code,
+        @FirstName      = c.FirstName,
+        @LastName       = c.LastName,
+        @Company        = c.Company,
+        @Email          = c.Email,
+        @PhoneNumber    = c.PhoneNumber,
+        @CnicOrPassport = c.CnicOrPassport,
+        @Address        = c.Address,
+        @CustCityId     = c.CityId
+    FROM dbo.WN_Customers c WITH (NOLOCK)
+    WHERE c.Id = @CustomerId 
+       OR (c.UserId IS NOT NULL AND c.UserId = @UserId)
+       OR (@TargetEmail IS NOT NULL AND c.Email = @TargetEmail)
+       OR (c.Code IS NOT NULL AND c.Code = (SELECT TOP 1 CustomerCode FROM dbo.WN_Bookings WITH (NOLOCK) WHERE Id = @BookingId));
+
+    IF @CustomerId IS NULL AND @CustUserId IS NOT NULL
+        SET @CustomerId = @CustUserId;
+
+    -- Fallback missing fields from WN_Users
+    IF @UserId IS NOT NULL AND @UserId > 0
+    BEGIN
+        SELECT TOP 1
+            @Email          = ISNULL(NULLIF(@Email, ''), u.Email),
+            @FirstName      = CASE WHEN @FirstName IS NULL OR @FirstName = '' THEN u.Name ELSE @FirstName END,
+            @Address        = ISNULL(NULLIF(@Address, ''), u.Address),
+            @CnicOrPassport = ISNULL(NULLIF(@CnicOrPassport, ''), u.CnicOrPassport),
+            @CustCityId     = ISNULL(@CustCityId, u.CityId)
+        FROM dbo.WN_Users u WITH (NOLOCK)
+        WHERE u.Id = @UserId;
+    END
+
+    -- Fallback missing fields from WN_BookingDetails & WN_Bookings
+    IF @BookingId IS NOT NULL
+    BEGIN
+        SELECT TOP 1
+            @CustomerCode   = ISNULL(NULLIF(@CustomerCode, ''), bd.CustomerCode),
+            @Email          = ISNULL(NULLIF(@Email, ''), bd.CustomerEmail),
+            @FirstName      = CASE WHEN @FirstName IS NULL OR @FirstName = '' THEN bd.CustomerName ELSE @FirstName END
+        FROM dbo.WN_BookingDetails bd WITH (NOLOCK)
+        JOIN dbo.WN_Bookings b WITH (NOLOCK) ON b.IdGUID = bd.BookingGuid
+        WHERE b.Id = @BookingId;
+
+        IF @CustomerCode IS NULL OR @CustomerCode = ''
+        BEGIN
+            SELECT TOP 1 @CustomerCode = CustomerCode
+            FROM dbo.WN_Bookings WITH (NOLOCK)
+            WHERE Id = @BookingId;
+        END
+    END
+
+    -- Fallback Company Name from dbo.Company if WN_Customers.Company is missing
+    IF (@Company IS NULL OR LTRIM(RTRIM(@Company)) = '') AND @UserId IS NOT NULL
+    BEGIN
+        SELECT TOP 1 @Company = comp.CompanyName
+        FROM dbo.WN_Users u WITH (NOLOCK)
+        JOIN dbo.Company comp WITH (NOLOCK) ON comp.Id = u.CompanyId
+        WHERE u.Id = @UserId AND comp.CompanyName NOT LIKE '%WorkNest%';
+    END
+
+    -- Exit if no email or customer code available
+    IF (@Email IS NULL OR LTRIM(RTRIM(@Email)) = '') AND (@CustomerCode IS NULL OR LTRIM(RTRIM(@CustomerCode)) = '')
+        RETURN;
+
+    -- Duplicate Check: If matching customer already exists in dbo.CustomersVendors, skip insertion
+    IF EXISTS (
+        SELECT 1 
+        FROM dbo.CustomersVendors WITH (UPDLOCK, HOLDLOCK)
+        WHERE (Email IS NOT NULL AND Email <> '' AND LOWER(RTRIM(LTRIM(Email))) = LOWER(RTRIM(LTRIM(@Email))))
+           OR (Code IS NOT NULL AND Code <> '' AND Code = @CustomerCode)
+    )
+    BEGIN
+        RETURN;
+    END
+
+    -- Resolve Name Rule: When WN_Customers Company is not NULL/empty, Name MUST be the Company name
+    DECLARE @TargetName NVARCHAR(250) = NULL;
+    IF @Company IS NOT NULL AND LTRIM(RTRIM(@Company)) <> ''
+        SET @TargetName = LTRIM(RTRIM(@Company));
+    ELSE
+        SET @TargetName = LTRIM(RTRIM(ISNULL(@FirstName, '') + ' ' + ISNULL(@LastName, '')));
+
+    IF @TargetName IS NULL OR @TargetName = ''
+        SET @TargetName = 'Valued Customer';
+
+    -- Parse CNIC vs Passport
+    DECLARE @CleanCnicPass NVARCHAR(50) = REPLACE(REPLACE(REPLACE(ISNULL(@CnicOrPassport, ''), '-', ''), ' ', ''), '/', '');
+    DECLARE @CNIC NVARCHAR(50) = NULL;
+    DECLARE @Passport NVARCHAR(50) = NULL;
+
+    IF @CleanCnicPass <> ''
+    BEGIN
+        IF LEN(@CleanCnicPass) = 13 AND ISNUMERIC(@CleanCnicPass) = 1
+            SET @CNIC = @CnicOrPassport;
+        ELSE
+            SET @Passport = @CnicOrPassport;
+    END
+
+    -- Normalize Phone to Pakistani international format (+923xxxxxxxxx)
+    -- Handles raw, +9203..., 00923..., 923..., 03..., 3... formats cleanly
+    DECLARE @Phone NVARCHAR(50) = NULL;
+    IF @PhoneNumber IS NOT NULL AND LTRIM(RTRIM(@PhoneNumber)) <> ''
+    BEGIN
+        DECLARE @CleanPhone NVARCHAR(50) = REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(LTRIM(RTRIM(@PhoneNumber)), ' ', ''), '-', ''), '(', ''), ')', ''), '+', '');
+        IF @CleanPhone LIKE '9203%'
+            SET @Phone = '+92' + SUBSTRING(@CleanPhone, 4, LEN(@CleanPhone) - 3);
+        ELSE IF @CleanPhone LIKE '00923%'
+            SET @Phone = '+' + RIGHT(@CleanPhone, LEN(@CleanPhone) - 2);
+        ELSE IF @CleanPhone LIKE '923%'
+            SET @Phone = '+' + @CleanPhone;
+        ELSE IF @CleanPhone LIKE '03%'
+            SET @Phone = '+92' + SUBSTRING(@CleanPhone, 2, LEN(@CleanPhone) - 1);
+        ELSE IF @CleanPhone LIKE '3%' AND LEN(@CleanPhone) = 10
+            SET @Phone = '+92' + @CleanPhone;
+        ELSE
+            SET @Phone = LTRIM(RTRIM(@PhoneNumber));
+    END
+
+    -- Location / Company / Branch / Province / City Resolution
+    DECLARE @CompanyId INT = NULL;
+    DECLARE @BranchId INT = NULL;
+    DECLARE @ProvinceId INT = NULL;
+    DECLARE @LocationCityId INT = NULL;
+
+    IF @BookingId IS NOT NULL
+    BEGIN
+        SELECT TOP 1
+            @CompanyId  = l.CompanyId,
+            @BranchId   = l.BranchId,
+            @ProvinceId = l.ProvinceId,
+            @LocationCityId = l.CityId
+        FROM dbo.WN_Bookings b WITH (NOLOCK)
+        JOIN dbo.WN_Spaces s WITH (NOLOCK) ON s.Id = b.SpaceId
+        JOIN dbo.WN_Locations l WITH (NOLOCK) ON l.Id = s.LocationId
+        WHERE b.Id = @BookingId;
+    END
+
+    IF @CompanyId IS NULL
+        SET @CompanyId = 486;
+
+    DECLARE @ResolvedCityId INT = ISNULL(@CustCityId, @LocationCityId);
+    DECLARE @CountryId INT = NULL;
+
+    IF @ResolvedCityId IS NOT NULL
+    BEGIN
+        SELECT TOP 1 @CountryId = CountryId
+        FROM dbo.City WITH (NOLOCK)
+        WHERE Id = @ResolvedCityId AND CountryId IS NOT NULL;
+
+        IF @CountryId IS NULL
+            SET @CountryId = 168; -- Pakistan SAC400 CountryId default
+    END
+    ELSE
+    BEGIN
+        SET @CountryId = 168;
+    END
+
+    -- GUID / HashGUID generation
+    DECLARE @ShortGUID VARCHAR(10);
+
+SET @ShortGUID = CONVERT(VARCHAR(50), NEWID());
+
+SELECT @ShortGUID;
+
+    DECLARE @HashGUID VARBINARY(50) = CAST(NEWID() AS VARBINARY(50));
+
+    -- Insert single record into dbo.CustomersVendors
+    INSERT INTO dbo.CustomersVendors (
+        Name, Code, Type, AddressLine1,
+        CNIC, Passport, CityId, CountryId, Phone, Email,
+        CompanyId, CreatedById, CreatedTime, ShortGUID, HashGUID,
+        BranchId, ProvinceId
+    )
+    VALUES (
+        @TargetName, @CustomerCode, 1, @Address,
+        @CNIC, @Passport, @ResolvedCityId, @CountryId, @Phone, @Email,
+        @CompanyId, @CreatedById, SYSDATETIME(), @ShortGUID, @HashGUID,
+        @BranchId, @ProvinceId
+    );
+END
